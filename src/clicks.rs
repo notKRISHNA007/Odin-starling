@@ -294,9 +294,14 @@ pub fn layout(kind: &Kind, [width, height]: [f32; 2], most: f32) -> Option<Layou
     Some(Layout { panel, squares })
 }
 
-/// Half as bright: softer, and white numbers show on it.
-fn shade(color: u32) -> u32 {
+/// Half as bright.
+fn half(color: u32) -> u32 {
     (color & 0xFF00_0000) | ((color >> 1) & 0x007F_7F7F)
+}
+
+/// Three quarters as bright: easy to spot, and white numbers show on it.
+fn shade(color: u32) -> u32 {
+    half(color) + (half(half(color)) & 0x00FF_FFFF)
 }
 
 /// The panel's title, with what is left to do.
@@ -350,7 +355,7 @@ pub fn faces(kind: &Kind, squares: &[(usize, [f32; 4])], view: &[Stack], marks: 
                         "black_stained_glass_pane" => 0xFF18181C,
                         _ if c == 7 => plain,
                         // The column to hit and the row in play.
-                        _ if column => shade(shade(GOLD)) | 0x0010_1010,
+                        _ if column => half(half(GOLD)) | 0x0010_1010,
                         _ if row => 0xFF45454F,
                         _ => plain,
                     };
