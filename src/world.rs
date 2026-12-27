@@ -34,15 +34,13 @@ pub struct Config {
     pub ether: bool,
     pub terracotta: bool,
     pub mimic: bool,
-    /// Also tell the party. Off unless switched on: it sends chat for the player.
-    pub mimic_party: bool,
     /// Box where Spring Boots will land you.
     pub spring_box: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { party: true, mobs: true, secrets: true, chime: true, plain_names: false, doors: true, all_doors: false, ether: true, terracotta: true, mimic: true, mimic_party: false, spring_box: true }
+        Self { party: true, mobs: true, secrets: true, chime: true, plain_names: false, doors: true, all_doors: false, ether: true, terracotta: true, mimic: true, spring_box: true }
     }
 }
 
@@ -68,6 +66,8 @@ pub struct World {
     /// Name stands of plain mobs, hidden while "Hide mob names" is on.
     pub plain_tags: std::collections::HashSet<u32>,
     pub config: Config,
+    /// The mimic is to be told to the party, so watch for it.
+    pub tell_mimic: bool,
     pub dirty: bool,
     saved: Vec<Saved>,
     temp: Vec<Temp>,
@@ -260,7 +260,7 @@ impl World {
             self.marks.doors.clear();
         }
         self.marks.key = None;
-        let hunting = (self.config.mimic || self.config.mimic_party)
+        let hunting = (self.config.mimic || self.tell_mimic)
             && !dungeon.mimic
             && matches!(dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7");
         if !(self.config.mobs || self.config.doors || self.config.plain_names || hunting) {
@@ -471,7 +471,6 @@ impl World {
             "ether" => &mut c.ether,
             "terracotta" => &mut c.terracotta,
             "mimic" => &mut c.mimic,
-            "mimic-party" => &mut c.mimic_party,
             "spring-box" => &mut c.spring_box,
             _ => return None,
         })
@@ -563,7 +562,6 @@ impl World {
         let c = self.config;
         let mut out = format!("world\t{}\t{}\t{}\n", c.party, c.mobs, c.secrets);
         out += &format!("world2\t{}\t{}\t{}\t{}\n", c.doors, c.ether, c.terracotta, c.mimic);
-        out += &format!("world3\t{}\n", c.mimic_party);
         out += &format!("world4\t{}\n", c.all_doors);
         out += &format!("world5\t{}\n", c.spring_box);
         for w in &self.saved {
@@ -586,11 +584,6 @@ impl World {
                         (a.parse(), b.parse(), c.parse(), d.parse())
                     {
                         self.config = Config { doors, ether, terracotta, mimic, ..self.config };
-                    }
-                }
-                ["world3", a] => {
-                    if let Ok(mimic_party) = a.parse() {
-                        self.config.mimic_party = mimic_party;
                     }
                 }
                 ["world4", a] => {

@@ -322,6 +322,8 @@ fn solid(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldQuad>) {
 pub struct News {
     pub lines: Vec<Text>,
     pub alert: Option<String>,
+    /// The crate this player's pre spot is missing, to tell the party.
+    pub missing: Option<Spot>,
 }
 
 pub struct Kuudra {
@@ -436,6 +438,7 @@ impl Kuudra {
                 let giants: Vec<[f64; 2]> = self.giants.iter().map(|g| g.0).collect();
                 if let Some(spot) = self.pre.and_then(|pre| missing_crate(pre, &giants)) {
                     // Odin tells the party and reads its own line back.
+                    news.missing = Some(spot);
                     self.note_missing(spot, &mut news);
                     if self.on("k-nopre") {
                         let text = format!("No {}!", spot.name());

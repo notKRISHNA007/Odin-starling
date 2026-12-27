@@ -16,9 +16,10 @@ pub enum Tab {
     Times,
     More,
     Kuudra,
+    Party,
 }
 
-const TABS: [(Tab, &str); 8] = [
+const TABS: [(Tab, &str); 9] = [
     (Tab::Hud, "HUD"),
     (Tab::Dungeon, "Dungeon"),
     (Tab::World, "World"),
@@ -27,6 +28,7 @@ const TABS: [(Tab, &str); 8] = [
     (Tab::Times, "Times"),
     (Tab::More, "More"),
     (Tab::Kuudra, "Kuudra"),
+    (Tab::Party, "Party"),
 ];
 
 /// Widget name and menu label.
@@ -65,7 +67,7 @@ pub const KUUDRA: [(&str, &str); 4] =
     [("kuudra", "Health box"), ("build", "Build box"), ("fresh", "Fresh box"), ("ktracker", "Tracker box")];
 
 /// World flag name and menu label.
-pub const WORLD: [(&str, &str); 10] = [
+pub const WORLD: [(&str, &str); 9] = [
     ("mobs", "Starred mobs"),
     ("doors", "Doors and keys"),
     ("all-doors", "All doors"),
@@ -74,7 +76,6 @@ pub const WORLD: [(&str, &str); 10] = [
     ("party", "Party points"),
     ("terracotta", "Terracotta"),
     ("mimic", "Mimic alert"),
-    ("mimic-party", "Mimic party msg"),
     ("spring-box", "Spring boots box"),
 ];
 
@@ -86,6 +87,11 @@ pub enum Action {
     Solver(&'static str),
     Extra(&'static str),
     Kuudra(&'static str),
+    Announce(&'static str),
+    Party(&'static str),
+    Delay(i32),
+    Level(i32),
+    ClearKicked,
     KuudraReset,
     NextRange,
     NextBox,

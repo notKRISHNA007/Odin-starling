@@ -78,6 +78,8 @@ pub struct Solvers {
     pub room: Option<(&'static str, Frame)>,
     /// Blazes by maximum health, lowest first.
     blazes: Vec<(u64, EntityRef)>,
+    /// Count them even with the Blaze solver off.
+    pub count_blazes: bool,
     pub rubix: Option<usize>,
 }
 
@@ -97,6 +99,12 @@ fn grid() -> impl Iterator<Item = Pos> {
 }
 
 impl Simon {
+    /// The length of the sequence, if `button` is its last one. The buttons
+    /// are one block in front of the lanterns.
+    pub fn finished(&self, [x, y, z]: Pos) -> Option<usize> {
+        (self.order.last() == Some(&[x + 1, y, z])).then_some(self.order.len())
+    }
+
     fn clear(&mut self) {
         self.order.clear();
         self.next = 0;
@@ -302,7 +310,7 @@ impl Solvers {
         self.blazes.clear();
         self.livid_body = None;
         if clearing {
-            if !self.answers.is_empty() || self.config.blaze {
+            if !self.answers.is_empty() || self.config.blaze || self.count_blazes {
                 // The blaze room is tall.
                 let reach = if self.room.is_some_and(|r| r.0.ends_with(" Blaze")) { 64.0 } else { 24.0 };
                 for (entity, name) in around(host, level, at, reach) {
@@ -321,6 +329,10 @@ impl Solvers {
                 self.livid_body = around(host, level, at, 40.0).into_iter().find(|e| e.1 == wanted).map(|e| e.0);
             }
         }
+    }
+
+    pub fn blazes_left(&self) -> usize {
+        self.blazes.len()
     }
 
     /// Returns an alert naming the quiz answer.

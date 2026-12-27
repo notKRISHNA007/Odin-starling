@@ -1,5 +1,7 @@
 //! Odin Port: client-side Hypixel SkyBlock HUD for Starling 0.9.3.
 mod actionbar;
+mod actions;
+mod announce;
 mod beam;
 mod boss;
 mod croesus;
@@ -21,6 +23,7 @@ mod map;
 mod marks;
 mod menu;
 mod name;
+mod party;
 mod pearls;
 mod players;
 mod prices_data;
@@ -54,7 +57,7 @@ use mod_api::{
     Hand, Hooks, HudMode, LogicalSide, PlaySoundEvent, RegisterClientCommandsEvent, RenderFramePostEvent, RenderPlayerPreEvent, RenderLivingPreEvent,
     LivingModelPosedEvent, CameraTypeCycleEvent, ExtractBlockScreenEffectEvent, BlockScreenEffect,
     RenderNameTagCanRenderEvent, LoopContext,
-    RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
+    RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
     ClientParticleAddEvent, ClientTickPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
 };
@@ -110,6 +113,10 @@ impl Default for On {
 #[derive(Default)]
 struct State {
     ui: Ui,
+    /// Party messages.
+    announce: announce::Announce,
+    actions: actions::Actions,
+    party: party::Party,
     /// "Leap helper".
     leap: On,
     location: Location,
@@ -253,7 +260,7 @@ impl State {
                 let c = self.world.config;
                 let on = [
                     c.mobs, c.doors, c.all_doors, c.secrets, c.ether, c.party, c.terracotta, c.mimic,
-                    c.mimic_party, c.spring_box,
+                    c.spring_box,
                 ];
                 menu::WORLD
                     .iter()
@@ -300,6 +307,26 @@ impl State {
                 rows.push(Row { label: self.extras.range_label(), on: None, action: Some(Action::NextRange) });
                 rows
             }
+            Tab::Party => {
+                let mut rows: Vec<Row> = announce::SWITCHES
+                    .iter()
+                    .map(|&(name, label, _)| switch(label, self.announce.on(name), Action::Announce(name)))
+                    .collect();
+                rows.push(plain("Actions:".into()));
+                rows.extend(
+                    actions::SWITCHES
+                        .iter()
+                        .map(|&(name, label, _)| switch(label, self.actions.on(name), Action::Party(name))),
+                );
+                let button = |label: String, action| Row { label, on: None, action: Some(action) };
+                let (delay, level) = (self.actions.delay, self.actions.level);
+                rows.push(button(format!("Delay {delay}s: less"), Action::Delay(-1)));
+                rows.push(button(format!("Delay {delay}s: more"), Action::Delay(1)));
+                rows.push(button(format!("Min level {level}: less"), Action::Level(-1)));
+                rows.push(button(format!("Min level {level}: more"), Action::Level(1)));
+                rows.push(button(format!("Clear kicked ({})", self.actions.kicked.len()), Action::ClearKicked));
+                rows
+            }
             Tab::Kuudra => {
                 let mut rows = widgets(&menu::KUUDRA);
                 rows.extend(
@@ -343,6 +370,24 @@ impl State {
         };
         let armed = std::mem::take(&mut self.reset_armed);
         match action {
+            Action::Party(name) => {
+                let on = !self.actions.on(name);
+                self.actions.set(name, on, &mut self.announce.outbox);
+                self.dirty = true;
+            }
+            Action::Delay(by) => {
+                self.actions.step_delay(by);
+                self.dirty = true;
+            }
+            Action::Level(by) => {
+                self.actions.step_level(by);
+                self.dirty = true;
+            }
+            Action::ClearKicked => self.actions.kicked.clear(),
+            Action::Announce(name) => {
+                self.announce.toggle(name);
+                self.dirty = true;
+            }
             Action::Kuudra(name) => {
                 self.kuudra.toggle(name);
                 self.perks.forget();
@@ -583,7 +628,8 @@ impl State {
                 + &self.flags() + &self.secrets.serialize()
                 + &self.sim.serialize()
                 + &self.extras.serialize()
-                + &self.kuudra.serialize() + &self.tracker.serialize();
+                + &self.kuudra.serialize() + &self.tracker.serialize()
+                + &self.announce.serialize() + &self.actions.serialize();
             let _ = save::write(path, &data);
         }
         self.ui.dirty = false;
@@ -643,6 +689,8 @@ impl State {
         self.perks.forget();
         self.started = None;
         self.notes.clear();
+        self.announce.leave();
+        self.actions.leave();
     }
 
     fn load(&mut self, data: &str) {
@@ -655,6 +703,8 @@ impl State {
         self.extras.load(data);
         self.kuudra.load(data);
         self.tracker.load(data);
+        self.announce.load(data);
+        self.actions.load(data);
         for line in data.lines() {
             if let Some((name, on)) = line.strip_prefix("flag\t").and_then(|l| l.split_once('\t')) {
                 if let Some(flag) = self.flag(name) {
@@ -709,6 +759,42 @@ impl State {
         }
     }
 
+    /// Who is in the party, and the actions that follow from a line.
+    fn party_actions(&mut self, message: &str) -> Vec<Text> {
+        let own = self.own.as_ref().map_or("", |o| o.0.as_str());
+        let change = self.party.chat(message, own);
+        if !self.location.in_skyblock {
+            return Vec::new();
+        }
+        let (island, outbox) = (self.location.island, &mut self.announce.outbox);
+        let notes = self.actions.chat(message, &change, &mut self.party, own, island, outbox, Instant::now());
+        notes.into_iter().map(note_line).collect()
+    }
+
+    /// Party messages and commands. Run before `chat`, which marks the prince dead.
+    fn party_chat(&mut self, message: &str) -> Vec<Text> {
+        let now = Instant::now();
+        let own = self.own.as_ref().map_or("", |o| o.0.as_str());
+        let commands = self.actions.help(&self.party, own);
+        let about = announce::About {
+            commands: &commands,
+            island: self.location.island,
+            clearing: self.location.island == Island::Dungeon && !self.dungeon.in_boss,
+            prince_dead: self.dungeon.prince,
+            own: self.own.as_ref().map_or("", |o| o.0.as_str()),
+            ping: self.performance.ping,
+            tps: self.performance.tps.read(now),
+            fps: self.performance.fps,
+            holding: &self.gear.held.name,
+        };
+        let heard = self.announce.chat(message, &about, now);
+        if let Some(alert) = heard.alert {
+            self.alert(alert);
+            self.chime = true;
+        }
+        heard.lines.iter().map(|line| prefixed(line, "gold")).collect()
+    }
+
     /// A server chat line. Returns what to add to chat.
     fn chat(&mut self, message: &str) -> Vec<Text> {
         let now = Instant::now();
@@ -726,6 +812,10 @@ impl State {
         }
         if let Some(name) = self.saves.chat(message, &self.gear.head.lore, now) {
             self.alert(&format!("{name} saved you!"));
+            if self.location.island == Island::Dungeon {
+                let used = self.saves.rows(now).count();
+                self.announce.saved(name, used, now);
+            }
         }
         let news = self.splits.message(message, now);
         self.dirty |= !news.is_empty();
@@ -767,6 +857,9 @@ impl State {
         }
         let own = self.own.as_ref().map_or("You", |o| o.0.as_str());
         let news = self.kuudra.chat(message, own, at, now);
+        if let Some(spot) = news.missing {
+            self.announce.no_pre(spot, now);
+        }
         if let Some(alert) = news.alert {
             self.alert(&alert);
             self.chime = true;
@@ -867,6 +960,20 @@ impl State {
             command if command.split_whitespace().next() == Some("secret") => {
                 self.secret(command.trim_start_matches("secret").trim())
             }
+            "stop" => {
+                let stopped = actions::Actions::stop(&mut self.announce.outbox);
+                let text = if stopped { "Requeue cancelled" } else { "No requeue is waiting" };
+                vec![prefixed(text, "green")]
+            }
+            command if command == "coords" || command.starts_with("coords ") => {
+                if !self.location.in_skyblock {
+                    return vec![prefixed("Only in SkyBlock.", "red")];
+                }
+                match self.announce.type_coords(&command[6..], Instant::now()) {
+                    Ok(()) => Vec::new(),
+                    Err(why) => vec![prefixed(why, "red")],
+                }
+            }
             "room" => self.describe_room(),
             "doors" => {
                 let mut lines = vec![prefixed(
@@ -957,7 +1064,7 @@ impl State {
                     Some(name) => self.ui.toggle(name).map(|on| {
                         format!("{name} {}", if on { "on" } else { "off" })
                     }),
-                    None => Err("/odin | hud | hud reset | toggle <name> | way | pb | paul | where | doors | room | secret | sim | prices | name | size | lag | lag reset".into()),
+                    None => Err("/odin | hud | hud reset | toggle <name> | way | coords | stop | pb | paul | where | doors | room | secret | sim | prices | name | size | lag | lag reset".into()),
                 };
                 match reply {
                     Ok(reply) => vec![prefixed(&reply, "green")],
@@ -993,6 +1100,8 @@ struct OdinPort {
     hiding_names: std::sync::atomic::AtomicBool,
     /// "Hide players" is on, so that player ticks cost nothing otherwise.
     hiding: std::sync::atomic::AtomicBool,
+    /// Real players are to be counted for the mana message.
+    counting: std::sync::atomic::AtomicBool,
     /// The own entity id while player size is on, else `NO_ID`. Kept outside
     /// the lock: the model hook runs for every model drawn.
     sized: AtomicU32,
@@ -1031,6 +1140,49 @@ fn stack_info(host: &dyn ClientHost, stack: &ItemStack) -> terminals::Stack {
             .any(|key| nbt.get(&(*key).into()).is_some())
     });
     terminals::Stack { id, name, count: stack.count(), glint }
+}
+
+/// An action's local line. An invite is sent by tapping it.
+fn note_line(note: actions::Note) -> Text {
+    match note {
+        actions::Note::Line(text) => prefixed(&text, "gold"),
+        actions::Note::Invite(name) => {
+            let name = name.as_str();
+            let mut line = prefixed(&format!("Tap to invite {name}: /party invite {name}"), "green");
+            line.style.click = Some(mod_api::text::TextClick::RunCommand(format!("/party invite {name}")));
+            line
+        }
+    }
+}
+
+/// Real players within 7 blocks, the player counted as Odin does. None when
+/// no player tick has told who is real.
+fn players_near(host: &dyn ClientHost, real: &std::collections::HashSet<u32>) -> Option<usize> {
+    let own = host.local_player()?.entity();
+    let (at, level) = (own.position_at(host, 1.0)?, own.level(host)?);
+    if real.is_empty() {
+        return None;
+    }
+    let mut count = 0;
+    let _ = level.visit_entities_in(host, at.map(|v| v - 7.0), at.map(|v| v + 7.0), &mut |e| {
+        if (e.id() == own.id() || real.contains(&e.id()))
+            && e.kind(host).and_then(|k| k.id(host)).is_some_and(|id| id == "minecraft:player")
+            && e.position_at(host, 1.0).is_some_and(|p| players::in_range(at, p, 7))
+        {
+            count += 1;
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    Some(count)
+}
+
+/// The row of the moving pane in the Melody terminal.
+fn melody_row(host: &dyn ClientHost) -> Option<usize> {
+    let menu = host.local_player().and_then(|p| p.container_menu(host))?;
+    (0..terminals::Kind::Melody.size()).rev().find_map(|i| {
+        let stack = menu.slot(host, i).flatten()?;
+        (stack.item().id(host)? == "minecraft:lime_stained_glass_pane").then_some(i / 9)
+    })
 }
 
 /// Marks the teammates' heads in the leap menu.
@@ -1093,7 +1245,7 @@ impl Hooks for OdinPort {
             [
                 "", "menu", "hud", "hud reset", "paul", "pb", "where", "doors", "room", "secret add",
                 "secret remove", "secret clear", "secret clear all", "secret import", "lag", "lag reset",
-                "sim", "prices", "prices update", "name off",
+                "sim", "prices", "prices update", "name off", "coords", "stop",
             ]
             .map(String::from)
             .into();
@@ -1164,6 +1316,12 @@ impl Hooks for OdinPort {
         self.sized.store(sized.map_or(NO_ID, |o| o.1), Ordering::Relaxed);
         let hide = s.location.in_skyblock && s.extras.on("hide-players");
         self.hiding.store(hide, Ordering::Relaxed);
+        let count = s.location.island == Island::Kuudra && s.announce.live("a-mana");
+        self.counting.store(count, Ordering::Relaxed);
+        s.announce.at = host
+            .local_player()
+            .and_then(|p| p.entity().position_at(host, 1.0))
+            .map(|p| p.map(|v| v.floor() as i32));
         if !hide {
             s.hidden.ids.clear();
         } else if s.ticks % 4 == 0 {
@@ -1191,17 +1349,17 @@ impl Hooks for OdinPort {
         }
         let State { beams, ticks, .. } = &mut *s;
         beams.expire(*ticks);
-        let State { world, location, dungeon, gear, ticks, .. } = &mut *s;
+        let State { world, location, dungeon, gear, ticks, announce, .. } = &mut *s;
         let had_mimic = dungeon.mimic;
+        world.tell_mimic = announce.live("a-mimic");
         world.tick(host, location, dungeon, gear, *ticks);
         self.hiding_names.store(!world.plain_tags.is_empty(), Ordering::Relaxed);
         let found = dungeon.mimic && !had_mimic;
         if found && s.world.config.mimic {
             s.alert("Mimic killed!");
         }
-        if found && s.world.config.mimic_party {
-            // Failing only means the connection is gone; nothing to retry.
-            let _ = host.send_chat("/pc Mimic Killed!");
+        if found {
+            s.announce.mimic(Instant::now());
         }
         if let Some(message) = s.world.marks.alert.take() {
             s.alert(message);
@@ -1229,6 +1387,13 @@ impl Hooks for OdinPort {
             let State { solvers, dungeon, ticks, .. } = &mut *s;
             solvers.tick(host, !dungeon.in_boss, &dungeon.floor, *ticks);
             s.tick_rooms(host);
+            // The solver counts the blazes every tenth tick.
+            s.solvers.count_blazes = s.announce.live("a-blaze");
+            if s.ticks % 10 == 0 {
+                let State { announce, solvers, .. } = &mut *s;
+                let room = solvers.room.map(|r| r.0);
+                announce.blaze(room, solvers.blazes_left(), Instant::now());
+            }
             if let Some(report) = s.solvers.quiz_report(Instant::now()) {
                 drop(s);
                 reply(host, vec![prefixed(&report, "red")]);
@@ -1267,6 +1432,19 @@ impl Hooks for OdinPort {
             let _ = host.play_local_sound(&SoundPlay::ui("minecraft:entity.blaze.hurt"), 0);
             s = lock(&self.state);
         }
+        let ready = s.location.in_skyblock && host.local_player().is_some();
+        let State { announce, actions, party, own, location, .. } = &mut *s;
+        let own = own.as_ref().map_or("", |o| o.0.as_str());
+        let allow = |act: &actions::Act| actions.allows(act, party, own, location.in_skyblock);
+        if let Some(sent) = ready.then(|| announce.outbox.pop(Instant::now(), &allow)).flatten() {
+            drop(s);
+            // Failing only means the connection is gone; nothing to retry.
+            let _ = host.send_chat(&sent.line);
+            if let Some(note) = sent.note {
+                reply(host, vec![prefixed(&note, "gray")]);
+            }
+            s = lock(&self.state);
+        }
         if s.ticks % 2 == 0 {
             s.refresh_hud();
         }
@@ -1302,6 +1480,15 @@ impl Hooks for OdinPort {
         }
         let message = text::strip_codes(&text::raw(event.message));
         let mut s = lock(&self.state);
+        // The party is followed even where the scoreboard is not up yet.
+        if !event.overlay {
+            let notes = s.party_actions(&message);
+            if !notes.is_empty() {
+                drop(s);
+                reply(host, notes);
+                s = lock(&self.state);
+            }
+        }
         if !s.location.in_skyblock {
             return Flow::Continue;
         }
@@ -1328,7 +1515,15 @@ impl Hooks for OdinPort {
                 }
             }
             let added = s.world.chat(&message, own.as_deref());
+            let party = s.party_chat(&message);
             let mut lines = s.chat(&message);
+            lines.extend(party);
+            let mana = message.strip_prefix("Used Extreme Focus! (").and_then(|m| m.strip_suffix(" Mana)"));
+            let mana = mana.filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()));
+            if let Some(mana) = mana.filter(|_| s.location.island == Island::Kuudra && s.announce.live("a-mana")) {
+                let real = self.real.lock().unwrap_or_else(|e| e.into_inner());
+                s.announce.mana(mana, players_near(host, &real), Instant::now());
+            }
             lines.extend(added.map(|m| prefixed(&m, "green")));
             let at = host.local_player().and_then(|p| p.entity().position_at(host, 1.0));
             lines.extend(s.kuudra_chat(&message, at.map(|p| p.map(|v| v.floor() as i32))));
@@ -1359,6 +1554,9 @@ impl Hooks for OdinPort {
         spring.sound(id, pitch, gear);
         if let Some(strength) = items::rag_cast(id, pitch, gear) {
             s.alert("Casted Rag");
+            if strength > 0 && s.location.in_skyblock {
+                s.announce.rag(strength, Instant::now());
+            }
             drop(s);
             if strength > 0 {
                 reply(host, vec![prefixed(&format!("Gained strength: {strength}"), "red")]);
@@ -1438,6 +1636,11 @@ impl Hooks for OdinPort {
             if s.location.island == Island::Dungeon {
                 let room = s.room();
                 s.puzzles.clicked(click.pos);
+                if s.dungeon.in_boss && s.dungeon.floor_number() == 7 {
+                    if let Some(count) = s.solvers.simon.finished(click.pos) {
+                        s.announce.simon(count, Instant::now());
+                    }
+                }
                 if let Some((relic, secs)) = s.boss.place(click.pos, Instant::now()) {
                     s.notes.push(format!("{relic} relic placed in {secs:.2}s"));
                     let State { splits, notes, dirty, .. } = &mut *s;
@@ -1513,7 +1716,7 @@ impl Hooks for OdinPort {
 
     /// The only place a client mod is told another player's UUID.
     fn player_tick_pre(&self, _host: HostSide<'_>, event: &mut PlayerTickPreEvent) {
-        if !self.hiding.load(Ordering::Relaxed) {
+        if !self.hiding.load(Ordering::Relaxed) && !self.counting.load(Ordering::Relaxed) {
             return;
         }
         let id = event.player.entity().id();
@@ -1600,6 +1803,14 @@ impl Hooks for OdinPort {
         }
     }
 
+    /// A real disconnect, not a change of world: the party is no longer known.
+    fn client_player_logging_out(&self, _host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingOutEvent) {
+        let mut s = lock(&self.state);
+        s.party.clear();
+        s.announce.leave();
+        s.actions.leave();
+    }
+
     fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelUnloadEvent<'_>) {
         let _timer = self.lag.time(lag::Hook::LevelUnload);
         let mut s = lock(&self.state);
@@ -1608,6 +1819,8 @@ impl Hooks for OdinPort {
         s.gyro.reset();
         s.beams.clear();
         s.kuudra.leave();
+        s.announce.leave();
+        s.actions.leave();
         // Entity ids start again in the next level.
         s.hidden.ids.clear();
         self.real.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -1705,6 +1918,10 @@ impl Hooks for OdinPort {
             }
             if let Some(kind) = terminals::kind(&title) {
                 let mut s = lock(&self.state);
+                let goldor = s.location.island == Island::Dungeon && s.dungeon.in_boss && s.dungeon.floor_number() == 7;
+                if kind == terminals::Kind::Melody && goldor && (s.announce.live("a-melody") || s.announce.live("a-melody-at")) {
+                    s.announce.melody(melody_row(host), Instant::now());
+                }
                 if s.location.island == Island::Dungeon && s.solvers.config.terminals {
                     let State { solvers, term_cache, .. } = &mut *s;
                     mark_terminal(host, &title, &kind, term_cache, &mut solvers.rubix, &mut *event.draw);
@@ -1720,6 +1937,31 @@ impl Hooks for OdinPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn party_events_from_chat_reach_the_outbox() {
+        let mut s = State::default();
+        let mut wait = 0;
+        let mut sent = |s: &mut State| {
+            wait += 1;
+            let out = s.announce.outbox.pop(Instant::now() + Duration::from_secs(wait), &|_| true);
+            let out = out.map(|s| s.line);
+            s.announce.leave();
+            out
+        };
+        let proc = "Your Bonzo's Mask saved your life!";
+        s.location.island = Island::Dungeon;
+        s.chat(proc);
+        assert_eq!(sent(&mut s), None);
+        s.announce.set("a-send", true);
+        s.saves = Default::default();
+        s.chat(proc);
+        assert_eq!(sent(&mut s).as_deref(), Some("/pc Bonzo Procced! (1/3)"));
+        s.location.island = Island::Kuudra;
+        s.kuudra_chat("[NPC] Elle: Head over to the main platform, I will join you when I get a bite!", Some([-67, 77, -122]));
+        s.kuudra_chat("[NPC] Elle: Not again!", None);
+        assert_eq!(sent(&mut s).as_deref(), Some("/pc No Triangle!"));
+    }
 
     #[test]
     fn new_lobby_resets_even_after_a_blank_scoreboard() {
