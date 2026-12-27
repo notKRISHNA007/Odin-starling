@@ -12,20 +12,25 @@ The solvers only **show** you the answer. The clicking is still your job.
 
 | | |
 |---|---|
-| 🛡️ **Vitals** | Health, defense, mana, FPS, TPS, ping, quiver, Spring Boots height, Breaker charges |
+| 🛡️ **Vitals** | Health and mana bars, defense, effective health, speed, overflow mana, vitality, FPS, TPS, ping, quiver, Spring Boots height, Breaker charges |
+| 🧱 **HUD** | Boxes in columns that close up when empty, snapping, docking and Undo in the editor, up to three alerts, 6 colours, 3 backgrounds, 3 text sizes |
 | ⏱️ **Time** | Dungeon and Kuudra splits, best times, terminal times, run summary |
-| 🗺️ **Dungeons** | Map box, room names, score, secrets, crypts, blessings, mimic detection |
-| 🎒 **Extras** | Croesus chest states and count, Gyro Wand area and cooldown, mage beam, Croesus profit, warp cooldown, party finder join alert, terminal simulator |
+| 🗺️ **Dungeons** | Map box with direction and room secrets, room names, score, secrets, crypts, blessings, mimic detection, trapped chests, secret chime, leap helper, Melody practice |
+| 🎒 **Extras** | Croesus chest states, count and profit, Gyro Wand, mage beam, warp cooldown, party finder join alert, terminal simulator |
 | 📍 **Markers** | Waypoints, secret waypoints per room, door and key boxes, starred mobs, etherwarp preview, Spring Boots landing box |
-| 👁️ **More tab** | Hide bar numbers, teammates, dying mobs, explosions, fire; no front camera; own name and size (all off at first) |
+| 👁️ **More tab** | Hide bar numbers, hearts, armour, food and XP bars, teammates, dying mobs, explosions, fire; no front camera; own name and size (all off at first) |
 | 🧩 **Puzzles** | Quiz, Blaze, Boulder, Ice Fill, Creeper Beams, Water Board, Teleport Maze, Three Weirdos |
 | ⚔️ **Bosses** | Terminals, Simon Says, Arrow Align, Livid, Spirit Bear, Wither Dragons, King Relics, Blood Camp |
+| 🔥 **Kuudra** | Health box, supply, build and pearl helpers, Fresh timers, missing pre alert, reward chest profit, Vesuvius colours, perk menu, run tracker (off) |
+| 👥 **Party** | Party messages, replies to party chat commands, auto requeue and auto kick, leader commands, extra stats. Both masters are off at first |
 
 ## Getting started
 
 1. Open the `odin_port.smod` package with Starling. This repository holds the source, not the package.
 2. Go to **Options > Mods**, enable it, press **Compile**, then restart.
 3. Open the menu with the **Odin** button on the pause menu, **Options > Mods > Config**, or `/odin`.
+
+Each switch in the menu has a short line that says what it does.
 
 ## Commands
 
@@ -34,13 +39,16 @@ The solvers only **show** you the answer. The clicking is still your job.
 | `/odin` | Open the menu |
 | `/odin hud` / `/odin hud reset` | Move your boxes / put them back |
 | `/odin toggle <name>` | Turn a box on or off |
+| `/odin item <30-150>` / `/odin item reset` | Held item size, in percent |
 | `/odin way` | Party and saved waypoints |
 | `/odin secret add [label]` | Mark a secret (also `remove`, `clear`, `clear all`) |
 | `/odin secret import [file name]` | Load Odin waypoint packs from the mod's config folder |
-| `/odin sim [name]` | Practice terminals: `panes`, `rubix`, `numbers`, `starts`, `select` |
-| `/odin prices` | Reload the chest price file and show its age |
+| `/odin sim [name]` | Practice terminals: `panes`, `rubix`, `numbers`, `starts`, `select`, `melody` |
+| `/odin prices` / `/odin prices update` | Show the chest price file's age / load a newer one |
 | `/odin name <text>` / `/odin name off` | Your name on your own screen (`&` colour codes) |
 | `/odin size <x> <y> <z>` | Your own player's drawn size, -1 to 3 |
+| `/odin coords [text]` | Send your coordinates to party chat, with a note if you add one |
+| `/odin stop` | Cancel a requeue that is waiting |
 | `/odin pb` | Your best times |
 | `/odin paul` | Add Paul's +10 to the score |
 | `/odin where` / `/odin room` / `/odin doors` | What the mod thinks it sees, handy for bug reports |
@@ -50,31 +58,35 @@ The solvers only **show** you the answer. The clicking is still your job.
 
 Put your Odin pack files in the folder that holds `odin_port.txt`. `/odin secret import` reads every
 `.json` file there with "waypoint" in its name; add a file name to load just that one. Pack JSON and
-a saved export string both work. Route (etherwarp) steps are skipped for now.
+a saved export string both work. Route packs also load their route points. Run
+`/odin secret import` again for packs you imported before 0.9.5.
 `/odin secret clear all` removes every saved point, including your own.
 
 ## Chest prices
 
 The mod does no networking. Save <https://lb.odtheking.com/averages/7day> as `odin_prices.json` in the
-folder that holds `odin_port.txt`, then `/odin prices`, and turn on Croesus profit (More tab).
+folder that holds `odin_port.txt`, then `/odin prices update`, and turn on Croesus profit (More tab).
+The mod has built-in prices too. The newer of the two is used.
 
 ## Where the saga stands
 
-**Version 0.9.4.** Most features up to 0.8.1 have been tested on a phone.
+**Version 0.9.5.** Most features up to 0.8.1 have been tested on a phone.
 A first play test of 0.9.0 found that the map showed the whole dungeon without its doors, the first
 quiz question was not solved and shot Creeper Beams seemed to stay. The 0.9.1 fixes for these, and
-the rest of the 0.9.0, 0.9.2, 0.9.3 and 0.9.4 additions, are **not yet play-tested**.
+the rest of the 0.9.0, 0.9.2, 0.9.3, 0.9.4 and 0.9.5 additions, are **not yet play-tested**.
 If something looks wrong, stand in that room, type `/odin room` and send the reply.
 
-See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md). Kuudra helpers are saved for last.
+See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md).
 
-## Play fair
+## Ban risk
 
-Hypixel's [Allowed Modifications](https://support.hypixel.net/hc/en-us/articles/6472550754962) page says
-all use of mods is at your own risk, that anything outside its allowed categories should be assumed
-disallowed, and names mini-maps as not permitted. This mod has a dungeon map box and solvers: read the
-page and decide for yourself what to turn on.
-The optional `mimic-party` message sends chat for you and is off by default.
+Hypixel's [Allowed Modifications](https://support.hypixel.net/hc/en-us/articles/6472550754962) page
+allows only some kinds of mods and says to assume anything else is disallowed. It names mini-maps as
+not allowed and calls automation strictly disallowed. Use this mod at your own risk. Read the page and decide for yourself what to turn on.
+
+- **Low-risk mode** (World tab) turns off what is most likely to break those rules. It lowers the
+  risk but does not remove it.
+- **The Party tab** is the riskiest part. It sends chat and commands for you, so it is off by default.
 
 ## Credits
 

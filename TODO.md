@@ -3,9 +3,25 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.4
+Current build: 0.9.5
 
-## Next: test 0.9.4 on the phone
+## Next: test 0.9.5 on the phone
+- [ ] Kuudra found by size and its health (0.9.5, needs testing)
+- [ ] "Pick Up!" beacons on the supply spots (0.9.5, needs testing)
+- [ ] Reward chest profit and claim (0.9.5, needs testing)
+- [ ] HUD layout on the phone: columns, snapping, Undo, three alerts (0.9.5, needs testing)
+- [ ] Hide bars: hearts, armour, food and XP go, and the bars still show (0.9.5, needs testing)
+- [ ] Map arrow shows the direction you face (0.9.5, needs testing)
+- [ ] Blaze solved message in party chat (0.9.5, needs testing)
+- [ ] "SS n/4" in party chat during Simon Says (0.9.5, needs testing)
+- [ ] `/p list` and leader: the leader's commands work, and a non-leader's do not (0.9.5, needs testing)
+- [ ] `!f7` join from party chat (0.9.5, needs testing)
+- [ ] Tap-to-invite line: tapping it sends the invite (0.9.5, needs testing)
+- [ ] Requeue: waits for the set delay, and `/odin stop` cancels it (0.9.5, needs testing)
+- Not possible in Sunrise: map checkmarks, room clear, party finder stats from the web, custom name in
+  the tab list.
+
+## Still to test: 0.9.4
 0.9.0 was partly played: it starts, Three Weirdos and quiz questions 2 and 3 worked, and beams drew.
 0.9.1 fixes what was found but has not been played yet. If something is wrong, stand in that
 room, type `/odin room` and send the reply.
@@ -34,6 +50,7 @@ room, type `/odin room` and send the reply.
 - [ ] **Quiz**: the right button gets a green box and beam, and an alert names the answer
 - [ ] `/odin room` names the room you are in (try several rooms, and big ones)
 - [ ] Map box: rooms and your dot are in the right place
+- [ ] Map direction arrow and room secrets (0.9.5, needs testing)
 - [ ] Boulder: numbered boxes, the green one first; a box goes away when its button is clicked
 - [ ] Ice Fill: green path on all three floors
 - [ ] Creeper Beams: coloured pairs on the right lanterns
@@ -66,6 +83,8 @@ room, type `/odin room` and send the reply.
 - [x] Tap-to-toggle chat menu (`/odin`, replaced by the 0.7.0 touch menu)
 - [x] Hide the action bar's own numbers (0.9.4, needs testing)
 - [x] Spring Boots landing box (0.9.3, needs testing)
+- [x] HUD: columns, snapping, docking, Undo, up to three alerts, new boxes, bars and styles (0.9.5, needs testing)
+- [x] Held item size, 30-150% (More tab and `/odin item`) (0.9.5, needs testing)
 - [x] TPS (0.9.3, needs testing)
 - [x] **Test:** values match the game, boxes don't cover touch buttons
 
@@ -112,7 +131,7 @@ room, type `/odin room` and send the reply.
   teammates or far rooms)
 - [x] Secret waypoints per room (`/odin secret add [label] | remove | clear`)
 - [x] Import Odin waypoint packs and export strings (`/odin secret import [file name]`)
-- [ ] Route support: show the etherwarp steps of route packs (skipped on import now)
+- [x] Route support: route packs load and show their steps, etherwarp ticks them (0.9.5, needs testing)
 - [ ] **Test:** every room facing, map accuracy
 
 ## Phase 6: Extras
@@ -120,7 +139,7 @@ room, type `/odin room` and send the reply.
 - [x] Party finder join alert (0.9.4, needs testing)
 - [ ] Party finder stats (waits: needs web access)
 - [x] Dungeon queue: warp cooldown (0.9.4, needs testing)
-- [ ] Dungeon queue: auto requeue and kick (parked: ban risk)
+- [x] Dungeon queue: auto requeue and kick, see Phase 8 (0.9.5, needs testing)
 - [x] Croesus: chest states and unclaimed count (0.9.4, needs testing)
 - [x] Croesus: profit from a saved price file (0.9.4, needs testing)
 - [x] Breaker display (0.9.3, needs testing)
@@ -131,28 +150,42 @@ room, type `/odin room` and send the reply.
 - [x] Mage beam: hide the particles (0.9.4, needs testing)
 - [x] Camera, hide teammates, own player size (0.9.4, needs testing)
 - [x] Render optimizer: dying mobs, explosion particles, fire overlay (0.9.4, needs testing)
+- [x] Trapped chests, secret chime, server lag lost (0.9.5, needs testing)
+- [x] Leap helper, hide mob names (0.9.5, needs testing)
 - [ ] Hide other players (waits: client mods cannot read an entity's UUID, so NPCs would go too)
 - [ ] Render optimizer: falling blocks, lightning, XP orbs, dying armor stands, bone meal, fairy,
   weaver and tentacle heads (no client hook for them)
 - [x] Custom own name in chat, action bar and name tag (0.9.4, needs testing)
 - [ ] Custom name in the tab list, sidebar and menus (no client hook)
 - [x] Terminal simulator (0.9.4, needs testing)
-- [ ] Terminal simulator: Melody (left out: needs a timed row)
+- [x] Prices built into the mod, `/odin prices update` (0.9.5, needs testing)
+- [x] Low-risk mode (World tab) (0.9.5, needs testing)
+- [x] Menu: same size on every tab, Solve in groups, a help line per switch (0.9.5, needs testing)
+- [x] Terminal simulator: Melody practice, `/odin sim melody` (0.9.5, needs testing)
 - [ ] **Test:** nothing breaks earlier phases
 
-## Phase 7: Kuudra (last) (only splits exist so far)
-- [ ] Kuudra info and tracker
-- [ ] Supply, build and pearl helpers
-- [ ] Fresh tools, No Pre, Vesuvius
-- [ ] Remove perks, misc Nether features
+## Phase 7: Kuudra (built in 0.9.5, needs testing)
+- [x] Kuudra info and tracker: health box and tag, run tracker off by default (0.9.5, needs testing)
+- [x] Supply, build and pearl helpers (0.9.5, needs testing)
+- [x] Fresh tools, No Pre, Vesuvius (0.9.5, needs testing)
+- [x] Reward chest profit (0.9.5, needs testing)
+- [x] Remove perks: unused perks dimmed in the perk menu (0.9.5, needs testing)
+- [x] Misc Nether features: mana used message and auto requeue, in the Party tab (0.9.5, needs testing)
 - [ ] **Test:** each tier you play
+
+## Phase 8: Party tab (0.9.5, needs testing; both masters off by default)
+- [x] Party messages, master switch (off) (0.9.5, needs testing)
+- [x] Replies to party chat commands (0.9.5, needs testing)
+- [x] Auto requeue for dungeons and Kuudra (0.9.5, needs testing)
+- [x] Auto kick by minimum level, second class, or kicked before (0.9.5, needs testing)
+- [x] Leader commands: !warp, !kick, !allinvite, !f1 to !t5, !pt, !promote, !demote, !reinv, !kickoffline (0.9.5, needs testing)
+- [x] !boop, !invite, extra stats at the end of a run (0.9.5, needs testing)
+- [x] `/odin coords [text]` and `/odin stop` (0.9.5, needs testing)
+- Not possible: party finder stats from the web (auto kick cannot use Odin's web stats)
 
 ## Parked: check Hypixel rules first (ban risk)
 These send inputs, chat or clicks for you, or change how you click.
 - Auto Sprint
 - Command, pet, wardrobe and loadout keybinds, slot binds
-- Chat commands and auto messages (melody message)
 - Custom terminal GUI, leap menu
-- Dungeon queue auto requeue and kick
 - No Cursor Reset
-- Note: the mimic party message (0.6.0) is already built and sends chat for you. Off by default.
