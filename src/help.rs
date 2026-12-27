@@ -92,7 +92,7 @@ const HELP: &[(&str, &str)] = &[
     // More tab switches (extras.rs SWITCHES)
     ("bar-numbers", "Hides health, mana and defense numbers on the action bar."),
     ("beam-particles", "Hides all firework sparks in dungeons. Needs Mage beam on."),
-    ("hide-players", "Hides other real players in SkyBlock, at any distance unless you pick a range."),
+    ("hide-players", "Hides other real players in SkyBlock, at any distance unless you pick a range. /odin players says what it is doing."),
     ("no-front-cam", "Stops the camera switching to the front view."),
     ("death-anim", "Hides mobs in SkyBlock as soon as they start to die."),
     ("explosions", "Hides explosion particles in SkyBlock."),

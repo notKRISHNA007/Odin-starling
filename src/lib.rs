@@ -1575,7 +1575,7 @@ struct OdinPort {
     /// the lock: the layer hook runs for every layer of every frame.
     hidden_layers: AtomicU8,
     /// Real players and who to hide, behind a lock of their own.
-    players: players::Players,
+    players: Arc<players::Players>,
     /// Plain mob name stands to hide, a copy of `World::plain_tags`.
     plain_tags: RwLock<HashSet<u32>>,
     /// Switches the draw and particle hooks ask, copied here each tick so
@@ -1621,8 +1621,14 @@ impl OdinPort {
 }
 
 /// The reply to the text after `/odin`.
-fn command(state: &Mutex<State>, args: &str) -> Vec<Text> {
-    lock(state).run(args.trim())
+fn command(state: &Mutex<State>, players: &players::Players, args: &str) -> Vec<Text> {
+    let mut s = lock(state);
+    // Kept apart from the state, so answered here.
+    if args.trim() == "players" {
+        let lines = players.report(s.extras.on("hide-players"), s.location.in_skyblock);
+        return lines.iter().map(|line| prefixed(line, "white")).collect();
+    }
+    s.run(args.trim())
 }
 
 fn reply(host: &mut dyn ClientHost, lines: Vec<Text>) {
@@ -1758,25 +1764,25 @@ impl Hooks for OdinPort {
             [
                 "", "menu", "hud", "hud reset", "paul", "pb", "where", "doors", "room", "secret add",
                 "secret remove", "secret clear", "secret clear all", "secret import",
-                "sim", "prices", "prices update", "name off", "item reset", "coords", "stop",
+                "sim", "prices", "prices update", "name off", "item reset", "coords", "stop", "players",
             ]
             .map(String::from)
             .into();
         paths.extend(ui::names().map(|n| format!("toggle {n}")));
         paths.extend(termsim::NAMES.iter().map(|(n, _)| format!("sim {n}")));
         for path in paths {
-            let state = self.state.clone();
+            let (state, players) = (self.state.clone(), self.players.clone());
             let usage = format!("odin {path}").trim_end().to_string();
             event.commands.push(Command::new(&usage).executes_client(move |host, _| {
-                let lines = command(&state, &path);
+                let lines = command(&state, &players, &path);
                 reply(host, lines);
                 Some(1)
             }));
         }
-        let state = self.state.clone();
+        let (state, players) = (self.state.clone(), self.players.clone());
         event.commands.push(Command::new("odin <args:text>").executes_client(move |host, inv| {
             if let Some(CommandArgumentValue::String(args)) = inv.argument("args") {
-                let lines = command(&state, args);
+                let lines = command(&state, &players, args);
                 reply(host, lines);
             }
             Some(1)
@@ -1827,6 +1833,7 @@ impl Hooks for OdinPort {
         }
         s.sim.tick();
         let entity = host.local_player().map(|p| p.entity());
+        self.players.set_own(entity.map(|e| e.id()));
         if entity.map(|e| e.id()) != s.own.as_ref().map(|o| o.1) {
             s.own = entity.and_then(|e| Some((e.name(host)?, e.id())));
         }
@@ -2280,6 +2287,7 @@ impl Hooks for OdinPort {
     // switched on or not: they must stay this small.
     fn render_player_pre(&self, _host: &dyn ClientHost, event: &mut RenderPlayerPreEvent<'_>) -> Flow {
         if !event.who.local && self.players.hides(event.player.id) {
+            self.players.skipped();
             return Flow::Cancel;
         }
         Flow::Continue
@@ -2287,6 +2295,12 @@ impl Hooks for OdinPort {
 
     fn render_living_pre(&self, _host: &dyn ClientHost, event: &mut RenderLivingPreEvent<'_>) -> Flow {
         if event.entity.death_time > 0 && self.death_anim.load(Ordering::Relaxed) {
+            return Flow::Cancel;
+        }
+        // The engine asks `render_player_pre` only for a player whose name it
+        // knows: the others are left out here.
+        if self.players.hides_living(event.entity.kind, event.entity.id) {
+            self.players.skipped();
             return Flow::Cancel;
         }
         Flow::Continue
