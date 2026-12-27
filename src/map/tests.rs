@@ -358,7 +358,7 @@ fn settings_save_and_load() {
     let mut a = Map::default();
     a.secrets = false;
     a.names = true;
-    a.arrow = a.arrow.next().next();
+    a.arrow = a.arrow.next();
     let mut b = Map::default();
     b.load(&a.serialize());
     assert!(!b.secrets && b.names && b.arrow == Arrow::Chevron);
@@ -366,5 +366,5 @@ fn settings_save_and_load() {
     assert!(!b.secrets && b.names && b.arrow == Arrow::Chevron);
     let mut old = Map::default();
     old.load("map true 0.8 0.14 1\n");
-    assert!(old.secrets && !old.names && old.arrow == Arrow::Mint);
+    assert!(old.secrets && !old.names && old.arrow == Arrow::White);
 }

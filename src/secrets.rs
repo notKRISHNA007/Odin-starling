@@ -5,8 +5,9 @@ use crate::draw::{self, AQUA, RED};
 use crate::json::{self, Json};
 use crate::scan::{Frame, Pos};
 use crate::unpack::unpack;
-use mod_api::{WorldDrawContext, WorldLine};
+use mod_api::WorldLine;
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::Instant;
 
@@ -233,34 +234,41 @@ impl Secrets {
         })
     }
 
-    /// Every point is drawn alike; the one looked at, else the nearest, is bolder.
-    pub fn draw(&self, draw: &mut dyn WorldDrawContext, room: &str, frame: Frame, eye: [f64; 3], aimed: Option<Pos>) {
-        let mut lines: Vec<WorldLine> = Vec::new();
+    /// The point drawn bolder: the one looked at, else the nearest.
+    pub fn strongest(&self, room: &str, frame: Frame, eye: [f64; 3], aimed: Option<Pos>) -> Option<Pos> {
+        let far = |p: Pos| (0..3).map(|i| (draw::middle(p)[i] - eye[i]).powi(2)).sum::<f64>();
+        let points = || self.shown(room).map(|p| frame.real(p.at));
+        points().find(|&at| Some(at) == aimed).or_else(|| points().min_by(|&a, &b| far(a).total_cmp(&far(b))))
+    }
+
+    /// Everything `markers` shows, to know when to draw them again.
+    pub fn marker_key(&self, room: &str, frame: Frame, strong: Option<Pos>, key: &mut impl Hasher) {
+        (room, frame.clay, frame.rotation as u8, strong, self.trapped_on).hash(key);
+        self.trapped.hash(key);
+        for p in self.shown(room) {
+            (p.at, &p.label).hash(key);
+        }
+    }
+
+    /// The room's points and trapped chests; `strong` is drawn bolder.
+    pub fn markers(&self, room: &str, frame: Frame, strong: Option<Pos>, lines: &mut Vec<WorldLine>) {
         for &at in self.trapped.iter().filter(|_| self.trapped_on) {
             // Slightly inside the block, so the secret's box stays visible.
             let min = at.map(f64::from);
-            draw::outline(min.map(|v| v + 0.1), min.map(|v| v + 0.9), RED, &mut lines);
+            draw::outline(min.map(|v| v + 0.1), min.map(|v| v + 0.9), RED, lines);
         }
-        let far = |p: Pos| (0..3).map(|i| (draw::middle(p)[i] - eye[i]).powi(2)).sum::<f64>();
-        let points: Vec<(&Point, Pos)> = self.shown(room).map(|p| (p, frame.real(p.at))).collect();
-        let strong = points
-            .iter()
-            .map(|p| p.1)
-            .find(|&at| Some(at) == aimed)
-            .or_else(|| points.iter().map(|p| p.1).min_by(|&a, &b| far(a).total_cmp(&far(b))));
-        for &(p, at) in &points {
+        for p in self.shown(room) {
+            let at = frame.real(p.at);
             if Some(at) == strong {
-                draw::cube_strong(at, AQUA, &mut lines);
+                draw::cube_strong(at, AQUA, lines);
             } else {
-                draw::cube(at, AQUA, &mut lines);
+                draw::cube(at, AQUA, lines);
             }
             if !p.label.is_empty() {
                 let mid = draw::middle(at);
-                draw::tag(draw, [mid[0], mid[1] + 1.0, mid[2]], &p.label);
+                // Held for the frame: nothing is drawn here.
+                draw::queue_tag([mid[0], mid[1] + 1.0, mid[2]], &p.label);
             }
-        }
-        if !lines.is_empty() {
-            let _ = draw.lines(&lines);
         }
     }
 
@@ -385,6 +393,27 @@ impl Secrets {
 mod tests {
     use super::*;
     use crate::scan::Rotation;
+
+    #[test]
+    fn kept_markers_are_told_of_every_change() {
+        let mut s = Secrets { on: true, ..Secrets::default() };
+        let frame = Frame { rotation: Rotation::North, clay: [0, 0] };
+        s.add("Room", frame, [1, 70, 1], "");
+        let key = |s: &Secrets, strong| {
+            let mut h = std::hash::DefaultHasher::new();
+            s.marker_key("Room", frame, strong, &mut h);
+            h.finish()
+        };
+        let first = key(&s, None);
+        assert_eq!(key(&s, None), first);
+        assert_ne!(key(&s, Some([1, 70, 1])), first);
+        s.trapped.push([2, 70, 2]);
+        let trapped = key(&s, None);
+        assert_ne!(trapped, first);
+        // The secret is taken.
+        s.done.push(("Room".into(), s.rooms["Room"][0].at, true));
+        assert_ne!(key(&s, None), trapped);
+    }
 
     #[test]
     fn points_follow_the_room_and_import() {

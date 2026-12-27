@@ -39,31 +39,37 @@ impl Marks {
     }
 
     /// Doors sit midway between rooms, on a 16 block grid starting at -185.
-    pub fn scan_doors(&mut self, host: &dyn ClientHost, level: LevelRef) {
+    /// Looks at a quarter of the gaps, `part` 0 to 3.
+    pub fn scan_doors(&mut self, host: &dyn ClientHost, level: LevelRef, part: usize) {
         for gx in 0..11 {
             for gz in 0..11 {
-                if (gx + gz) % 2 == 0 {
+                // Every other place is a gap: half their index numbers them.
+                if (gx + gz) % 2 == 0 || (gx * 11 + gz) as usize / 2 % 4 != part {
                     continue;
                 }
                 let at = [-185 + 16 * gx, -185 + 16 * gz];
                 // An unloaded column keeps what was seen before.
-                let ids: Vec<&str> = (69..=72)
-                    .filter_map(|y| level.block_state(host, [at[0], y, at[1]]))
-                    .filter_map(|s| s.block().id(host))
-                    .collect();
-                if ids.first().is_none_or(|id| *id == "minecraft:void_air") {
+                let id = |y| level.block_state(host, [at[0], y, at[1]]).and_then(|s| s.block().id(host));
+                let first = id(69);
+                if first.is_none_or(|id| id == "minecraft:void_air") {
                     continue;
                 }
-                let door = if ids.contains(&"minecraft:coal_block") {
+                let ids = [first, id(70), id(71), id(72)];
+                let door = if ids.contains(&Some("minecraft:coal_block")) {
                     Some(false)
-                } else if ids.contains(&"minecraft:red_terracotta") {
+                } else if ids.contains(&Some("minecraft:red_terracotta")) {
                     Some(true)
                 } else {
                     None
                 };
-                self.doors.retain(|d| d.0 != at);
-                if let Some(blood) = door {
-                    self.doors.push((at, blood));
+                // In place: the list only changes when a door does.
+                match (self.doors.iter().position(|d| d.0 == at), door) {
+                    (Some(i), Some(blood)) => self.doors[i].1 = blood,
+                    (Some(i), None) => {
+                        self.doors.remove(i);
+                    }
+                    (None, Some(blood)) => self.doors.push((at, blood)),
+                    (None, None) => {}
                 }
             }
         }

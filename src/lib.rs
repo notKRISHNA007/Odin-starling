@@ -65,6 +65,7 @@ use mod_api::{
 };
 use std::path::PathBuf;
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -275,6 +276,8 @@ struct State {
     menu: Menu,
     /// The lobby last seen, kept across the blank moment of a server change.
     server: Option<String>,
+    /// World markers kept from frame to frame.
+    scene: draw::Scene,
     /// Each widget's lines, rebuilt on ticks rather than every frame.
     lines: Vec<Vec<ui::Line>>,
     /// Ticks until the menu opens: chat must close first.
@@ -290,6 +293,25 @@ impl State {
 
     fn important(&mut self, message: &str, secs: u64) {
         self.alerts.push(message, true, secs, Instant::now());
+    }
+
+    /// Starts a frame of the world with the markers that stay put, which are
+    /// drawn again only when what they show has changed.
+    fn markers(&self, scene: &mut draw::Scene, eye: [f64; 3]) {
+        let room = (self.location.island == Island::Dungeon).then(|| self.room()).flatten();
+        let strong = room.and_then(|(name, frame)| self.secrets.strongest(name, frame, eye, self.world.aimed()));
+        let mut key = DefaultHasher::new();
+        self.world.marker_key(&mut key);
+        if let Some((name, frame)) = room {
+            self.secrets.marker_key(name, frame, strong, &mut key);
+        }
+        if scene.begin(self.world.config.style, self.world.config.colors, eye, key.finish()) {
+            self.world.markers(&mut scene.lines);
+            if let Some((name, frame)) = room {
+                self.secrets.markers(name, frame, strong, &mut scene.lines);
+            }
+            scene.keep();
+        }
     }
 
     fn refresh_hud(&mut self) {
@@ -1720,10 +1742,10 @@ impl Hooks for OdinPort {
             s.mounted.clear();
         }
         s.sim.tick();
-        s.own = host.local_player().and_then(|p| {
-            let entity = p.entity();
-            Some((entity.name(host)?, entity.id()))
-        });
+        let entity = host.local_player().map(|p| p.entity());
+        if entity.map(|e| e.id()) != s.own.as_ref().map(|o| o.1) {
+            s.own = entity.and_then(|e| Some((e.name(host)?, e.id())));
+        }
         self.held_size.store(u32::from(s.extras.item_size), Ordering::Relaxed);
         let layers = if s.location.in_skyblock { s.extras.layers() } else { 0 };
         self.hidden_layers.store(layers, Ordering::Relaxed);
@@ -2014,42 +2036,37 @@ impl Hooks for OdinPort {
     }
 
     fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
-        let s = lock(&self.state);
-        if s.location.in_skyblock {
-            // Fills and name tags are gathered and picked by distance from the eye.
-            let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
-            let eye = feet.map_or([0.0; 3], |[x, y, z]| [x, y + 1.62, z]);
-            draw::begin(s.world.config.style, s.world.config.colors, eye);
-            s.world.draw(host, event.view.partial_tick, &mut *event.draw);
-            let height = f64::from(s.spring.blocks());
-            if s.world.config.spring_box && height > 0.0 {
-                let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
-                if let Some([x, y, z]) = feet {
-                    let mut lines = Vec::new();
-                    let min = [x, y + height, z];
-                    draw::outline_far(min, min.map(|v| v + 1.0), draw::AQUA, &mut lines);
-                    let _ = event.draw.lines(&lines);
-                }
-            }
-            s.solvers.draw(host, &mut *event.draw);
-            s.gyro.draw(&mut *event.draw);
-            if s.location.island == Island::Dungeon {
-                let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
-                if let Some([x, y, z]) = feet {
-                    s.beams.draw(&mut *event.draw, [x, y, z]);
-                    s.puzzles.draw(&mut *event.draw, [x, y + 1.62, z]);
-                }
-                if let Some((name, frame)) = s.room() {
-                    s.secrets.draw(&mut *event.draw, name, frame, eye, s.world.aimed());
-                }
-                s.boss.draw(&mut *event.draw);
-            }
-            if s.location.island == Island::Kuudra {
-                let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
-                s.kuudra.draw(host, &mut *event.draw, feet);
-            }
-            draw::end(&mut *event.draw);
+        let mut s = lock(&self.state);
+        if !s.location.in_skyblock {
+            return;
         }
+        let partial = event.view.partial_tick;
+        // Asked once a frame.
+        let feet = host.local_player().and_then(|p| p.entity().position_at(host, partial));
+        let eye = feet.map_or([0.0; 3], |[x, y, z]| [x, y + 1.62, z]);
+        // Fills and name tags are gathered and picked by distance from the eye.
+        let mut scene = std::mem::take(&mut s.scene);
+        s.markers(&mut scene, eye);
+        s.world.moving(host, partial, &mut scene.lines, &mut *event.draw);
+        let height = f64::from(s.spring.blocks());
+        if let Some([x, y, z]) = feet.filter(|_| s.world.config.spring_box && height > 0.0) {
+            let min = [x, y + height, z];
+            draw::outline_far(min, min.map(|v| v + 1.0), draw::AQUA, &mut scene.lines);
+        }
+        s.solvers.draw(host, &mut *event.draw);
+        s.gyro.draw(&mut *event.draw);
+        if s.location.island == Island::Dungeon {
+            if let Some([x, y, z]) = feet {
+                s.beams.draw(&mut *event.draw, [x, y, z]);
+                s.puzzles.draw(&mut *event.draw, [x, y + 1.62, z]);
+            }
+            s.boss.draw(&mut *event.draw);
+        }
+        if s.location.island == Island::Kuudra {
+            s.kuudra.draw(host, &mut *event.draw, feet);
+        }
+        scene.end(&mut *event.draw);
+        s.scene = scene;
     }
 
     fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
@@ -2376,6 +2393,47 @@ impl Hooks for OdinPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_markers_follow_their_data() {
+        #[derive(Default)]
+        struct Fake(usize);
+        impl mod_api::WorldDrawContext for Fake {
+            fn draw_text_mesh(&mut self, _: mod_api::TextMeshRef, _: [f64; 3], _: [f32; 12], _: u32) -> Result<f32, mod_api::DrawError> {
+                Ok(0.0)
+            }
+            fn lines(&mut self, lines: &[mod_api::WorldLine]) -> Result<(), mod_api::DrawError> {
+                self.0 += lines.len();
+                Ok(())
+            }
+            fn quads(&mut self, _: &[mod_api::WorldQuad]) -> Result<(), mod_api::DrawError> {
+                Ok(())
+            }
+        }
+        fn lines(s: &State, scene: &mut draw::Scene) -> usize {
+            s.markers(scene, [-153.0, 70.0, -185.0]);
+            let mut fake = Fake::default();
+            scene.end(&mut fake);
+            fake.0
+        }
+        let mut s = State::default();
+        let mut scene = draw::Scene::default();
+        s.world.config.all_doors = true;
+        assert_eq!(lines(&s, &mut scene), 0);
+        s.world.marks.doors = vec![([-169, -185], false), ([-137, -185], true)];
+        let both = lines(&s, &mut scene);
+        assert!(both > 0);
+        assert_eq!(lines(&s, &mut scene), both);
+        // A door opens.
+        s.world.marks.doors.pop();
+        assert_eq!(lines(&s, &mut scene), both / 2);
+        s.world.config.style = draw::Style::Box;
+        assert_ne!(lines(&s, &mut scene), both / 2);
+        // Leaving the world.
+        s.world.leave();
+        s.world.marks.doors.clear();
+        assert_eq!(lines(&s, &mut scene), 0);
+    }
 
     #[test]
     fn party_events_from_chat_reach_the_outbox() {

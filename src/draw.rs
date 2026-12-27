@@ -87,28 +87,93 @@ struct Frame {
     colors: Colors,
     eye: [f64; 3],
     quads: Vec<WorldQuad>,
-    tags: Vec<(f64, [f64; 3], String)>,
+    tags: Vec<Tag>,
+}
+
+struct Tag {
+    far: f64,
+    at: [f64; 3],
+    text: Text,
+    /// Shows however far it is.
+    always: bool,
 }
 
 thread_local! {
     static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
 }
 
-/// Starts a frame. Until `end`, fills and name tags are gathered.
-pub fn begin(style: Style, colors: Colors, eye: [f64; 3]) {
-    FRAME.set(Some(Frame { style, colors, eye, quads: Vec::new(), tags: Vec::new() }));
+/// The markers that stay put, kept from frame to frame, in buffers that each
+/// frame's moving shapes are added to and reuse.
+#[derive(Default)]
+pub struct Scene {
+    pub lines: Vec<WorldLine>,
+    quads: Vec<WorldQuad>,
+    tags: Vec<Tag>,
+    order: Vec<(f64, usize)>,
+    /// How much of `lines`, `quads` and `tags` is the kept part.
+    kept: [usize; 3],
+    /// What the kept part was built from, and where the eye was.
+    built: Option<(u64, [f64; 3])>,
 }
 
-/// Submits the frame's fills and the name tags worth showing.
-pub fn end(draw: &mut dyn WorldDrawContext) {
-    let Some(mut frame) = FRAME.take() else { return };
-    if !frame.quads.is_empty() {
-        let _ = draw.quads(&frame.quads);
+/// How far the eye may move before fading and tag distances are worked out again.
+const STILL: f64 = 0.5;
+
+impl Scene {
+    /// Starts a frame. Until `end`, fills and name tags are gathered. True
+    /// when the kept markers must be drawn again, followed by `keep`: `key`
+    /// covers all they show.
+    pub fn begin(&mut self, style: Style, colors: Colors, eye: [f64; 3], key: u64) -> bool {
+        let key = key.wrapping_mul(31).wrapping_add((style as u64) * 4 + colors as u64);
+        let fresh = self.built.is_some_and(|(was, at)| was == key && distance(eye, at, at) <= STILL);
+        if fresh {
+            self.lines.truncate(self.kept[0]);
+            self.quads.truncate(self.kept[1]);
+            self.tags.truncate(self.kept[2]);
+        } else {
+            self.built = Some((key, eye));
+            self.kept = [0; 3];
+            self.lines.clear();
+            self.quads.clear();
+            self.tags.clear();
+        }
+        let (quads, tags) = (std::mem::take(&mut self.quads), std::mem::take(&mut self.tags));
+        FRAME.set(Some(Frame { style, colors, eye, quads, tags }));
+        !fresh
     }
-    frame.tags.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (i, (far, at, text)) in frame.tags.iter().enumerate() {
-        if i < FEW || (i < MOST && *far <= TAG_RANGE) {
-            tag_far(draw, *at, text);
+
+    /// Everything drawn so far stays for the next frames.
+    pub fn keep(&mut self) {
+        self.kept = FRAME.with_borrow(|f| f.as_ref().map_or([0; 3], |f| [self.lines.len(), f.quads.len(), f.tags.len()]));
+    }
+
+    /// Submits the lines, the fills and the name tags worth showing.
+    pub fn end(&mut self, draw: &mut dyn WorldDrawContext) {
+        let Some(frame) = FRAME.take() else { return };
+        (self.quads, self.tags) = (frame.quads, frame.tags);
+        let (kept, moving) = self.lines.split_at(self.kept[0].min(self.lines.len()));
+        for lines in [kept, moving] {
+            if !lines.is_empty() {
+                let _ = draw.lines(lines);
+            }
+        }
+        if !self.quads.is_empty() {
+            let _ = draw.quads(&self.quads);
+        }
+        let options = NameTagOptions::new(true, true, 0xF0);
+        self.order.clear();
+        for (i, tag) in self.tags.iter().enumerate() {
+            if tag.always {
+                let _ = draw.name_tag(tag.at, &tag.text, options);
+            } else {
+                self.order.push((tag.far, i));
+            }
+        }
+        self.order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (n, &(far, i)) in self.order.iter().enumerate() {
+            if n < FEW || (n < MOST && far <= TAG_RANGE) {
+                let _ = draw.name_tag(self.tags[i].at, &self.tags[i].text, options);
+            }
         }
     }
 }
@@ -225,16 +290,30 @@ pub fn middle(p: [i32; 3]) -> [f64; 3] {
     p.map(|v| f64::from(v) + 0.5)
 }
 
+/// Holds a tag for the end of the frame; false outside one.
+fn queue(at: [f64; 3], text: &str, always: bool) -> bool {
+    FRAME.with_borrow_mut(|frame| {
+        let Some(frame) = frame else { return false };
+        frame.tags.push(Tag { far: distance(frame.eye, at, at), at, text: Text::literal(text), always });
+        true
+    })
+}
+
+/// `tag` for markers that are kept.
+pub fn queue_tag(at: [f64; 3], text: &str) {
+    queue(at, text, false);
+}
+
 /// A name tag that shows only when it is among the near ones.
 pub fn tag(draw: &mut dyn WorldDrawContext, at: [f64; 3], text: &str) {
-    let queued = FRAME.with_borrow_mut(|frame| {
-        let Some(frame) = frame else { return false };
-        frame.tags.push((distance(frame.eye, at, at), at, text.into()));
-        true
-    });
-    if !queued {
+    if !queue(at, text, false) {
         tag_far(draw, at, text);
     }
+}
+
+/// A name tag that always shows, part of the frame so that it can be kept.
+pub fn pin(at: [f64; 3], text: &str) {
+    queue(at, text, true);
 }
 
 /// A name tag that always shows.
@@ -256,6 +335,9 @@ mod tests {
         fn draw_text_mesh(&mut self, _: mod_api::TextMeshRef, _: [f64; 3], _: [f32; 12], _: u32) -> Result<f32, mod_api::DrawError> {
             Ok(0.0)
         }
+        fn lines(&mut self, _: &[WorldLine]) -> Result<(), mod_api::DrawError> {
+            Ok(())
+        }
         fn quads(&mut self, quads: &[WorldQuad]) -> Result<(), mod_api::DrawError> {
             self.quads += quads.len();
             Ok(())
@@ -267,12 +349,12 @@ mod tests {
     }
 
     fn boxed(style: Style, colors: Colors, at: f64, f: fn([f64; 3], [f64; 3], u32, &mut Vec<WorldLine>)) -> (Vec<WorldLine>, usize) {
-        begin(style, colors, [0.0; 3]);
-        let mut lines = Vec::new();
-        f([at, 0.0, 0.0], [at + 1.0, 1.0, 1.0], GREEN, &mut lines);
+        let mut scene = Scene::default();
+        scene.begin(style, colors, [0.0; 3], 0);
+        f([at, 0.0, 0.0], [at + 1.0, 1.0, 1.0], GREEN, &mut scene.lines);
         let mut fake = Fake::default();
-        end(&mut fake);
-        (lines, fake.quads)
+        scene.end(&mut fake);
+        (scene.lines, fake.quads)
     }
 
     #[test]
@@ -310,15 +392,41 @@ mod tests {
     }
 
     #[test]
+    fn kept_markers_are_built_again_only_when_something_changed() {
+        let mut scene = Scene::default();
+        let mut frame = |colors, eye: [f64; 3], key, moving: bool| {
+            let built = scene.begin(Style::Corners, colors, eye, key);
+            if built {
+                cube([1, 0, 0], GREEN, &mut scene.lines);
+                pin([1.0, 0.0, 0.0], "kept");
+                scene.keep();
+            }
+            if moving {
+                cube([3, 0, 0], RED, &mut scene.lines);
+            }
+            let mut fake = Fake::default();
+            scene.end(&mut fake);
+            (built, scene.lines.len(), fake.quads, fake.tags.len())
+        };
+        assert_eq!(frame(Colors::Soft, [0.0; 3], 1, true), (true, 48, 12, 1));
+        // The moving box goes; the kept one stays, with its fill and tag.
+        assert_eq!(frame(Colors::Soft, [0.4, 0.0, 0.0], 1, false), (false, 24, 6, 1));
+        assert_eq!(frame(Colors::Soft, [0.6, 0.0, 0.0], 1, false), (true, 24, 6, 1));
+        assert_eq!(frame(Colors::Soft, [0.6, 0.0, 0.0], 2, false), (true, 24, 6, 1));
+        assert_eq!(frame(Colors::White, [0.6, 0.0, 0.0], 2, false), (true, 24, 6, 1));
+    }
+
+    #[test]
     fn only_near_tags_show() {
         let shown = |places: &[f64]| {
-            begin(Style::Corners, Colors::Soft, [0.0; 3]);
+            let mut scene = Scene::default();
+            scene.begin(Style::Corners, Colors::Soft, [0.0; 3], 0);
             let mut fake = Fake::default();
             for &x in places {
                 tag(&mut fake, [x, 0.0, 0.0], "a");
             }
             assert!(fake.tags.is_empty());
-            end(&mut fake);
+            scene.end(&mut fake);
             fake.tags.iter().map(|t| t[0]).collect::<Vec<_>>()
         };
         // The nearest few show even when all are far.

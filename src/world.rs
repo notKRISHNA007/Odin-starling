@@ -8,6 +8,7 @@ use crate::rooms;
 use crate::marks::{self, Marks};
 use crate::text::strip_codes;
 use mod_api::{ClientHost, CrosshairTarget, EntityRef, Text, WorldDrawContext, WorldLine};
+use std::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
@@ -102,6 +103,11 @@ pub struct World {
     /// The cells of the room being stood in.
     room: Vec<rooms::Cell>,
     scanned: Option<(rooms::Cell, u32)>,
+    /// Rooms already read in full, by the cell they were read from.
+    known_rooms: HashMap<rooms::Cell, Vec<rooms::Cell>>,
+    /// Whether an entity is an armour stand, which never changes: only those
+    /// carry the names read here, and the others are asked once.
+    stands: HashMap<u32, bool>,
     /// Set from the room scanner.
     pub fairy: Option<rooms::Cell>,
     /// The secret block under the crosshair at the last tick.
@@ -232,6 +238,8 @@ impl World {
             self.marks.key = None;
             self.room.clear();
             self.scanned = None;
+            self.known_rooms.clear();
+            self.stands.clear();
             self.fairy = None;
             return;
         }
@@ -243,13 +251,22 @@ impl World {
             return;
         };
         if self.config.doors {
-            if ticks % 20 == 0 {
-                self.marks.scan_doors(host, level);
-            }
+            // A quarter of the gaps each time: all of them once a second.
+            self.marks.scan_doors(host, level, (ticks / 5) as usize % 4);
             // Rescan on entering a cell, and now and then as chunks arrive.
             if let Some(cell) = rooms::cell(x, z) {
                 if self.scanned.is_none_or(|(at, when)| at != cell || ticks.wrapping_sub(when) >= 40) {
-                    self.room = rooms::scan(host, level, cell);
+                    // A room read with all of it loaded cannot change.
+                    self.room = match self.known_rooms.get(&cell) {
+                        Some(room) => room.clone(),
+                        None => {
+                            let (room, whole) = rooms::scan(host, level, cell);
+                            if whole {
+                                self.known_rooms.insert(cell, room.clone());
+                            }
+                            room
+                        }
+                    };
                     self.scanned = Some((cell, ticks));
                 }
             }
@@ -294,6 +311,18 @@ impl World {
             }
             if self.config.plain_names && plain.contains(&id) {
                 self.plain_tags.insert(id);
+                continue;
+            }
+            let stand = match self.stands.get(&id) {
+                Some(&stand) => stand,
+                None => {
+                    let Some(kind) = entity.kind(host).and_then(|k| k.id(host)) else { continue };
+                    let stand = &*kind == "minecraft:armor_stand";
+                    self.stands.insert(id, stand);
+                    stand
+                }
+            };
+            if !stand {
                 continue;
             }
             let Some(name) = entity.custom_name(host).ok().flatten() else { continue };
@@ -398,6 +427,8 @@ impl World {
         self.plain_tags.clear();
         self.room.clear();
         self.scanned = None;
+        self.known_rooms.clear();
+        self.stands.clear();
         self.fairy = None;
         self.aimed = None;
         self.player = None;
@@ -405,29 +436,58 @@ impl World {
         self.ether = None;
     }
 
-    pub fn draw(&self, host: &dyn ClientHost, partial: f32, draw: &mut dyn WorldDrawContext) {
-        let mut lines = Vec::new();
-        self.mob_boxes(host, partial, &mut lines);
+    /// The waypoints on this island: list number or sender, block and colour.
+    fn waypoints(&self) -> impl Iterator<Item = (usize, Option<&str>, [i32; 3], u32)> {
         let island = self.island.name();
-        let saved = self
-            .saved
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| w.island == island)
-            .map(|(i, w)| (format!("#{}", i + 1), w.at, draw::AQUA));
-        let temp = self.temp.iter().map(|w| (w.name.clone(), w.at, draw::GOLD));
-        for (name, at, color) in saved.chain(temp) {
-            let [x, y, z] = block(at);
-            draw::cube_far(at, color, &mut lines);
-            let top = [x + 0.5, y + 1.0, z + 0.5];
-            draw::line(top, [top[0], y + 60.0, top[2]], color, &mut lines);
+        let saved = self.saved.iter().enumerate().filter(move |(_, w)| w.island == island);
+        let saved = saved.map(|(i, w)| (i + 1, None, w.at, draw::AQUA));
+        saved.chain(self.temp.iter().map(|w| (0, Some(w.name.as_str()), w.at, draw::GOLD)))
+    }
+
+    /// Blocks from the player to a waypoint, as its tag says.
+    fn away(&self, at: [i32; 3]) -> String {
+        let far = self.player.map_or(0.0, |p| {
+            (0..3).map(|i| (p[i] - f64::from(at[i])).powi(2)).sum::<f64>().sqrt()
+        });
+        format!("{far:.0}m")
+    }
+
+    /// Everything `markers` shows, to know when to draw them again.
+    pub fn marker_key(&self, key: &mut impl Hasher) {
+        for (number, name, at, _) in self.waypoints() {
+            (number, name, at).hash(key);
+            // The tag's whole metres.
             let far = self.player.map_or(0.0, |p| {
-                ((p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2)).sqrt()
+                (0..3).map(|i| (p[i] - f64::from(at[i])).powi(2)).sum::<f64>().sqrt()
             });
-            draw::tag_far(draw, top, &format!("{name} {far:.0}m"));
+            (far.round_ties_even() as i64).hash(key);
+        }
+        let c = &self.config;
+        (c.secrets, c.doors, c.all_doors, self.boss).hash(key);
+        for clicked in &self.clicked {
+            (clicked.at, clicked.locked).hash(key);
+        }
+        let marks = &self.marks;
+        (&marks.doors, marks.blood_opened, marks.blood_key, marks.wither_keys > 0).hash(key);
+        (&self.room, self.fairy).hash(key);
+        marks.key.map(|(at, blood)| (at.map(f64::to_bits), blood)).hash(key);
+    }
+
+    /// The boxes and tags that stay put.
+    pub fn markers(&self, lines: &mut Vec<WorldLine>) {
+        for (number, name, at, color) in self.waypoints() {
+            let [x, y, z] = block(at);
+            draw::cube_far(at, color, lines);
+            let top = [x + 0.5, y + 1.0, z + 0.5];
+            draw::line(top, [top[0], y + 60.0, top[2]], color, lines);
+            let far = self.away(at);
+            match name {
+                Some(name) => draw::pin(top, &format!("{name} {far}")),
+                None => draw::pin(top, &format!("#{number} {far}")),
+            }
         }
         for c in self.clicked.iter().filter(|_| self.config.secrets) {
-            draw::cube(c.at, if c.locked { draw::RED } else { draw::AQUA }, &mut lines);
+            draw::cube(c.at, if c.locked { draw::RED } else { draw::AQUA }, lines);
         }
         let marks = &self.marks;
         for &([x, z], blood) in &marks.doors {
@@ -444,23 +504,26 @@ impl World {
             let color = if open { draw::GREEN } else { draw::RED };
             let [x, z] = [f64::from(x), f64::from(z)];
             let (min, max) = ([x - 1.0, 69.0, z - 1.0], [x + 2.0, 73.0, z + 2.0]);
-            draw::outline(min, max, color, &mut lines);
+            draw::outline(min, max, color, lines);
         }
         if let Some(([x, y, z], blood)) = marks.key {
             let color = if blood { draw::RED } else { draw::DARK };
             let (min, max) = ([x - 0.5, y + 1.0, z - 0.5], [x + 0.5, y + 2.0, z + 0.5]);
-            draw::outline_far(min, max, color, &mut lines);
+            draw::outline_far(min, max, color, lines);
         }
+    }
+
+    /// The mob boxes, timers and teleport target, drawn every frame.
+    pub fn moving(&self, host: &dyn ClientHost, partial: f32, lines: &mut Vec<WorldLine>, draw: &mut dyn WorldDrawContext) {
+        self.mob_boxes(host, partial, lines);
+        let marks = &self.marks;
         let now = Instant::now();
         for &(at, back) in marks.pots.iter().filter(|p| p.1 > now && self.config.terracotta) {
             let [x, y, z] = block(at);
             draw::tag_far(draw, [x + 0.5, y, z + 0.5], &format!("{:.1}s", (back - now).as_secs_f32()));
         }
         if let Some(t) = &self.ether {
-            draw::cube_far(t.at, if t.ok { draw::GREEN } else { draw::RED }, &mut lines);
-        }
-        if !lines.is_empty() {
-            let _ = draw.lines(&lines);
+            draw::cube_far(t.at, if t.ok { draw::GREEN } else { draw::RED }, lines);
         }
     }
 

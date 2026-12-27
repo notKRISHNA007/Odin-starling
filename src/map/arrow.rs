@@ -8,8 +8,8 @@ type Point = [f32; 2];
 /// "Map arrow", as the menu names them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Arrow {
-    #[default]
     Mint,
+    #[default]
     White,
     Chevron,
     Beam,

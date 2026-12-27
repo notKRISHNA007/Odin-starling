@@ -83,8 +83,10 @@ pub fn fairy_door(room: &[Cell], fairy: Option<Cell>, door: [i32; 2]) -> bool {
     })
 }
 
-pub fn scan(host: &dyn ClientHost, level: LevelRef, start: Cell) -> Vec<Cell> {
-    flood(start, |a, b| {
+/// The room's cells, and whether every block asked about was loaded.
+pub fn scan(host: &dyn ClientHost, level: LevelRef, start: Cell) -> (Vec<Cell>, bool) {
+    let whole = std::cell::Cell::new(true);
+    let room = flood(start, |a, b| {
         // Sample the gap well away from the middle, where doors are.
         [-10, 10].into_iter().any(|off| {
             let (x, z) = if a[0] != b[0] {
@@ -93,13 +95,15 @@ pub fn scan(host: &dyn ClientHost, level: LevelRef, start: Cell) -> Vec<Cell> {
                 (center(a[0]) + off, (center(a[1]) + center(b[1])) / 2)
             };
             (60..=110).any(|y| {
-                level
-                    .block_state(host, [x, y, z])
-                    .and_then(|s| s.block().id(host))
-                    .is_some_and(|id| !matches!(id, "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"))
+                let id = level.block_state(host, [x, y, z]).and_then(|s| s.block().id(host));
+                if id.is_none_or(|id| id == "minecraft:void_air") {
+                    whole.set(false);
+                }
+                id.is_some_and(|id| !matches!(id, "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"))
             })
         })
-    })
+    });
+    (room, whole.get())
 }
 
 /// Whether the door column at `[x, z]` is on the edge of one of these cells.
