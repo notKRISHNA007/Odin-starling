@@ -100,6 +100,8 @@ pub struct Simon {
     /// The first round shows two lanterns out of order.
     later: bool,
     idle: u32,
+    /// Start button presses in the first round.
+    starts: u8,
 }
 
 const START: Pos = [110, 121, 91];
@@ -113,6 +115,19 @@ impl Simon {
     /// are one block in front of the lanterns.
     pub fn finished(&self, [x, y, z]: Pos) -> Option<usize> {
         (self.order.last() == Some(&[x + 1, y, z])).then_some(self.order.len())
+    }
+
+    /// Whether a press on `pos` is one Odin lets through: with `wrong`, only
+    /// the next button; with `start`, at most that many on the start button
+    /// in the first round. Unsure: it is.
+    pub fn allows(&mut self, pos @ [x, y, z]: Pos, wrong: bool, start: Option<u8>) -> bool {
+        if pos == START {
+            let Some(most) = start.filter(|_| !self.later) else { return true };
+            self.starts = self.starts.saturating_add(1);
+            return self.starts <= most;
+        }
+        let button = x == 110 && (120..=123).contains(&y) && (92..=95).contains(&z);
+        !(wrong && button) || self.order.get(self.next).is_none_or(|&want| want == [111, y, z])
     }
 
     fn clear(&mut self) {
@@ -318,6 +333,7 @@ impl Solvers {
                     > 8
             {
                 self.simon.later = true;
+                self.simon.starts = 0;
             }
         }
         if ticks % 10 != 0 {
@@ -388,6 +404,10 @@ impl Solvers {
 
     /// Returns an alert naming the quiz answer.
     pub fn chat(&mut self, host: &dyn ClientHost, message: &str) -> Option<String> {
+        // The device opens anew after this line.
+        if message == "[BOSS] Storm: I should have known that I stood no chance." {
+            self.simon.starts = 0;
+        }
         if message.contains(" completed a device! (") {
             let own = host.local_player().and_then(|p| p.entity().name(host));
             if let (Some(own), Some((at, _))) = (own, here(host)) {
@@ -665,6 +685,29 @@ pub const LIST: [(&str, &str); 7] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simon_presses_that_are_let_through() {
+        let mut simon = Simon::default();
+        let button = |y, z| [110, y, z];
+        // Nothing seen yet: unsure.
+        assert!(simon.allows(button(120, 92), true, None));
+        for (y, z) in [(120, 92), (121, 93)] {
+            simon.change([111, y, z], "sea_lantern", "obsidian", false, 0);
+        }
+        // The first round turns the first two round.
+        assert!(simon.allows(button(121, 93), true, None));
+        assert!(!simon.allows(button(120, 92), true, None));
+        assert!(simon.allows(button(120, 92), false, None));
+        // Blocks that are not the device's buttons are untouched.
+        assert!(simon.allows([109, 120, 92], true, None) && simon.allows(START, true, None));
+        for _ in 0..4 {
+            assert!(simon.allows(START, false, Some(4)));
+        }
+        assert!(!simon.allows(START, false, Some(4)));
+        simon.later = true;
+        assert!(simon.allows(START, false, Some(4)));
+    }
 
     #[test]
     fn npc_lines_and_blaze_tags() {

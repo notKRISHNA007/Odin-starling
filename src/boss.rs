@@ -6,7 +6,7 @@ use crate::text::{raw, strip_codes};
 use crate::ui::{ACCENT, Line, WHITE};
 use mod_api::{ClientHost, EntityRef, LevelRef, Tag, WorldDrawContext, WorldLine};
 use std::ops::ControlFlow;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -22,7 +22,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { align: true, bear: true, dragons: true, relics: true, camp: true, terms: true, inactive: true }
+        Self { align: true, bear: true, dragons: true, relics: true, camp: true, terms: true, inactive: false }
     }
 }
 
@@ -154,6 +154,8 @@ fn cauldron(pos: [i32; 3]) -> Option<usize> {
 pub struct Boss {
     pub config: Config,
     align: Vec<([i32; 3], u8)>,
+    /// Frames clicked lately: slot, how it should be turned now, when.
+    turned: Vec<(usize, u8, Instant)>,
     bear_kills: usize,
     bear_at: Option<Instant>,
     spawning: [Option<Instant>; 5],
@@ -219,6 +221,24 @@ fn frame(host: &dyn ClientHost, e: EntityRef) -> Option<([i32; 3], i8)> {
         _ => e.position(host)?.map(|v| v.floor() as i32),
     };
     Some((at, turned))
+}
+
+/// A frame's place in the device's grid of 5 by 5.
+fn frame_slot([x, y, z]: [i32; 3]) -> Option<usize> {
+    let (dy, dz) = (y - 120, z - 75);
+    (x == -2 && (0..5).contains(&dy) && (0..5).contains(&dz)).then(|| (dy + dz * 5) as usize)
+}
+
+/// How each arrow of the device is turned, -1 where there is none.
+fn read_frames(host: &dyn ClientHost, level: LevelRef) -> [i8; 25] {
+    let mut frames = [-1i8; 25];
+    for e in entities(host, level, [-3.0, 119.0, 74.0], [0.0, 126.0, 81.0], "minecraft:item_frame") {
+        let Some((at, turned)) = frame(host, e) else { continue };
+        if let Some(i) = frame_slot(at) {
+            frames[i] = turned.rem_euclid(8);
+        }
+    }
+    frames
 }
 
 /// What a stand's name marks as still to do, and the box for it: its lowest
@@ -367,19 +387,42 @@ impl Boss {
     }
 
     fn read_align(&mut self, host: &dyn ClientHost, level: LevelRef) {
-        let mut frames = [-1i8; 25];
-        for e in entities(host, level, [-3.0, 119.0, 74.0], [0.0, 126.0, 81.0], "minecraft:item_frame") {
-            let Some(([x, y, z], turned)) = frame(host, e) else { continue };
-            let (dy, dz) = (y - 120, z - 75);
-            if x == -2 && (0..5).contains(&dy) && (0..5).contains(&dz) {
-                frames[(dy + dz * 5) as usize] = turned;
-            }
-        }
-        let Some(clicks) = align_clicks(&frames) else { return };
+        let Some(clicks) = align_clicks(&read_frames(host, level)) else { return };
         self.align = (0..25)
             .filter(|&i| clicks[i] > 0)
             .map(|i| ([-2, 120 + i as i32 % 5, 75 + i as i32 / 5], clicks[i]))
             .collect();
+    }
+
+    /// Whether a right click on `entity` may go through (Odin: an arrow frame
+    /// of the device that needs no more turns takes none). Unsure: it may.
+    pub fn frame_click(&mut self, host: &dyn ClientHost, level: LevelRef, entity: EntityRef) -> bool {
+        if !(self.in_boss && matches!(self.floor.as_str(), "F7" | "M7")) {
+            return true;
+        }
+        let Some((at, _)) = frame(host, entity) else { return true };
+        if frame_slot(at).is_none() {
+            return true;
+        }
+        self.turn(at, &read_frames(host, level), Instant::now())
+    }
+
+    fn turn(&mut self, at: [i32; 3], frames: &[i8; 25], now: Instant) -> bool {
+        let Some(i) = frame_slot(at).filter(|&i| frames[i] >= 0) else { return true };
+        let Some(clicks) = align_clicks(frames) else { return true };
+        let target = (frames[i] as u8 + clicks[i]) % 8;
+        // The server's answer comes late: count the clicks sent in the last second.
+        let sent = self.turned.iter().position(|t| t.0 == i);
+        let recent = sent.map(|n| self.turned[n]).filter(|t| now.duration_since(t.2) < Duration::from_secs(1));
+        let turned = recent.map_or(frames[i] as u8, |t| t.1);
+        if turned == target {
+            return false;
+        }
+        if let Some(n) = sent {
+            self.turned.swap_remove(n);
+        }
+        self.turned.push((i, (turned + 1) % 8, now));
+        true
     }
 
     fn track(&mut self, host: &dyn ClientHost, level: LevelRef, at: [f64; 3]) {
@@ -601,6 +644,26 @@ mod tests {
         let clicks = align_clicks(&frames).unwrap();
         assert_eq!((clicks[0], clicks[5], clicks[1]), (2, 6, 0));
         assert!(align_clicks(&[-1; 25]).is_none());
+    }
+
+    #[test]
+    fn an_arrow_that_is_right_takes_no_more_clicks() {
+        let mut frames = ALIGN[0];
+        let i = frames.iter().position(|&f| f >= 0).unwrap();
+        let j = (i + 1..25).find(|&j| frames[j] >= 0).unwrap();
+        let at = |i: usize| [-2, 120 + i as i32 % 5, 75 + i as i32 / 5];
+        frames[i] = (frames[i] + 6) % 8; // two clicks short
+        let start = Instant::now();
+        let mut boss = Boss::default();
+        assert!(!boss.turn(at(j), &frames, start));
+        assert!(boss.turn(at(i), &frames, start));
+        assert!(boss.turn(at(i), &frames, start));
+        assert!(!boss.turn(at(i), &frames, start));
+        // Nothing heard from the server for a second: what it shows counts again.
+        assert!(boss.turn(at(i), &frames, start + Duration::from_millis(1100)));
+        // Not part of the device, or a board that is not known: unsure.
+        assert!(boss.turn([0, 0, 0], &frames, start));
+        assert!(boss.turn(at(i), &[-1; 25], start));
     }
 
     #[test]

@@ -99,6 +99,8 @@ pub enum Action {
     Range(bool),
     /// The held item size stepper: down or up.
     ItemSize(bool),
+    /// Simon Says start presses: down or up.
+    StartClicks(bool),
     TextSize(bool),
     /// A stepper button at its end.
     Idle,

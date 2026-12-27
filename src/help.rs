@@ -78,6 +78,10 @@ const HELP: &[(&str, &str)] = &[
     ("quiz-timer", "Counts down to Oruo's next question. Uses Boss timers."),
     ("aim", "Where to aim at Sharp Shooter to hit two targets."),
     ("inactive", "Boxes on F7 terminals, devices and levers not done."),
+    ("block-terms", "Drops wrong terminal taps and too-early last ones. Touch may miss some."),
+    ("block-align", "Drops a click on an arrow that is already right. Sneak to click anyway."),
+    ("block-simon", "Drops a press on the wrong Simon Says button. Sneak to press anyway."),
+    ("block-start", "Drops start button presses past the limit in round one. Sneak to press anyway."),
     // More tab switches (extras.rs SWITCHES)
     ("bar-numbers", "Hides health, mana and defense numbers on the action bar."),
     ("beam-particles", "Hides all firework sparks in dungeons. Needs Mage beam on."),

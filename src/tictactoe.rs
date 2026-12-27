@@ -214,6 +214,30 @@ fn find_grid(seed: Pos, frames: &[Pos], button: &dyn Fn(Pos) -> bool) -> Option<
     found
 }
 
+/// An offset from the room's centre column, turned `quarters` times.
+pub fn turned([x, z]: [i32; 2], quarters: u8) -> [i32; 2] {
+    (0..quarters).fold([x, z], |[x, z], _| [-z, x])
+}
+
+/// Where the nine squares are known to be, turned: row by row, with the step
+/// from a square into the wall behind it.
+fn known_grid(middle: Pos, quarters: u8) -> ([Pos; 9], [i32; 2]) {
+    let grid = std::array::from_fn(|i| {
+        let [x, z] = turned([-7, i as i32 % 3], quarters);
+        [middle[0] + x, 70 + i as i32 / 3, middle[2] + z]
+    });
+    (grid, turned([-1, 0], quarters))
+}
+
+/// The known wall that holds the map frames, when one turn holds the most.
+fn known_wall(middle: Pos, frames: &[Pos]) -> Option<([Pos; 9], [i32; 2])> {
+    let walls: [_; 4] = std::array::from_fn(|q| known_grid(middle, q as u8));
+    let held = walls.map(|w| frames.iter().filter(|f| w.0.contains(f)).count());
+    let most = *held.iter().max()?;
+    let one = most > 0 && held.iter().filter(|&&n| n == most).count() == 1;
+    one.then(|| walls[held.iter().position(|&n| n == most).unwrap_or(0)])
+}
+
 /// A frame holding a map: its block and the map's id.
 fn map_frame(tag: &mod_api::Compound, at: [f64; 3]) -> Option<(Pos, Option<i32>)> {
     let Some(Tag::Compound(item)) = tag.get(&"Item".into()) else { return None };
@@ -238,6 +262,10 @@ fn map_frame(tag: &mod_api::Compound, at: [f64; 3]) -> Option<(Pos, Option<i32>)
 #[derive(Default)]
 pub struct TicTacToe {
     grid: Option<[Pos; 9]>,
+    /// The step into the wall, when the known positions were used.
+    back: Option<[i32; 2]>,
+    /// What the free squares hold, for `/odin room`.
+    free: String,
     game: Tracker,
 }
 
@@ -264,35 +292,51 @@ impl TicTacToe {
             }
             ControlFlow::Continue(())
         });
-        self.update(&frames, &|p| {
-            level
-                .block_state(host, p)
-                .and_then(|s| s.block().id(host))
-                .is_some_and(|id| id == "minecraft:stone_button")
+        self.update(&frames, middle, &|p| {
+            let id = level.block_state(host, p)?.block().id(host)?;
+            Some(id.trim_start_matches("minecraft:").to_string())
         });
     }
 
-    fn update(&mut self, frames: &[(Pos, Option<i32>)], button: &dyn Fn(Pos) -> bool) {
+    fn update(&mut self, frames: &[(Pos, Option<i32>)], middle: Pos, block: &dyn Fn(Pos) -> Option<String>) {
         if self.grid.is_none() {
             let spots: Vec<Pos> = frames.iter().map(|f| f.0).collect();
-            self.grid = spots.iter().find_map(|&seed| find_grid(seed, &spots, button));
+            if let Some((grid, back)) = known_wall(middle, &spots) {
+                (self.grid, self.back) = (Some(grid), Some(back));
+            } else {
+                // Not where expected: look for a wall of frames and buttons.
+                let button = |p| block(p).is_some_and(|id| id == "stone_button");
+                self.grid = spots.iter().find_map(|&seed| find_grid(seed, &spots, &button));
+            }
         }
         let Some(grid) = self.grid else { return };
+        let mut free: Vec<String> = grid
+            .iter()
+            .filter(|&&p| !frames.iter().any(|f| f.0 == p))
+            .map(|&p| block(p).unwrap_or_else(|| "not loaded".into()))
+            .collect();
+        free.sort();
+        free.dedup();
+        self.free = free.join(", ");
         self.game.read(grid.map(|p| frames.iter().find(|f| f.0 == p).map(|f| f.1)));
     }
 
     pub fn clicked(&mut self, pos: Pos) {
-        if let Some(i) = self.grid.and_then(|g| g.iter().position(|&p| p == pos)) {
+        // With nothing on a free square the click lands on the wall behind it.
+        let [bx, bz] = self.back.unwrap_or_default();
+        let hit = |p: Pos| p == pos || [p[0] + bx, p[1], p[2] + bz] == pos;
+        if let Some(i) = self.grid.and_then(|g| g.iter().position(|&p| hit(p))) {
             self.game.click(i);
         }
     }
 
     pub fn status(&self) -> String {
-        match (self.grid, self.game.advice()) {
-            (None, _) => "board not found".into(),
-            (_, Some(i)) => format!("{} marks, take square {}", self.game.count(), i + 1),
-            _ => format!("{} marks, nothing to show", self.game.count()),
+        if self.grid.is_none() {
+            return "board not found".into();
         }
+        let how = if self.back.is_some() { "known squares" } else { "searched squares" };
+        let next = self.game.advice().map_or("nothing to show".into(), |i| format!("take square {}", i + 1));
+        format!("{} marks, {next} ({how}; free squares hold: {})", self.game.count(), self.free)
     }
 
     pub fn draw(&self, draw: &mut dyn WorldDrawContext) {
@@ -426,7 +470,11 @@ mod tests {
             let stray = [cells[0][0], 68, cells[0][2]];
             for taken in 0..9 {
                 let mut t = TicTacToe::default();
-                t.update(&[(cells[taken], None)], &|p| p != cells[taken] && (cells.contains(&p) || p == stray));
+                let buttons = |p| {
+                    let button = p != cells[taken] && (cells.contains(&p) || p == stray);
+                    Some(if button { "stone_button" } else { "air" }.to_string())
+                };
+                t.update(&[(cells[taken], None)], [500, 70, 500], &buttons);
                 assert_eq!(t.grid, Some(cells), "axis {axis} seed {taken}");
                 assert_eq!(t.game.count(), 1);
                 assert!(t.game.advice().is_some());
@@ -434,7 +482,31 @@ mod tests {
         }
         // Not a full wall: nothing.
         let mut t = TicTacToe::default();
-        t.update(&[([0, 70, 0], None)], &|p| p == [1, 70, 0]);
+        t.update(&[([0, 70, 0], None)], [500, 70, 500], &|p| Some(if p == [1, 70, 0] { "stone_button" } else { "air" }.into()));
         assert!(t.grid.is_none());
+    }
+
+    #[test]
+    fn takes_the_known_squares_however_the_room_is_turned() {
+        let middle = [100, 70, 200];
+        assert_eq!(turned([-7, 2], 1), [-2, -7]);
+        for q in 0..4 {
+            let at = |dx: i32, y: i32, dz: i32| {
+                let [x, z] = turned([dx, dz], q);
+                [middle[0] + x, y, middle[2] + z]
+            };
+            for free in ["air", "stone_button", "stone_bricks"] {
+                let mut t = TicTacToe::default();
+                t.update(&[(at(-7, 71, 1), Some(3))], middle, &|_| Some(free.to_string()));
+                assert_eq!(t.grid.map(|g| [g[0], g[4], g[8]]), Some([at(-7, 70, 0), at(-7, 71, 1), at(-7, 72, 2)]));
+                assert_eq!(t.status(), format!("1 marks, take square 1 (known squares; free squares hold: {free})"), "{q}");
+                // A click on the square, or on the wall behind it, is ours.
+                for hit in [at(-7, 70, 0), at(-8, 70, 0)] {
+                    t.game.clicked = None;
+                    t.clicked(hit);
+                    assert_eq!(t.game.clicked, Some(0));
+                }
+            }
+        }
     }
 }

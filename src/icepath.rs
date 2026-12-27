@@ -4,6 +4,7 @@
 use crate::draw::{self, GOLD, GREEN};
 use crate::scan::Pos;
 use mod_api::{ClientHost, LevelRef, WorldDrawContext, WorldLine};
+use crate::tictactoe::turned;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 
@@ -179,10 +180,40 @@ fn read_board(block: &dyn Fn(Pos) -> Option<String>, middle: Cell, y: i32, fish:
     Some(Board { min, blocked, exits, holes })
 }
 
+/// The height the fish and the blocks in its way are at.
+const FLOOR: i32 = 67;
+
+/// The field as it is known to be: 17 by 17 from 8 west and 7 north of the
+/// centre, open three wide 10 south, walled elsewhere. The room may be turned:
+/// None unless the blocks fit one way of turning it.
+fn read_known(block: &dyn Fn(Pos) -> Option<String>, middle: Cell) -> Option<Board> {
+    (0..4).find_map(|q| {
+        let at = |dx, dz| add(middle, turned([dx, dz], q));
+        let solid = |c: Cell| Some(!matches!(block([c[0], FLOOR, c[1]])?.as_str(), "air" | "cave_air" | "void_air"));
+        let exits = vec![at(-1, 10), at(0, 10), at(1, 10)];
+        let ring = (0..SIZE).flat_map(|n| [at(-9, n - 7), at(9, n - 7), at(n - 8, -8), at(n - 8, 10)]);
+        for c in ring {
+            if solid(c)? == exits.contains(&c) {
+                return None;
+            }
+        }
+        let corners = [at(-8, -7), at(8, 9)];
+        let min = [corners[0][0].min(corners[1][0]), corners[0][1].min(corners[1][1])];
+        let blocked = (0..SIZE * SIZE).map(|i| solid(add(min, [i % SIZE, i / SIZE]))).collect::<Option<_>>()?;
+        Some(Board { min, blocked, exits, holes: Vec::new() })
+    })
+}
+
 #[derive(Default)]
 pub struct IcePath {
+    /// Whether the board came from the known positions.
+    known: bool,
+    /// The block under the fish, for `/odin room`.
+    under: String,
     /// The board and the fish's height, once read.
     board: Option<(Option<Board>, i32)>,
+    /// Looks since a read that failed.
+    failed: u8,
     /// The fish at the last look.
     last: Option<[f64; 3]>,
     /// The square the path was worked out from.
@@ -203,9 +234,10 @@ impl IcePath {
         let _ = level.visit_entities_in(host, min, max, &mut |e| {
             if e.kind(host).and_then(|k| k.id(host)).is_some_and(|id| id == "minecraft:silverfish") {
                 if let Some(at) = e.position(host) {
-                    // Only one on the ice is the puzzle's.
-                    let below = [at[0].floor() as i32, (at[1] + 0.1).floor() as i32 - 1, at[2].floor() as i32];
-                    if block(below).is_some_and(|id| id.ends_with("ice")) {
+                    // The puzzle's stands at the field's height, or on ice.
+                    let y = (at[1] + 0.1).floor() as i32;
+                    let below = [at[0].floor() as i32, y - 1, at[2].floor() as i32];
+                    if y == FLOOR || block(below).is_some_and(|id| id.ends_with("ice")) {
                         fish = Some(at);
                         return ControlFlow::Break(());
                     }
@@ -232,10 +264,23 @@ impl IcePath {
         }
         let cell = [at[0].floor() as i32, at[2].floor() as i32];
         let y = (at[1] + 0.1).floor() as i32;
-        if self.board.is_none() {
-            let board = read_board(block, middle, y, cell);
-            self.board = Some((board, y));
+        // A failed read (chunk not there yet) is tried again about every 2 s.
+        if matches!(self.board, Some((None, _))) {
+            self.failed += 1;
+            if self.failed >= 8 {
+                (self.board, self.from) = (None, None);
+            }
         }
+        if self.board.is_none() {
+            self.failed = 0;
+            let known = read_known(block, middle);
+            self.known = known.is_some();
+            self.board = Some(match known {
+                Some(board) => (Some(board), FLOOR),
+                None => (read_board(block, middle, y, cell), y),
+            });
+        }
+        self.under = block([cell[0], y - 1, cell[1]]).unwrap_or_else(|| "not loaded".into());
         if self.from != Some(cell) {
             self.from = Some(cell);
             let board = self.board.as_ref().and_then(|b| b.0.as_ref());
@@ -255,12 +300,14 @@ impl IcePath {
     }
 
     pub fn status(&self) -> String {
-        match &self.board {
-            None => "fish not seen".into(),
+        let next = match &self.board {
+            None => return "fish not seen".into(),
             Some((None, _)) => "board not recognised".into(),
             Some(_) if self.path.is_empty() => "no way out from here".into(),
             Some(_) => format!("{} hits to go", self.path.len() - 1),
-        }
+        };
+        let how = if self.known { "known field" } else { "searched field" };
+        format!("{next} ({how}; under the fish: {})", self.under)
     }
 
     pub fn draw(&self, draw: &mut dyn WorldDrawContext) {
@@ -389,12 +436,65 @@ mod tests {
         p.look(at(0, 8), [8, 8], &read);
         p.look(at(0, 8), [8, 8], &read);
         assert_eq!(p.path, [[0, 8], [17, 8]]);
-        assert_eq!(p.status(), "1 hits to go");
+        assert_eq!(p.status(), "1 hits to go (searched field; under the fish: packed_ice)");
         p.block_changed([40, 66, 40]);
         assert!(p.board.is_some());
         p.block_changed([3, 66, 3]);
         assert!(p.board.is_none());
         p.look(None, [8, 8], &read);
         assert!(p.path.is_empty());
+    }
+
+    #[test]
+    fn takes_the_known_field_however_the_room_is_turned() {
+        let middle = [100, 200];
+        for q in 0..4 {
+            let at = |dx, dz| add(middle, turned([dx, dz], q));
+            for floor in ["packed_ice", "stone"] {
+                let mut world = HashMap::new();
+                let mut put = |c: Cell, y, id: &str| world.insert([c[0], y, c[1]], id.to_string());
+                for x in -9..=9 {
+                    for z in -8..=10 {
+                        put(at(x, z), FLOOR - 1, floor);
+                        let gap = z == 10 && (-1..=1).contains(&x);
+                        if (x.abs() == 9 || z == -8 || z == 10) && !gap {
+                            put(at(x, z), FLOOR, "stone_bricks");
+                        }
+                    }
+                }
+                put(at(3, 0), FLOOR, "polished_andesite");
+                let read = reader(&world);
+                let b = read_known(&read, middle).unwrap();
+                assert_eq!(b.exits, [at(-1, 10), at(0, 10), at(1, 10)], "{q}");
+                assert_eq!(b.blocked.iter().filter(|&&c| c).count(), 1);
+                assert!(b.index(at(-8, -7)).is_some() && b.index(at(8, 9)).is_some() && b.index(at(0, 10)).is_none());
+                // The fish straight up from the middle gap: one hit.
+                let start = at(0, 0);
+                let fish = Some([f64::from(start[0]) + 0.5, f64::from(FLOOR), f64::from(start[1]) + 0.5]);
+                let mut p = IcePath::default();
+                p.look(fish, middle, &read);
+                p.look(fish, middle, &read);
+                assert_eq!(p.path, [start, at(0, 10)], "{q}");
+                assert_eq!(p.status(), format!("1 hits to go (known field; under the fish: {floor})"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_board_that_could_not_be_read_is_tried_again() {
+        let world = room("air", true);
+        let read = reader(&world);
+        let mut p = IcePath::default();
+        let at = Some([0.5, 66.0, 0.5]);
+        let nothing = |_: Pos| None;
+        p.look(at, [8, 8], &nothing);
+        p.look(at, [8, 8], &nothing);
+        // The blocks are there now, but not yet time to look.
+        for _ in 0..7 {
+            p.look(at, [8, 8], &read);
+            assert!(p.path.is_empty());
+        }
+        p.look(at, [8, 8], &read);
+        assert_eq!(p.path, [[0, 0], [0, 8], [17, 8]]);
     }
 }

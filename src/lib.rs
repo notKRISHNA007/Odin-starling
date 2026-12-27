@@ -5,6 +5,7 @@ mod alerts;
 mod announce;
 mod beam;
 mod boss;
+mod clicks;
 mod croesus;
 mod data;
 mod draw;
@@ -36,6 +37,7 @@ mod quiz;
 mod solvers;
 mod tictactoe;
 mod terminals;
+mod termui;
 mod termsim;
 mod rooms;
 mod runinfo;
@@ -65,6 +67,7 @@ use mod_api::{
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientStoppingEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
     ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay, ScreenClosingEvent,
+    InteractionKeyMappingTriggeredEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
 };
 use std::path::PathBuf;
 use std::collections::HashSet;
@@ -75,7 +78,7 @@ use ui::{Ui, prefixed};
 
 const SAVE_FILE: &str = "odin_port.txt";
 /// The Solve tab: switch name and label. The first seven are the solvers' own.
-const SOLVE: [(&str, &str); 35] = [
+const SOLVE: [(&str, &str); 39] = [
     ("terminals", "Terminals"),
     ("simon", "Simon Says"),
     ("sharp", "Sharp Shooter"),
@@ -111,10 +114,18 @@ const SOLVE: [(&str, &str); 35] = [
     ("quiz-timer", "Quiz countdown"),
     ("aim", "Shooter aim spots"),
     ("inactive", "Unfinished terminals"),
+    ("block-terms", "Block wrong terminal clicks"),
+    ("block-align", "Block wrong Arrow Align clicks"),
+    ("block-simon", "Block wrong Simon Says clicks"),
+    ("block-start", "Block wrong on start"),
 ];
 /// What low-risk mode switches off: the features most likely to break
 /// Hypixel's rules.
-const RISKY: [Action; 40] = [
+const RISKY: [Action; 44] = [
+    Action::Solver("block-terms"),
+    Action::Solver("block-align"),
+    Action::Solver("block-simon"),
+    Action::Solver("block-start"),
     Action::Widget("map"),
     Action::World("mobs"),
     Action::World("doors"),
@@ -159,7 +170,7 @@ const RISKY: [Action; 40] = [
 /// The Solve tab's groups, by switch name.
 const GROUPS: [(&str, &[&str]); 5] = [
     ("Puzzles", &["weirdos", "quiz", "blaze", "boulder", "icefill", "beams", "water", "tpmaze", "tictactoe", "icepath", "water-opt", "ice-opt", "quiz-timer"]),
-    ("Floor 7", &["terminals", "simon", "sharp", "align", "dragons", "relics", "terms", "lag-lost", "aim", "inactive"]),
+    ("Floor 7", &["terminals", "simon", "sharp", "align", "dragons", "relics", "terms", "lag-lost", "aim", "inactive", "block-terms", "block-align", "block-simon", "block-start"]),
     ("Other bosses", &["livid", "bear", "camp"]),
     ("Secrets", &["waypoints", "route", "trapped", "chime"]),
     ("Other", &["croesus", "gyro", "beam", "leap", "plain-names"]),
@@ -235,6 +246,7 @@ struct State {
     pause_button: Option<mod_api::ScreenWidgetId>,
     profit: profit::Profit,
     term_cache: terminals::Cache<ItemStack>,
+    termui: termui::TermUi,
     leap_cache: leap::Cache<ItemStack>,
     kuudra: kuudra::Kuudra,
     tracker: vesuvius::Tracker,
@@ -419,6 +431,12 @@ impl State {
                     rows.push(Row { label: title.into(), heading: true, ..Row::default() });
                     for (name, label) in names.iter().filter_map(|n| SOLVE.iter().find(|s| s.0 == *n)) {
                         rows.push(switch(label, self.solver_on(name), Action::Solver(name)));
+                        let c = self.termui.config;
+                        if *name == "block-start" && c.block_start {
+                            let down = (c.starts > 1).then_some(Action::StartClicks(false));
+                            let up = (c.starts < 10).then_some(Action::StartClicks(true));
+                            rows.push(stepper("Max start clicks", c.starts.to_string(), down, up));
+                        }
                     }
                 }
                 rows
@@ -630,6 +648,10 @@ impl State {
             }
             Action::Undo => self.ui.undo(),
             Action::Idle => {}
+            Action::StartClicks(up) => {
+                self.termui.config.step(up);
+                self.dirty = true;
+            }
             Action::Paul => {
                 self.dungeon.paul = !self.dungeon.paul;
                 self.dirty = true;
@@ -672,7 +694,12 @@ impl State {
 
     fn flag(&mut self, name: &str) -> Option<&mut bool> {
         let (p, b) = (&mut self.puzzles.config, &mut self.boss.config);
+        let c = &mut self.termui.config;
         Some(match name {
+            "block-terms" => &mut c.block_terms,
+            "block-align" => &mut c.block_align,
+            "block-simon" => &mut c.block_simon,
+            "block-start" => &mut c.block_start,
             "boulder" => &mut p.boulder,
             "icefill" => &mut p.icefill,
             "beams" => &mut p.beams,
@@ -705,7 +732,12 @@ impl State {
 
     fn solver_on(&self, name: &str) -> bool {
         let (p, b) = (self.puzzles.config, self.boss.config);
+        let c = self.termui.config;
         match name {
+            "block-terms" => c.block_terms,
+            "block-align" => c.block_align,
+            "block-simon" => c.block_simon,
+            "block-start" => c.block_start,
             "boulder" => p.boulder,
             "icefill" => p.icefill,
             "beams" => p.beams,
@@ -930,7 +962,7 @@ impl State {
             // A failed write keeps the old file and is reported on a tick.
             let paul = format!("paul\t{}\n", self.dungeon.paul);
             let data = self.ui.serialize() + &self.splits.serialize() + &self.world.serialize() + &self.solvers.serialize() + &paul
-                + &self.flags() + &self.secrets.serialize()
+                + &self.flags() + &self.termui.config.serialize() + &self.secrets.serialize()
                 + &self.sim.serialize()
                 + &self.extras.serialize()
                 + &self.kuudra.serialize() + &self.tracker.serialize()
@@ -996,6 +1028,7 @@ impl State {
         self.saves = Default::default();
         self.ticks_boss = Default::default();
         self.terminals = Default::default();
+        self.termui.leave();
         self.room = None;
         self.stats = Default::default();
         self.kuudra.leave();
@@ -1018,6 +1051,7 @@ impl State {
         self.sim.load(data);
         self.extras.load(data);
         self.kuudra.load(data);
+        self.termui.config.load(data);
         self.tracker.load(data);
         self.announce.load(data);
         self.actions.load(data);
@@ -1471,6 +1505,9 @@ struct OdinPort {
     beaming: AtomicBool,
     /// Real players are to be counted for the mana message.
     counting: AtomicBool,
+    /// A terminal screen or a right click in the world may need judging.
+    term_screen: AtomicBool,
+    judging: AtomicBool,
     /// The own entity id while player size is on, else `NO_ID`. Kept outside
     /// the lock: the model hook runs for every model drawn.
     sized: AtomicU32,
@@ -1665,6 +1702,7 @@ impl Hooks for OdinPort {
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
         self.pause_button(host);
+        termui::mount(host, &self.state);
         let mut s = lock(&self.state);
         if s.save_path.is_none() {
             s.open(host.config_dir().join(SAVE_FILE));
@@ -1724,6 +1762,9 @@ impl Hooks for OdinPort {
         self.beaming.store(s.beams.on && s.location.island == Island::Dungeon, Ordering::Relaxed);
         let count = s.location.island == Island::Kuudra && s.announce.live("a-mana");
         self.counting.store(count, Ordering::Relaxed);
+        let c = s.termui.config;
+        self.term_screen.store(c.block_terms, Ordering::Relaxed);
+        self.judging.store(c.block_align || c.block_simon || c.block_start, Ordering::Relaxed);
         s.announce.at = host
             .local_player()
             .and_then(|p| p.entity().position_at(host, 1.0))
@@ -2306,6 +2347,7 @@ impl Hooks for OdinPort {
         let mut s = lock(&self.state);
         s.solvers.rubix = None;
         s.term_cache.clear();
+        s.termui.closed();
         s.reset_armed = false;
         if event.screen.mod_screen == Some(MOD_ID) {
             s.mounted.clear();
@@ -2314,6 +2356,29 @@ impl Hooks for OdinPort {
         }
     }
 
+    fn screen_mouse_button_pressed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
+        if self.term_screen.load(Ordering::Relaxed) && lock(&self.state).term_press(host, event.screen.mouse, event.button) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+    fn screen_mouse_button_released_pre(&self, _host: &mut dyn ClientHost, event: &mut ScreenMouseButtonReleasedPreEvent<'_>) -> Flow {
+        if self.term_screen.load(Ordering::Relaxed) && lock(&self.state).termui.release(event.button) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+    fn interaction_key_mapping_triggered(&self, host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTriggeredEvent) -> Flow {
+        if !(termui::judges(event.key, event.hand) && self.judging.load(Ordering::Relaxed)) {
+            return Flow::Continue;
+        }
+        if lock(&self.state).use_allowed(host) {
+            return Flow::Continue;
+        }
+        // Nothing is sent, and the hand does not swing.
+        event.swing_hand = false;
+        Flow::Cancel
+    }
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
         if let Some(title) = event.screen.title {
             let title = text::strip_codes(&text::raw(title));
@@ -2344,6 +2409,7 @@ impl Hooks for OdinPort {
             }
             if let Some(kind) = terminals::kind(&title) {
                 let mut s = lock(&self.state);
+                s.term_watch(host, &title, &kind);
                 let goldor = s.location.island == Island::Dungeon && s.dungeon.in_boss && s.dungeon.floor_number() == 7;
                 if kind == terminals::Kind::Melody && goldor && (s.announce.live("a-melody") || s.announce.live("a-melody-at")) {
                     s.announce.melody(melody_row(host), Instant::now());
@@ -2591,7 +2657,7 @@ mod tests {
             // The mage beam starts off, as its particles stay, and so do
             // the lag line and hidden names.
             let was = s.solver_on(name);
-            let off = ["beam", "lag-lost", "plain-names", "water-opt", "ice-opt", "aim"];
+            let off = ["beam", "lag-lost", "plain-names", "water-opt", "ice-opt", "aim", "inactive", "block-terms", "block-align", "block-simon", "block-start"];
             assert_eq!(was, !off.contains(&name), "{name}");
             *s.flag(name).unwrap() = !was;
             assert_eq!(s.solver_on(name), !was, "{name}");
