@@ -874,7 +874,9 @@ impl State {
                 .filter(|(.., seen)| seen.elapsed() < Duration::from_secs(2))
                 .map(|(found, max, _)| (found, max));
             self.map = None;
-            if clearing && !self.scan.rooms.is_empty() {
+            if !self.ui.enabled("map") {
+                self.map_marks.pause();
+            } else if clearing && !self.scan.rooms.is_empty() {
                 let own = self.own.as_ref().map_or("", |o| o.0.as_str());
                 let mates = self.map_marks.mates(host, &self.dungeon.team, own);
                 let cell_room = |p: [f64; 3]| rooms::cell(p[0], p[2]).and_then(|c| self.scan.at(c));
@@ -886,6 +888,7 @@ impl State {
                     blood_done: self.dungeon.watcher_done(),
                     percent: self.dungeon.cleared_percent,
                     here: cell_room(at),
+                    at,
                     secrets: found,
                     mates: &seen,
                     starred: &starred,

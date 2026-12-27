@@ -124,7 +124,9 @@ fn paint(color: u32, colors: Colors, strength: f64) -> u32 {
     let rgb = match colors {
         Colors::Soft => rgb,
         Colors::Classic => CLASSIC.iter().find(|c| c.0 & 0x00FF_FFFF == rgb).map_or(rgb, |c| c.1),
-        Colors::White => WHITE & 0x00FF_FFFF,
+        // Only the neutral colours: green, red and pairs carry a meaning.
+        Colors::White if rgb == AQUA & 0x00FF_FFFF || rgb == GOLD & 0x00FF_FFFF => WHITE & 0x00FF_FFFF,
+        Colors::White => rgb,
     };
     alpha << 24 | rgb
 }
@@ -306,7 +308,23 @@ mod tests {
     #[test]
     fn colours_can_be_classic_or_white() {
         assert_eq!(boxed(Style::Box, Colors::Classic, 0.0, outline).0[0].color, 0xFF55FF55);
-        assert_eq!(boxed(Style::Box, Colors::White, 0.0, outline).0[0].color, WHITE);
+        for (color, _) in Colors::ALL {
+            let shown = |c| paint(c, color, 1.0);
+            assert_ne!(shown(GREEN), shown(RED));
+            assert!([GOLD, AQUA].iter().all(|&n| shown(n) != shown(GREEN) && shown(n) != shown(RED)));
+        }
+        assert_eq!((paint(AQUA, Colors::White, 1.0), paint(GOLD, Colors::White, 1.0)), (WHITE, WHITE));
+        assert_eq!(boxed(Style::Box, Colors::White, 0.0, outline).0[0].color, GREEN);
+    }
+
+    #[test]
+    fn beam_pairs_differ_in_every_mode() {
+        for (colors, _) in Colors::ALL {
+            let mut shown = crate::puzzles::PAIR_COLORS.map(|c| paint(c, colors, 1.0)).to_vec();
+            shown.sort_unstable();
+            shown.dedup();
+            assert_eq!(shown.len(), 8, "{colors:?}");
+        }
     }
 
     #[test]

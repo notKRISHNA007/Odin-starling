@@ -41,7 +41,7 @@ const HELP: &[(&str, &str)] = &[
     ("map-arrow", "Your marker on the map: two arrows, chevron or beam."),
     // Marker settings (World tab)
     ("marker-style", "Markers as corners, full box edges or filled faces."),
-    ("marker-colors", "Soft colours, the old bright ones, or all white."),
+    ("marker-colors", "Soft colours, the old bright ones, or white waypoints."),
     // Dungeon score bonus (lib.rs "paul")
     ("paul", "Adds Mayor Paul's +10 to the dungeon score."),
     // World flags (menu.rs WORLD)

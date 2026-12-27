@@ -99,6 +99,8 @@ pub struct World {
     /// Name stand id to the starred mob under it and its box's size, kept
     /// until the mob is gone.
     starred: HashMap<u32, (EntityRef, [f64; 3])>,
+    /// Star name tags of the last scan that no body was found for.
+    unmatched: Vec<[f64; 3]>,
     /// The cells of the room being stood in.
     room: Vec<rooms::Cell>,
     scanned: Option<(rooms::Cell, u32)>,
@@ -146,11 +148,14 @@ fn plain_name(name: &str) -> bool {
     !name.contains('✯') && name.trim_end().ends_with(['❤', '\u{E010}']) && PLAIN_MOBS.iter().any(|m| name.contains(m))
 }
 
-fn starred_name(name: &str) -> bool {
+/// The name tag of any starred mob.
+fn any_star(name: &str) -> bool {
     // Health ends in the heart, or in Hypixel's newer glyph for it.
-    name.contains('✯')
-        && name.trim_end().ends_with(['❤', '\u{E010}'])
-        && MOBS.iter().any(|m| name.contains(m))
+    name.contains('✯') && name.trim_end().ends_with(['❤', '\u{E010}'])
+}
+
+fn starred_name(name: &str) -> bool {
+    any_star(name) && MOBS.iter().any(|m| name.contains(m))
 }
 
 /// Odin's `isValidEntity`: something a name tag can belong to.
@@ -229,6 +234,7 @@ impl World {
 
         if !clearing {
             self.starred.clear();
+            self.unmatched.clear();
             self.marks.key = None;
             self.room.clear();
             self.scanned = None;
@@ -261,6 +267,7 @@ impl World {
             && !dungeon.mimic
             && matches!(dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7");
         let stars = self.config.mobs || self.map_wants_stars;
+        self.unmatched.clear();
         if !(stars || self.config.doors || self.config.plain_names || hunting) {
             self.starred.clear();
             return;
@@ -311,11 +318,15 @@ impl World {
                 self.plain_tags.insert(entity.id());
             } else if stars && starred_name(&name) {
                 stands.push(entity);
+            } else if stars && any_star(&name) {
+                // A mob not listed still counts for the map.
+                self.unmatched.extend(entity.position(host));
             }
         }
         if stands.is_empty() {
             return;
         }
+        let ids: Vec<(u32, Option<[f64; 3]>)> = stands.iter().map(|s| (s.id(), s.position(host))).collect();
         let tags: Vec<(u32, [[f64; 3]; 2])> =
             stands.into_iter().filter_map(|s| Some((s.id(), s.bounding_box(host)?))).collect();
         let own = player.entity().id();
@@ -335,6 +346,8 @@ impl World {
                 self.starred.insert(stand, (mob, std::array::from_fn(|i| max[i] - min[i])));
             }
         }
+        let lost = ids.into_iter().filter(|s| !self.starred.contains_key(&s.0)).filter_map(|s| s.1);
+        self.unmatched.extend(lost);
     }
 
     /// Boxes round the starred mobs, placed where they are drawn this frame.
@@ -350,9 +363,10 @@ impl World {
         }
     }
 
-    /// Where the starred mobs are.
+    /// Where the starred mobs are, or only their name tags.
     pub fn starred(&self, host: &dyn ClientHost) -> Vec<[f64; 3]> {
-        self.starred.values().filter_map(|m| m.0.position(host)).collect()
+        let mobs = self.starred.values().filter_map(|m| m.0.position(host));
+        mobs.chain(self.unmatched.iter().copied()).collect()
     }
 
     /// The secret block under the crosshair.
@@ -395,6 +409,7 @@ impl World {
         self.temp.clear();
         self.clicked.clear();
         self.starred.clear();
+        self.unmatched.clear();
         self.plain_tags.clear();
         self.room.clear();
         self.scanned = None;
@@ -444,7 +459,7 @@ impl World {
             let color = if open { draw::GREEN } else { draw::RED };
             let [x, z] = [f64::from(x), f64::from(z)];
             let (min, max) = ([x - 1.0, 69.0, z - 1.0], [x + 2.0, 73.0, z + 2.0]);
-            draw::outline(min, max, color, &mut lines);
+            draw::outline_far(min, max, color, &mut lines);
         }
         if let Some(([x, y, z], blood)) = marks.key {
             let color = if blood { draw::RED } else { draw::DARK };

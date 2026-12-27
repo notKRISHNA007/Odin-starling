@@ -120,6 +120,9 @@ fn ray_hits(from: [f64; 3], yaw: f64, pitch: f64, min: [f64; 2], max: [f64; 2]) 
     near <= far
 }
 
+/// One colour for each Creeper Beams pair. None of them turns white.
+pub(crate) const PAIR_COLORS: [u32; 8] = [RED, GREEN, draw::PINK, draw::BLUE, draw::YELLOW, draw::ORANGE, WHITE, draw::PURPLE];
+
 impl Puzzles {
     pub fn leave(&mut self) {
         *self = Self { config: self.config, ..Default::default() };
@@ -292,9 +295,8 @@ impl Puzzles {
                 }
             }
             "Creeper Beams" if c.beams => {
-                let colors = [RED, GREEN, draw::PINK, AQUA, draw::YELLOW, GOLD, WHITE, draw::PURPLE];
                 for &(i, a, b) in &self.beams {
-                    let color = colors[i % colors.len()];
+                    let color = PAIR_COLORS[i % PAIR_COLORS.len()];
                     draw::cube(a, color, &mut lines);
                     draw::cube(b, color, &mut lines);
                     draw::line(draw::middle(a), draw::middle(b), color, &mut lines);

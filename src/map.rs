@@ -52,6 +52,10 @@ const SETTLE: u32 = 40;
 const EXPLAINS: u32 = 60;
 /// Ticks in a room before its mobs are surely loaded and a rise can be its own.
 const INSIDE: u32 = 20;
+/// This long in a room with no star means it was done before you came.
+const BEFORE: u32 = 60;
+/// A cell this near (to its middle) has surely loaded its mobs.
+const SIGHT: f64 = 40.0;
 /// Ticks in a room before the action bar's count is surely its own.
 const ARRIVED: u32 = 40;
 
@@ -101,6 +105,8 @@ pub struct Facts<'a> {
     pub percent: u64,
     /// The room the player stands in.
     pub here: Option<usize>,
+    /// Where the player stands.
+    pub at: [f64; 3],
     /// The action bar's "found/max", when seen just now.
     pub secrets: Option<(u64, u64)>,
     /// Each living teammate's room; `None` when they cannot be seen.
@@ -144,6 +150,8 @@ pub struct Map {
     explained: Option<u32>,
     /// The player's room and when they walked in.
     here: (Option<usize>, u32),
+    /// Cells, a bit each, seen up close from inside their room.
+    seen: u64,
     drawn: (u64, Arc<(Vec<Fill>, Vec<Label>)>),
 }
 
@@ -159,6 +167,7 @@ impl Default for Map {
             rise: None,
             explained: None,
             here: (None, 0),
+            seen: 0,
             drawn: Default::default(),
         }
     }
@@ -237,6 +246,23 @@ impl Map {
         *self = Self { secrets: self.secrets, names: self.names, arrow: self.arrow, ..Default::default() };
     }
 
+    /// The map is switched off: what changes until it is back is unknown.
+    pub fn pause(&mut self) {
+        (self.percent, self.rise, self.here) = (None, None, (None, 0));
+    }
+
+    /// Whether every cell of a room has been seen up close.
+    fn all_seen(&self, room: &Room) -> bool {
+        room.cells.len() == crate::scan::size(room.def.shape)
+            && room.cells.iter().all(|&c| self.seen >> bit(c) & 1 == 1)
+    }
+
+    /// Whether your own room can be called done: its mobs were seen, or
+    /// there is no corner left where one could hide.
+    fn sure(&self, scan: &Scanner, i: usize) -> bool {
+        self.known[i].had_starred || self.all_seen(&scan.rooms[i])
+    }
+
     /// Picks the teammates out of the real players, hidden ones too.
     pub fn find(&mut self, host: &dyn ClientHost, players: Vec<EntityRef>, team: &[Teammate], own: &str) {
         self.bodies.clear();
@@ -277,6 +303,14 @@ impl Map {
             self.here = (facts.here, ticks);
         }
         let inside = ticks.wrapping_sub(self.here.1);
+        if let Some(i) = facts.here {
+            for &cell in &scan.rooms[i].cells {
+                let [x, z] = cell.map(|c| f64::from(crate::rooms::center(c)));
+                if (x - facts.at[0]).hypot(z - facts.at[2]) <= SIGHT {
+                    self.seen |= 1 << bit(cell);
+                }
+            }
+        }
         for &i in facts.mates.iter().flatten() {
             scan.rooms[i].visited = true;
         }
@@ -298,7 +332,7 @@ impl Map {
         }
         // Back in a room that was left unsettled.
         if let Some(i) = facts.here {
-            if inside >= ARRIVED && self.known[i].waiting && !left(i) {
+            if inside >= ARRIVED && self.known[i].waiting && !left(i) && self.sure(scan, i) {
                 self.clear(i);
             }
         }
@@ -313,6 +347,14 @@ impl Map {
                 self.settle(scan, facts.starred, rise);
             }
         }
+        // Cleared before you came, out of anyone's sight. A rise being
+        // weighed goes first: it may be this very room's.
+        if let Some(i) = facts.here.filter(|_| self.rise.is_none() && inside >= BEFORE) {
+            let room = &scan.rooms[i];
+            if matches!(room.def.kind, "NORMAL" | "RARE") && !self.known[i].had_starred && self.all_seen(room) {
+                self.clear(i);
+            }
+        }
     }
 
     fn clear(&mut self, room: usize) {
@@ -325,13 +367,13 @@ impl Map {
         let open = |i: &usize| !self.known[*i].cleared && !own_rule(scan.rooms[*i].def.kind);
         let fits = |i: &usize| open(i) && !starred.contains(i);
         // Yours, when nothing in it is left to kill.
-        if let Some(i) = rise.mine.filter(fits) {
+        if let Some(i) = rise.mine.filter(|i| fits(i) && self.sure(scan, *i)) {
             return self.clear(i);
         }
         let mut theirs: Vec<usize> = rise.mates.iter().flatten().copied().filter(fits).collect();
         theirs.sort_unstable();
         theirs.dedup();
-        let waiting: Vec<usize> = (0..self.known.len()).filter(|i| self.known[*i].waiting && fits(i)).collect();
+        let waiting: Vec<usize> = (0..self.known.len()).filter(|i| self.known[*i].waiting && fits(i) && self.sure(scan, *i)).collect();
         // Not yet yours: remember it for later.
         let later = rise.mine.filter(open);
         // With someone out of sight, the room that was done may be theirs.
@@ -479,6 +521,10 @@ impl Map {
         let arrow = Some((self.arrow, point(origin, player), yaw));
         View { base: self.drawn.1.clone(), fills, labels, arrow, title, origin }
     }
+}
+
+fn bit([x, z]: [i32; 2]) -> i32 {
+    x + 6 * z
 }
 
 /// World position to a point on the map. A cell is 32 blocks.
