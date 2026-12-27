@@ -5,35 +5,93 @@ use std::time::{Duration, Instant};
 /// Each stat's icon: Hypixel's custom glyph, then the older symbol.
 const HEALTH: [char; 2] = ['\u{E010}', '❤'];
 const MANA: [char; 2] = ['\u{E003}', '✎'];
+const OVERFLOW: [char; 2] = ['\u{E017}', 'ʬ'];
 const DEFENSE: [char; 2] = ['\u{E008}', '❈'];
+const VITALITY: [char; 2] = ['\u{E028}', '♨'];
+/// A stat the action bar has not named for this long is gone. Ability
+/// messages hide parts of the bar for a couple of seconds at most.
+const STALE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
     pub health: Option<(u64, u64)>,
     pub mana: Option<(u64, u64)>,
+    pub overflow: Option<u64>,
     pub defense: Option<u64>,
+    pub vitality: Option<(u64, u64)>,
+    /// From the player's movement speed attribute, not the action bar.
+    pub speed: Option<u32>,
+    /// When each of the first five was last read.
+    seen: [Option<Instant>; 5],
 }
 
 impl Stats {
     /// Reads one action bar line. A stat that is missing keeps its last value,
     /// because Hypixel replaces parts of the bar with ability messages.
-    pub fn read(&mut self, action_bar: &str) {
+    pub fn read(&mut self, action_bar: &str, now: Instant) {
+        self.expire(now);
         let line = strip_codes(action_bar);
+        let single = |icons| before(&line, icons).and_then(number);
         let pair = |icons| {
             let (a, b) = before(&line, icons)?.split_once('/')?;
-            Some((number(a)?, number(b)?))
+            // Vitality has decimals.
+            let part = |s: &str| {
+                let v: f64 = s.replace(',', "").parse().ok()?;
+                (v >= 0.0).then_some(v as u64)
+            };
+            Some((part(a)?, part(b)?))
         };
-        self.health = pair(HEALTH).or(self.health);
-        self.mana = pair(MANA).or(self.mana);
-        self.defense = before(&line, DEFENSE).and_then(number).or(self.defense);
+        fn take<T>(into: &mut Option<T>, seen: &mut Option<Instant>, value: Option<T>, now: Instant) {
+            if value.is_some() {
+                *into = value;
+                *seen = Some(now);
+            }
+        }
+        let [health, mana, overflow, defense, vitality] = &mut self.seen;
+        take(&mut self.health, health, pair(HEALTH), now);
+        take(&mut self.mana, mana, pair(MANA), now);
+        take(&mut self.overflow, overflow, single(OVERFLOW), now);
+        take(&mut self.defense, defense, single(DEFENSE), now);
+        take(&mut self.vitality, vitality, pair(VITALITY), now);
+        // The bar leaves overflow out once it is used up.
+        if self.mana.is_some() && pair(MANA).is_some() && single(OVERFLOW).is_none() {
+            self.overflow = None;
+        }
+    }
+
+    /// Blanks what is no longer being sent.
+    pub fn expire(&mut self, now: Instant) {
+        let gone = self.seen.map(|t| t.is_none_or(|t| now.saturating_duration_since(t) > STALE));
+        let [health, mana, overflow, defense, vitality] = gone;
+        if health {
+            self.health = None;
+        }
+        if mana {
+            self.mana = None;
+        }
+        if overflow {
+            self.overflow = None;
+        }
+        if defense {
+            self.defense = None;
+        }
+        if vitality {
+            self.vitality = None;
+        }
+    }
+
+    /// Effective health: what a hit has to get through, counting defense.
+    pub fn effective_health(&self) -> Option<u64> {
+        let (health, _) = self.health?;
+        Some(health.saturating_add(health.saturating_mul(self.defense.unwrap_or(0)) / 100))
     }
 }
 
-/// The run of digits, commas and slashes right before the first of `icons`.
+/// The run of digits, commas, points and slashes right before the first of `icons`.
 fn before(line: &str, icons: [char; 2]) -> Option<&str> {
     let end = line.find(|c| icons.contains(&c))?;
     let head = &line[..end];
-    let start = head.trim_end_matches(|c: char| c.is_ascii_digit() || c == ',' || c == '/').len();
+    let start = head.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, ',' | '.' | '/')).len();
     (start < end).then(|| &head[start..])
 }
 
@@ -128,13 +186,31 @@ mod tests {
     #[test]
     fn action_bar() {
         let mut s = Stats::default();
-        s.read("§c1,726/1,351\u{E010}     §a327§a\u{E008} Defense     §b481/481\u{E003} Mana");
+        let now = Instant::now();
+        s.read("§c1,726/1,351\u{E010}     §a327§a\u{E008} Defense     §b481/481\u{E003} Mana", now);
         assert_eq!(s.health, Some((1726, 1351)));
         assert_eq!(s.defense, Some(327));
         assert_eq!(s.mana, Some((481, 481)));
         assert_eq!(room_secrets("§c100/100❤     §73/7 Secrets"), Some((3, 7)));
-        s.read("§c1,000/1,351❤     §b-50 Mana (§6Instant Transmission§b)");
+        s.read("§c1,000/1,351❤     §b-50 Mana (§6Instant Transmission§b)", now);
         assert_eq!(s.health, Some((1000, 1351)));
         assert_eq!(s.mana, Some((481, 481)));
+    }
+
+    #[test]
+    fn extra_stats_and_staleness() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut s = Stats::default();
+        s.read("§c2,000/2,000\u{E010}  §a150\u{E008}  §b100/300\u{E003} Mana §3200\u{E017}  §412.5/100\u{E028}", at(0));
+        assert_eq!((s.overflow, s.vitality), (Some(200), Some((12, 100))));
+        assert_eq!(s.effective_health(), Some(5000));
+        // Overflow goes as soon as the bar shows mana without it.
+        s.read("§c2,000/2,000\u{E010}  §b300/300\u{E003} Mana", at(3));
+        assert_eq!((s.overflow, s.defense), (None, Some(150)));
+        s.expire(at(6));
+        assert_eq!((s.health, s.defense, s.vitality), (Some((2000, 2000)), None, None));
+        s.expire(at(9));
+        assert_eq!((s.health, s.mana, s.effective_health()), (None, None, None));
     }
 }

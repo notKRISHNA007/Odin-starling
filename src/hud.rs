@@ -1,5 +1,6 @@
 //! What each widget shows.
 use crate::dungeon::Dungeon;
+use crate::alerts::Alerts;
 use crate::items::{Gear, Spring};
 use crate::location::{Island, Location};
 use crate::splits::{self, Splits};
@@ -7,6 +8,8 @@ use crate::stats::{Performance, Stats};
 use crate::timers::{BossTimers, Invincibility};
 use crate::ui::{ACCENT, GRAY, Line, WHITE, pair};
 use std::time::Instant;
+
+const ALERT_RED: u32 = 0xFFFF5555;
 
 pub struct Data<'a> {
     pub location: &'a Location,
@@ -26,7 +29,9 @@ pub struct Data<'a> {
     pub chests: Option<u64>,
     /// Secrets found and total in this room.
     pub room: Option<(u64, u64)>,
-    pub alert: Option<&'a (String, Instant)>,
+    pub alerts: &'a Alerts,
+    /// The room box is on, so the score box leaves its line out.
+    pub room_box: bool,
 }
 
 /// 1234567 to "1,234,567".
@@ -57,19 +62,16 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
         "perf" => {
             let mut lines = pair("FPS", d.performance.fps);
             if let Some(tps) = d.performance.tps.read(Instant::now()) {
-                lines[0].extend([("  TPS ".into(), ACCENT), (format!("{tps:.1}"), WHITE)]);
+                lines[0].extend([(" TPS ".into(), ACCENT), (format!("{tps:.1}"), WHITE)]);
             }
             if let Some(ping) = d.performance.ping {
-                lines[0].extend([("  Ping ".into(), ACCENT), (format!("{ping}ms"), WHITE)]);
+                lines[0].push((format!(" {ping}ms"), GRAY));
             }
             lines
         }
         "warp" => d.warp.map_or(Vec::new(), |secs| vec![vec![("Warp: ".into(), ACCENT), (format!("{secs}s"), WHITE)]]),
         "gyrocd" => d.gyro.map_or(Vec::new(), |secs| vec![vec![("Gyro: ".into(), 0xFFAA00AA), (format!("{secs}s"), WHITE)]]),
-        "alert" => d
-            .alert
-            .filter(|(_, until)| *until > Instant::now())
-            .map_or(Vec::new(), |(text, _)| vec![vec![(text.clone(), 0xFFFF5555)]]),
+        "alert" => alert_lines(d.alerts),
         _ if !in_game => Vec::new(),
         "area" => {
             let kind = if loc.island.is_mining() { " (mining)" } else { "" };
@@ -116,8 +118,23 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
                 vec![(format!("{} ", r.name), color), (splits::time(r.seconds), WHITE)]
             })
             .collect(),
+        "overflow" => d.stats.overflow.filter(|&v| v > 0).map_or(Vec::new(), |v| {
+            vec![vec![("Overflow ".into(), 0xFF00AAAA), (commas(v), WHITE)]]
+        }),
+        "vitality" => bar("Vitality", d.stats.vitality, 0xFFCC3333),
+        "ehp" => d.stats.effective_health().map_or(Vec::new(), |v| {
+            vec![vec![("EHP ".into(), 0xFF33BB33), (commas(v), WHITE)]]
+        }),
+        "speed" => d.stats.speed.map_or(Vec::new(), |v| {
+            vec![vec![("Speed ".into(), WHITE), (v.to_string(), WHITE)]]
+        }),
         _ => Vec::new(),
     }
+}
+
+/// Newest first.
+pub fn alert_lines(alerts: &Alerts) -> Vec<Line> {
+    alerts.texts().map(|text| vec![(text.to_string(), ALERT_RED)]).collect()
 }
 
 fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
@@ -139,12 +156,8 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
             } else {
                 String::new()
             };
-            vec![
+            let mut lines = vec![
                 vec![("Score ".into(), ACCENT), (score.to_string(), color)],
-                vec![
-                    ("Room secrets ".into(), ACCENT),
-                    (d.room.map_or("-".into(), |(found, max)| format!("{found}/{max}")), WHITE),
-                ],
                 vec![
                     ("Crypts ".into(), ACCENT),
                     (format!("{}  ", dg.crypts.min(5)), WHITE),
@@ -152,7 +165,12 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
                     (dg.deaths.to_string(), WHITE),
                 ],
                 vec![(format!("{mimic}P{} Bats {}", mark(dg.prince), dg.bats), GRAY)],
-            ]
+            ];
+            if !d.room_box {
+                let secrets = d.room.map_or("-".into(), |(found, max)| format!("{found}/{max}"));
+                lines.insert(1, vec![("Room secrets ".into(), ACCENT), (secrets, WHITE)]);
+            }
+            lines
         }
         "breaker" => d.gear.breaker.filter(|(left, most)| left != most).map_or(Vec::new(), |(left, most)| {
             let yellow = 0xFFFFFF55;
@@ -180,10 +198,22 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
             lines.extend((0..unknown.min(6)).map(|_| vec![("???".into(), GRAY)]));
             lines
         }
-        "blessings" => dg
-            .blessing_lines()
-            .map(|(name, level)| vec![(format!("{name} "), ACCENT), (level.to_string(), 0xFF55FF55)])
-            .collect(),
+        // Two to a line keeps the column short.
+        "blessings" => {
+            let pieces: Vec<(&str, u32)> = dg.blessing_lines().collect();
+            pieces
+                .chunks(2)
+                .map(|pair| {
+                    let mut line = Vec::new();
+                    for (i, (name, level)) in pair.iter().enumerate() {
+                        let gap = if i == 0 { "" } else { "  " };
+                        line.push((format!("{gap}{name} "), ACCENT));
+                        line.push((level.to_string(), 0xFF55FF55));
+                    }
+                    line
+                })
+                .collect()
+        }
         "team" => dg
             .team
             .iter()

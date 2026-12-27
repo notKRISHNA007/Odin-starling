@@ -1,5 +1,6 @@
 //! Odin Port: client-side Hypixel SkyBlock HUD for Starling 0.9.3.
 mod actionbar;
+mod alerts;
 mod beam;
 mod boss;
 mod croesus;
@@ -46,6 +47,7 @@ mod world;
 
 use location::{Island, Location, Snapshot};
 use menu::{Action, MOD_ID, Menu, Row, Tab};
+use alerts::Alerts;
 use mod_api::{
     Button, RegistrationContext, Registrar, ScreenInitPostEvent, ItemStack,
     ClientChatReceivedEvent, ClientHost, ClientTickPostEvent, Command, CommandArgumentValue, Flow,
@@ -54,10 +56,10 @@ use mod_api::{
     RenderNameTagCanRenderEvent, RenderHandEvent, LoopContext,
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
-    ClientParticleAddEvent, ClientTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
+    ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
 };
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use ui::{Ui, prefixed};
@@ -118,6 +120,13 @@ const RISKY: [Action; 26] = [
     Action::Solver("terms"),
     Action::Solver("waypoints"),
 ];
+/// The Solve tab's groups, by switch name.
+const GROUPS: [(&str, &[&str]); 4] = [
+    ("Puzzles", &["weirdos", "quiz", "blaze", "boulder", "icefill", "beams", "water", "tpmaze"]),
+    ("Floor 7", &["terminals", "simon", "sharp", "align", "dragons", "relics", "terms"]),
+    ("Other bosses", &["livid", "bear", "camp"]),
+    ("Other", &["waypoints", "croesus", "gyro", "beam"]),
+];
 const POLL_TICKS: u32 = 10;
 
 #[derive(Default)]
@@ -171,7 +180,7 @@ struct State {
     terminals: timers::Terminals,
     /// Room secrets from the action bar, and when they were last shown.
     room: Option<(u64, u64, Instant)>,
-    alert: Option<(String, Instant)>,
+    alerts: Alerts,
     /// Set when a new best time needs saving.
     dirty: bool,
     ticks: u32,
@@ -186,8 +195,13 @@ struct State {
 }
 
 impl State {
+    /// A passing notice; an important one pushes it out before the other way round.
     fn alert(&mut self, message: &str) {
-        self.alert = Some((message.into(), Instant::now() + Duration::from_secs(2)));
+        self.alerts.push(message, false, 2, Instant::now());
+    }
+
+    fn important(&mut self, message: &str, secs: u64) {
+        self.alerts.push(message, true, secs, Instant::now());
     }
 
     fn refresh_hud(&mut self) {
@@ -195,6 +209,11 @@ impl State {
             .room
             .filter(|(.., seen)| seen.elapsed() < Duration::from_secs(2))
             .map(|(found, max, _)| (found, max));
+        if self.location.in_skyblock {
+            self.stats.expire(Instant::now());
+        } else {
+            self.stats = Default::default();
+        }
         let data = hud::Data {
             location: &self.location,
             stats: &self.stats,
@@ -209,7 +228,8 @@ impl State {
             gyro: self.gyro.left(Instant::now()),
             chests: self.croesus.chests,
             room,
-            alert: self.alert.as_ref(),
+            alerts: &self.alerts,
+            room_box: self.ui.enabled("room"),
         };
         self.lines = ui::names()
             .map(|n| if self.ui.enabled(n) { hud::lines(n, &data) } else { Vec::new() })
@@ -222,24 +242,61 @@ impl State {
     }
 
     fn draw(&mut self, draw: &mut dyn mod_api::DrawContext) {
+        // Alerts come and go between the ticks that rebuild the other boxes.
+        let now = Instant::now();
+        let changed = self.alerts.update(now);
+        if let Some(lines) = self.lines.get_mut(ui::ALERT).filter(|_| changed) {
+            *lines = if self.ui.enabled("alert") { hud::alert_lines(&self.alerts) } else { Vec::new() };
+        }
+        self.ui.fade = self.alerts.fade(now);
+        let share = |v: Option<(u64, u64)>| v.map(|(now, most)| now as f32 / most.max(1) as f32);
+        self.ui.bars = [share(self.stats.health), share(self.stats.mana)];
         self.ui.render(draw, &self.lines, self.map.as_ref());
     }
 
     /// What the open menu tab lists.
     fn rows(&self) -> Vec<Row> {
-        let switch = |label: &str, on, action| Row { label: label.into(), on: Some(on), action: Some(action) };
-        let plain = |label: String| Row { label, on: None, action: None };
+        let switch = |label: &str, on, action| Row {
+            label: label.into(),
+            on: Some(on),
+            action: Some(action),
+            locked: self.low_risk
+                && menu::switch_name(action).is_some_and(|n| self.low_risk_prior.contains(&n)),
+            ..Row::default()
+        };
+        let plain = |label: String| Row { label, ..Row::default() };
+        let button = |label: String, action| Row { label, action: Some(action), ..Row::default() };
+        let stepper = |label: &str, value: String, down: Option<Action>, up: Option<Action>| Row {
+            label: label.into(),
+            stepper: Some((value, down, up)),
+            ..Row::default()
+        };
         let widgets = |list: &[(&'static str, &str)]| -> Vec<Row> {
             list.iter()
                 .map(|&(name, label)| switch(label, self.ui.enabled(name), Action::Widget(name)))
                 .collect()
         };
         match self.menu.tab {
-            Tab::Hud => widgets(&menu::HUD),
+            Tab::Hud => {
+                let style = self.ui.style;
+                let size = style.size;
+                let mut rows = widgets(&menu::HUD);
+                rows.push(Row { label: "Style".into(), heading: true, ..Row::default() });
+                rows.push(switch("Stat bars", style.bars, Action::Bars));
+                rows.push(button(format!("Color: {}", ui::ACCENTS[style.accent].0), Action::Accent));
+                rows.push(button(format!("Backdrop: {}", ui::BACKDROPS[style.backdrop].0), Action::Backdrop));
+                rows.push(stepper(
+                    "Text size",
+                    ui::SIZES[size].0.into(),
+                    (size > 0).then_some(Action::TextSize(false)),
+                    (size + 1 < ui::SIZES.len()).then_some(Action::TextSize(true)),
+                ));
+                rows
+            }
             Tab::Dungeon => {
                 let mut rows = widgets(&menu::DUNGEON);
                 rows.push(switch("Paul +10", self.dungeon.paul, Action::Paul));
-                rows.push(Row { label: "Terminal sim".into(), on: None, action: Some(Action::Sim) });
+                rows.push(button("Terminal sim".into(), Action::Sim));
                 rows
             }
             Tab::World => {
@@ -254,8 +311,11 @@ impl State {
             }
             Tab::Solve => {
                 let mut rows = Vec::new();
-                for (name, label) in SOLVE {
-                    rows.push(switch(label, self.solver_on(name), Action::Solver(name)));
+                for (title, names) in GROUPS {
+                    rows.push(Row { label: title.into(), heading: true, ..Row::default() });
+                    for (name, label) in names.iter().filter_map(|n| SOLVE.iter().find(|s| s.0 == *n)) {
+                        rows.push(switch(label, self.solver_on(name), Action::Solver(name)));
+                    }
                 }
                 rows
             }
@@ -265,11 +325,7 @@ impl State {
                     return vec![plain("No points here".into())];
                 }
                 list.into_iter()
-                    .map(|(n, text)| Row {
-                        label: format!("{text}  [X]"),
-                        on: None,
-                        action: Some(Action::Remove(n)),
-                    })
+                    .map(|(n, text)| button(format!("{text}  [X]"), Action::Remove(n)))
                     .collect()
             }
             Tab::Times if self.splits.bests.is_empty() => vec![plain("No best times yet".into())],
@@ -284,7 +340,19 @@ impl State {
                     .iter()
                     .map(|&(name, label)| switch(label, self.extras.on(name), Action::Extra(name)))
                     .collect();
-                rows.push(Row { label: self.extras.range_label(), on: None, action: Some(Action::NextRange) });
+                rows.push(stepper(
+                    "Hide range",
+                    self.extras.range_label(),
+                    self.extras.next_range(false).map(|_| Action::Range(false)),
+                    self.extras.next_range(true).map(|_| Action::Range(true)),
+                ));
+                let size = self.extras.item_size;
+                rows.push(stepper(
+                    "Held item size",
+                    format!("{size}%"),
+                    (size > helditem::MIN).then_some(Action::ItemSize(false)),
+                    (size < helditem::MAX).then_some(Action::ItemSize(true)),
+                ));
                 rows
             }
         }
@@ -300,10 +368,10 @@ impl State {
             let low = if self.ui.dragging() {
                 self.menu.low
             } else {
-                let edge = size[1] - menu::bar_height(size[0]) - 4.0;
-                selected.and_then(|(_, rect)| rect).is_some_and(|[_, y, _, h]| y + h > edge)
+                selected.and_then(|(_, rect)| rect).is_some_and(|r| menu::bar_goes_up(size, r))
             };
-            self.menu.editor(size, selected.map(|(name, _)| menu::label(name)), low);
+            let label = selected.map(|(name, _)| menu::label(name));
+            self.menu.editor(size, label, low, self.ui.can_undo());
         } else if self.sim.active {
             let (panel, buttons) = self.sim.layout(size);
             self.menu.show(panel, buttons);
@@ -311,7 +379,7 @@ impl State {
             let rows = self.rows();
             self.menu.layout(size, rows);
         }
-        self.menu.draw(draw, self.ui.editing, mouse);
+        self.menu.draw(draw, self.ui.editing, mouse, self.ui.style.color());
     }
 
     /// A tap on the mod's screen. True when the screen should close.
@@ -344,10 +412,33 @@ impl State {
                 self.extras.toggle(name);
                 self.dirty = true;
             }
-            Action::NextRange => {
-                self.extras.next_range();
+            Action::Range(up) => {
+                self.extras.step_range(up);
                 self.dirty = true;
             }
+            Action::ItemSize(up) => {
+                self.extras.step_item_size(up);
+                self.dirty = true;
+            }
+            Action::TextSize(up) => {
+                let size = self.ui.style.size;
+                self.ui.style.size = if up { (size + 1).min(ui::SIZES.len() - 1) } else { size.saturating_sub(1) };
+                self.ui.dirty = true;
+            }
+            Action::Accent => {
+                self.ui.style.accent = (self.ui.style.accent + 1) % ui::ACCENTS.len();
+                self.ui.dirty = true;
+            }
+            Action::Backdrop => {
+                self.ui.style.backdrop = (self.ui.style.backdrop + 1) % ui::BACKDROPS.len();
+                self.ui.dirty = true;
+            }
+            Action::Bars => {
+                self.ui.style.bars = !self.ui.style.bars;
+                self.ui.dirty = true;
+            }
+            Action::Undo => self.ui.undo(),
+            Action::Idle => {}
             Action::Paul => {
                 self.dungeon.paul = !self.dungeon.paul;
                 self.dirty = true;
@@ -537,12 +628,17 @@ impl State {
             ticks: self.ticks,
         };
         if let Some(message) = self.boss.tick(host, level, &now) {
-            self.alert(&message);
+            self.important(&message, 2);
             self.chime = true;
         }
         if self.ticks % 4 == 0 {
+            let yaw = entity.rotation(host).map_or(0.0, |r| r[0]);
+            let found = self
+                .room
+                .filter(|(.., seen)| seen.elapsed() < Duration::from_secs(2))
+                .map(|(found, max, _)| (found, max));
             self.map = (clearing && !self.scan.rooms.is_empty())
-                .then(|| map::view(&self.scan, at));
+                .then(|| map::view(&self.scan, at, yaw, found));
         }
     }
 
@@ -662,6 +758,7 @@ impl State {
         self.ticks_boss = Default::default();
         self.terminals = Default::default();
         self.room = None;
+        self.stats = Default::default();
     }
 
     fn load(&mut self, data: &str) {
@@ -950,6 +1047,9 @@ struct OdinPort {
     firework: OnceLock<ParticleKey>,
     /// Hook and frame times, behind a lock of their own.
     lag: Arc<lag::Lag>,
+    /// Vanilla HUD layers to stop, as `extras::hides` reads them. Kept outside
+    /// the lock: the layer hook runs for every layer of every frame.
+    hidden_layers: AtomicU8,
     /// The own entity id while player size is on, else `NO_ID`. Kept outside
     /// the lock: the model hook runs for every model drawn.
     sized: AtomicU32,
@@ -1109,6 +1209,8 @@ impl Hooks for OdinPort {
         let sized = s.own.as_ref().filter(|_| s.location.in_skyblock && s.extras.on("size"));
         self.sized.store(sized.map_or(NO_ID, |o| o.1), Ordering::Relaxed);
         self.held_size.store(u32::from(s.extras.item_size), Ordering::Relaxed);
+        let layers = if s.location.in_skyblock { s.extras.layers() } else { 0 };
+        self.hidden_layers.store(layers, Ordering::Relaxed);
         let State { hidden, extras, location, dungeon, .. } = &mut *s;
         let active = location.island == Island::Dungeon && extras.on("hide-players");
         hidden.tick(host, &dungeon.team, extras.range, active);
@@ -1156,6 +1258,14 @@ impl Hooks for OdinPort {
         if s.ticks % POLL_TICKS == 0 {
             s.snapshot = location::read(host);
             s.location = location::parse(&s.snapshot);
+            // Speed is an attribute of the player, not part of the action bar.
+            s.stats.speed = (s.location.in_skyblock && s.ui.enabled("speed"))
+                .then(|| {
+                    let living = host.living(host.local_player()?.entity())?;
+                    let base = living.attribute_base(host, "minecraft:movement_speed")?;
+                    Some((base as f32 * 1000.0 + 0.01) as u32)
+                })
+                .flatten();
             s.see_lobby();
             // Hypixel often reports 0 or 1 ms, which is not a real ping.
             s.performance.ping = host.client_session().client_latency().filter(|ms| *ms > 1);
@@ -1208,6 +1318,13 @@ impl Hooks for OdinPort {
         }
     }
 
+    fn gui_layer_pre(&self, _: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
+        if extras::hides(self.hidden_layers.load(Ordering::Relaxed), event.layer) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
     fn client_chat_received(
         &self,
         host: &mut dyn ClientHost,
@@ -1233,7 +1350,7 @@ impl Hooks for OdinPort {
             name::edit_literals(event.message, &|line| name::replace(line, own, &s.extras.name));
         }
         if event.overlay {
-            s.stats.read(&message);
+            s.stats.read(&message, Instant::now());
             if let Some((found, max)) = stats::room_secrets(&message) {
                 s.room = Some((found, max, Instant::now()));
             }
@@ -1249,11 +1366,11 @@ impl Hooks for OdinPort {
             lines.extend(added.map(|m| prefixed(&m, "green")));
             if s.location.island == Island::Dungeon {
                 if let Some(answer) = s.solvers.chat(host, &message) {
-                    s.alert = Some((answer, Instant::now() + Duration::from_secs(6)));
+                    s.important(&answer, 6);
                     s.chime = true;
                 }
                 if let Some(news) = s.boss.chat(&message, own.as_deref()) {
-                    s.alert(&news);
+                    s.important(&news, 2);
                     s.chime = true;
                 }
             }
@@ -1484,6 +1601,7 @@ impl Hooks for OdinPort {
         let mut s = lock(&self.state);
         s.world.leave();
         s.performance.tps = Default::default();
+        s.stats = Default::default();
         s.gyro.reset();
         s.beams.clear();
     }
@@ -1669,6 +1787,45 @@ mod tests {
     }
 
     #[test]
+    fn item_stepper_moves_by_ten_and_stops_at_the_ends() {
+        let mut s = State::default();
+        s.menu.switch(Tab::More);
+        let screen = [320.0, 180.0];
+        // The row may sit on a later page: turn until its button shows.
+        let find = |s: &mut State, action| {
+            for _ in 0..30 {
+                s.menu.layout(screen, s.rows());
+                if let Some(r) = s.menu.rect_of(action) {
+                    return r;
+                }
+                s.menu.turn(1);
+            }
+            panic!("no button for {action:?}");
+        };
+        let tap = |s: &mut State, action| {
+            let [x, y, w, h] = find(s, action);
+            s.tap([x + w / 2.0, y + h / 2.0]);
+        };
+        tap(&mut s, Action::ItemSize(true));
+        assert_eq!(s.extras.item_size, 110);
+        tap(&mut s, Action::ItemSize(false));
+        assert_eq!(s.extras.item_size, 100);
+        for _ in 0..5 {
+            tap(&mut s, Action::ItemSize(true));
+        }
+        assert_eq!(s.extras.item_size, 150);
+        // At the top the plus button is gone, and the minus button still works.
+        s.menu.layout(screen, s.rows());
+        assert!(s.rows().iter().any(|r| r.label == "Held item size" && r.stepper.as_ref().unwrap().2.is_none()));
+        for _ in 0..12 {
+            tap(&mut s, Action::ItemSize(false));
+        }
+        assert_eq!(s.extras.item_size, 30);
+        s.menu.layout(screen, s.rows());
+        assert!(s.rows().iter().any(|r| r.label == "Held item size" && r.stepper.as_ref().unwrap().1.is_none()));
+    }
+
+    #[test]
     fn item_command_sets_and_resets_the_held_size() {
         let mut s = State::default();
         assert_eq!(s.run("item 80")[0], prefixed("Held item size set to 80%", "green"));
@@ -1689,7 +1846,7 @@ mod tests {
         assert_eq!(s.extras, extras::Extras::default());
         s.menu.switch(Tab::More);
         let rows = s.rows();
-        assert_eq!(rows.len(), extras::SWITCHES.len() + 1);
+        assert_eq!(rows.len(), extras::SWITCHES.len() + 2);
         assert!(rows.iter().all(|r| r.on != Some(true)));
         assert_eq!(s.run("name &6Boss")[0], prefixed("On your screen your name is now §6Boss", "green"));
         s.run("size 1 0.5 1");
@@ -1750,6 +1907,38 @@ mod tests {
     }
 
     #[test]
+    fn stats_blank_when_the_source_stops() {
+        let mut s = State::default();
+        let health = ui::names().position(|n| n == "health").unwrap();
+        let bar = "§c100/100❤";
+        s.location.in_skyblock = true;
+        s.stats.read(bar, Instant::now());
+        s.refresh_hud();
+        assert!(!s.lines[health].is_empty());
+        // Left SkyBlock, then back: nothing old is shown.
+        s.location.in_skyblock = false;
+        s.refresh_hud();
+        s.location.in_skyblock = true;
+        s.refresh_hud();
+        assert!(s.lines[health].is_empty());
+        s.stats.read(bar, Instant::now());
+        s.leave_server();
+        assert_eq!(s.stats, stats::Stats::default());
+    }
+
+    #[test]
+    fn alerts_show_together_and_quiz_answers_stay() {
+        let mut s = State::default();
+        s.important("Answer: Paris", 6);
+        s.alert("Steve joined: Mage Lv50");
+        s.alert("Casted Rag");
+        s.alert("Mimic killed!");
+        s.refresh_hud();
+        let shown: Vec<&str> = s.lines[ui::ALERT].iter().map(|l| l[0].0.as_str()).collect();
+        assert_eq!(shown, ["Mimic killed!", "Casted Rag", "Answer: Paris"]);
+    }
+
+    #[test]
     fn low_risk_mode_restores_what_was_on_even_after_a_restart() {
         let mut s = State::default();
         s.set(Action::Solver("quiz"), false);
@@ -1787,8 +1976,10 @@ mod tests {
         s.ui.start_editing();
         s.draw_screen(&mut draw, [0.0; 2]);
         let areas = s.menu.hit_areas();
-        // Pick up the perf box at the top and take it to the bottom edge.
-        s.tap([10.0, 8.0]);
+        // Pick up the splits box at the end of its column and take it to the
+        // bottom edge.
+        s.tap([10.0, 153.0]);
+        assert_eq!(s.ui.selected().map(|s| s.0), Some("splits"));
         assert!(s.ui.dragging());
         for delta in [[0.0, 100.0], [0.0, 120.0], [30.0, 60.0], [-10.0, -5.0], [0.0, 30.0]] {
             assert!(s.ui.drag(delta));
