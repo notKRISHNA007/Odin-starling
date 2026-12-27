@@ -53,6 +53,7 @@ pub struct BossTimers {
     storm: Option<Instant>,
     py: Option<Instant>,
     fire_freeze: Option<Instant>,
+    livid: Option<Instant>,
 }
 
 impl BossTimers {
@@ -72,6 +73,9 @@ impl BossTimers {
                 // Only the first one counts.
                 self.py.get_or_insert(now);
             }
+            "[BOSS] Livid: Welcome, you've arrived right on time. I am Livid, the Master of Shadows." => {
+                self.livid = Some(now)
+            }
             "[BOSS] The Professor: Oh? You found my Guardians' one weakness?" => {
                 self.fire_freeze = Some(now)
             }
@@ -83,6 +87,10 @@ impl BossTimers {
     pub fn rows(&self, now: Instant) -> Vec<(&'static str, f32)> {
         let age = |at: Option<Instant>| at.map(|t| now.duration_since(t).as_secs_f32());
         let mut rows = Vec::new();
+        // Odin's 340 ticks of invulnerability.
+        if let Some(a) = age(self.livid).filter(|a| *a < 17.0) {
+            rows.push(("Livid invuln", 17.0 - a));
+        }
         match age(self.goldor_start) {
             Some(a) if a < 3.2 => rows.push(("Goldor in", 3.2 - a)),
             _ => {
