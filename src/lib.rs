@@ -41,7 +41,6 @@ mod scan;
 mod save;
 mod secrets;
 mod sharp;
-mod size;
 mod splits;
 mod stats;
 mod text;
@@ -58,8 +57,8 @@ use mod_api::{
     Button, RegistrationContext, Registrar, ItemStack,
     ClientChatReceivedEvent, ClientHost, ClientTickPostEvent, Command, CommandArgumentValue, Flow,
     Hand, Hooks, HudMode, LogicalSide, PlaySoundEvent, RegisterClientCommandsEvent, RenderFramePostEvent, RenderPlayerPreEvent, RenderLivingPreEvent,
-    LivingModelPosedEvent, CameraTypeCycleEvent, ExtractBlockScreenEffectEvent, BlockScreenEffect,
-    RenderNameTagCanRenderEvent, RenderHandEvent, LoopContext,
+    CameraTypeCycleEvent, ExtractBlockScreenEffectEvent, BlockScreenEffect,
+    RenderNameTagCanRenderEvent, RenderHandEvent,
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientStoppingEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
     ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay, ScreenClosingEvent,
@@ -1376,17 +1375,6 @@ impl State {
                 self.dirty = true;
                 vec![prefixed(&format!("Held item size set to {size}%"), "green")]
             }
-            command if command == "size" || command.starts_with("size ") => {
-                let Some(size) = extras::parse_size(&command[4..]) else {
-                    return vec![prefixed("/odin size <x> <y> <z>, each from -1 to 3", "red")];
-                };
-                self.extras.size = size;
-                if !self.extras.on("size") {
-                    self.extras.toggle("size");
-                }
-                self.dirty = true;
-                vec![prefixed("Player size set", "green")]
-            }
             "paul" => {
                 self.dungeon.paul = !self.dungeon.paul;
                 self.dirty = true;
@@ -1421,9 +1409,6 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// No entity: network ids are positive.
-const NO_ID: u32 = 0;
-
 #[derive(Default)]
 struct OdinPort {
     /// `Arc` because command executors outlive the `&self` that registers them.
@@ -1451,10 +1436,8 @@ struct OdinPort {
     beaming: AtomicBool,
     /// Real players are to be counted for the mana message.
     counting: AtomicBool,
-    /// The own entity id while player size is on, else `NO_ID`. Kept outside
-    /// the lock: the model hook runs for every model drawn.
-    sized: AtomicU32,
-    /// The held item size in percent, kept outside the lock like `sized`.
+    /// The held item size in percent. Kept outside the lock: the hand hook
+    /// runs every frame.
     /// 0 is only the default before the first tick, where it means 100.
     held_size: AtomicU32,
     explosion: OnceLock<[ParticleKey; 2]>,
@@ -1689,8 +1672,6 @@ impl Hooks for OdinPort {
             let entity = p.entity();
             Some((entity.name(host)?, entity.id()))
         });
-        let sized = s.own.as_ref().filter(|_| s.location.in_skyblock && s.extras.on("size"));
-        self.sized.store(sized.map_or(NO_ID, |o| o.1), Ordering::Relaxed);
         self.held_size.store(u32::from(s.extras.item_size), Ordering::Relaxed);
         let layers = if s.location.in_skyblock { s.extras.layers() } else { 0 };
         self.hidden_layers.store(layers, Ordering::Relaxed);
@@ -2138,17 +2119,6 @@ impl Hooks for OdinPort {
         Flow::Continue
     }
 
-    fn living_model_posed(&self, _context: &dyn LoopContext, event: &mut LivingModelPosedEvent<'_>) {
-        let own = self.sized.load(Ordering::Relaxed);
-        if own == NO_ID || event.entity.id != own || !event.layer.starts_with("minecraft:player") {
-            return;
-        }
-        let scale = lock(&self.state).extras.size;
-        let root = event.model.root();
-        let (index, pose) = (root.index, root.pose());
-        let _ = event.model.set_pose(index, size::scaled(pose, scale));
-    }
-
     fn render_hand(&self, host: &dyn ClientHost, event: &mut RenderHandEvent<'_, '_>) -> Flow {
         // Runs every frame for both hands: no lock, and the bare arm and maps are left alone.
         let percent = self.held_size.load(Ordering::Relaxed);
@@ -2505,13 +2475,34 @@ mod tests {
         assert_eq!(rows.len(), extras::SWITCHES.len() + 2);
         assert!(rows.iter().all(|r| r.on != Some(true)));
         assert_eq!(s.run("name &6Boss")[0], prefixed("On your screen your name is now §6Boss", "green"));
-        s.run("size 1 0.5 1");
         let mut other = State::default();
         other.load(&s.extras.serialize());
         assert_eq!(other.extras, s.extras);
-        assert!(other.extras.on("own-name") && other.extras.on("size"));
+        assert!(other.extras.on("own-name"));
         s.run("name off");
         assert!(!s.extras.on("own-name"));
+    }
+
+    #[test]
+    fn saves_with_player_size_keep_every_other_setting() {
+        let mut s = State::default();
+        for name in ["own-name", "death-anim", "hide-players", "hide-xp"] {
+            s.extras.toggle(name);
+        }
+        s.extras.name = "Boss".into();
+        s.extras.item_size = 60;
+        s.extras.range = 5;
+        // The old lines sit among the others, as that build wrote them.
+        let data = s.extras.serialize().replace(
+            "extra\tprofit\t",
+            "extra\tsize\ttrue\nextra\tsize-xyz\t1.5 -1 0.5\nextra\tprofit\t",
+        );
+        assert!(data.contains("size-xyz"));
+        let mut old = State::default();
+        old.load(&format!("paul\ttrue\n{data}"));
+        assert_eq!(old.extras, s.extras);
+        assert!(old.dungeon.paul);
+        assert!(!old.extras.serialize().contains("size-xyz"));
     }
 
     #[test]

@@ -80,7 +80,6 @@ const HELP: &[(&str, &str)] = &[
     ("explosions", "Hides explosion particles in SkyBlock."),
     ("fire-overlay", "Hides the fire shown on screen when you burn."),
     ("own-name", "Shows your name as the text set with /odin name."),
-    ("size", "Your own player size in SkyBlock, set with /odin size."),
     ("profit", "Shows the profit of each Croesus chest."),
     ("hide-hearts", "Hides Minecraft's hearts in SkyBlock."),
     ("hide-armor", "Hides Minecraft's armour bar in SkyBlock."),
