@@ -45,7 +45,7 @@ fn cell(x: i32, z: i32) -> [f32; 4] {
 }
 
 fn facts<'a>(ticks: u32, here: Option<usize>, mates: &'a [Option<usize>], starred: &'a [usize]) -> Facts<'a> {
-    Facts { ticks, puzzles: &[], blood_done: false, percent: 10, here, secrets: None, mates, starred }
+    Facts { ticks, puzzles: &[], blood_done: false, percent: 10, here, at: PLAYER, secrets: None, mates, starred }
 }
 
 /// Has been in the room a while, then "Cleared" rises and settles.
@@ -190,7 +190,7 @@ fn a_teammates_room_needs_to_be_certain() {
         assert_eq!(marks(&map, &s), [None, None], "{mates:?} {starred:?}");
     }
     // The first reading and a rejoin's jump are no rise.
-    let (mut s, mut map) = (two(), Map::default());
+    let (mut s, mut map) = (scanner(&[("Old Trap", &[[0, 0]], false), (normal(1), &[[1, 0]], false)]), Map::default());
     for (ticks, percent) in [(0, 0), (30, 60), (100, 60)] {
         map.update(&mut s, &Facts { percent, ..facts(ticks, Some(0), &[], &[]) });
     }
@@ -211,7 +211,7 @@ fn puzzles_blood_and_entrance_are_marked_from_what_the_game_says() {
     assert!(s.rooms[0].visited);
     assert_eq!(painted(&view(&mut map, &s), CROSS).len(), 12);
     // A puzzle finishing explains a rise: your room is not marked for it.
-    let mut s = scanner(&[(normal(0), &[[0, 0]], true), ("Quiz", &[[1, 0]], false)]);
+    let mut s = scanner(&[("Old Trap", &[[0, 0]], true), ("Quiz", &[[1, 0]], false)]);
     let mut map = Map::default();
     let done = [puzzle("Quiz", '✔')];
     map.update(&mut s, &facts(0, Some(0), &[], &[]));
@@ -276,7 +276,9 @@ fn rooms_merge_into_their_shape_with_one_mark() {
     assert_eq!(painted(&v, PUZZLE), [[PAD, PAD + PITCH, 2.0 * PITCH - GAP, 2.0 * PITCH - GAP]]);
     let mut s = scanner(&[(normal(0), &[[0, 0], [0, 1], [1, 1]], true)]);
     let mut map = Map::default();
-    rise(&mut map, &mut s, 0, Some(0), &[], &[]);
+    // Its mobs were seen, so the rise is safe to take as yours.
+    map.update(&mut s, &facts(0, Some(0), &[], &[0]));
+    rise(&mut map, &mut s, 4, Some(0), &[], &[]);
     let v = view(&mut map, &s);
     assert_eq!(painted(&v, NORMAL), [[PAD, PAD + PITCH, PITCH + CELL, CELL], [PAD, PAD, CELL, PITCH + CELL]]);
     let check = painted(&v, DONE);
@@ -367,4 +369,86 @@ fn settings_save_and_load() {
     let mut old = Map::default();
     old.load("map true 0.8 0.14 1\n");
     assert!(old.secrets && !old.names && old.arrow == Arrow::White);
+}
+
+fn shaped(shape: &str) -> &'static str {
+    ROOMS.iter().find(|r| r.kind == "NORMAL" && r.shape == shape && r.secrets > 1).unwrap().name
+}
+
+/// A long room over cells 0 to 2, and a small one far from it.
+fn long() -> (Scanner, Map) {
+    let s = scanner(&[(shaped("1x3"), &[[0, 0], [1, 0], [2, 0]], true), (normal(0), &[[4, 0]], true)]);
+    (s, Map::default())
+}
+
+/// Through all three cells of the long room.
+const WALK: [[f64; 3]; 3] = [[-185.0, 70.0, -185.0], [-153.0, 70.0, -185.0], [-121.0, 70.0, -185.0]];
+
+#[test]
+fn a_big_room_is_not_yours_until_all_of_it_was_seen() {
+    // A teammate clears theirs while the far end of yours is unseen.
+    let (mut s, mut map) = long();
+    rise(&mut map, &mut s, 0, Some(0), &[Some(1)], &[]);
+    assert_eq!(marks(&map, &s), [None, WHITE]);
+    // With them out of sight nobody gets it, and a later rise still does not.
+    let (mut s, mut map) = long();
+    rise(&mut map, &mut s, 0, Some(0), &[None], &[]);
+    rise(&mut map, &mut s, 100, None, &[None], &[]);
+    assert_eq!(marks(&map, &s), [None, None]);
+    // From the middle, mobs at both far ends can still be out of reach.
+    for ticks in [200, 200 + ARRIVED] {
+        map.update(&mut s, &Facts { percent: 20, at: WALK[1], ..facts(ticks, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
+    // Walking through all of it settles it.
+    for (i, at) in WALK.into_iter().enumerate() {
+        map.update(&mut s, &Facts { percent: 20, at, ..facts(300 + 20 * i as u32, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [WHITE, None]);
+    // Once its mobs were seen, it is yours without the walk.
+    let (mut s, mut map) = long();
+    map.update(&mut s, &facts(0, Some(0), &[], &[0]));
+    rise(&mut map, &mut s, 4, Some(0), &[None], &[]);
+    assert_eq!(marks(&map, &s), [WHITE, None]);
+}
+
+#[test]
+fn a_room_cleared_before_you_came_gets_its_check() {
+    let stay = |name: &str, cells: &[[i32; 2]], walk: &[[f64; 3]], until, starred: &[usize]| {
+        let mut s = scanner(&[(name, cells, true)]);
+        let mut map = Map::default();
+        for &at in walk {
+            map.update(&mut s, &Facts { at, ..facts(0, Some(0), &[], starred) });
+        }
+        map.update(&mut s, &Facts { at: walk[0], ..facts(until, Some(0), &[], &[]) });
+        marks(&map, &s)[0]
+    };
+    let rare = ROOMS.iter().find(|r| r.kind == "RARE" && r.shape == "1x1" && r.secrets > 0).unwrap().name;
+    for name in [normal(0), rare] {
+        assert_eq!(stay(name, &[[0, 0]], &[PLAYER], BEFORE, &[]), WHITE, "{name}");
+    }
+    assert_eq!(stay(normal(0), &[[0, 0]], &[PLAYER], BEFORE - 1, &[]), None);
+    // A star was there.
+    assert_eq!(stay(normal(0), &[[0, 0]], &[PLAYER], BEFORE, &[0]), None);
+    let champion = ROOMS.iter().find(|r| r.kind == "CHAMPION" && r.shape == "1x1").unwrap().name;
+    for name in [champion, "Old Trap", "Fairy", "Blood", "Quiz"] {
+        assert_eq!(stay(name, &[[0, 0]], &[PLAYER], BEFORE, &[]), None, "{name}");
+    }
+    let cells = [[0, 0], [1, 0], [2, 0]];
+    assert_eq!(stay(shaped("1x3"), &cells, &WALK[..2], BEFORE, &[]), None);
+    assert_eq!(stay(shaped("1x3"), &cells, &WALK, BEFORE, &[]), WHITE);
+    // Part of it has not been read yet.
+    assert_eq!(stay(shaped("1x3"), &cells[..2], &WALK, BEFORE, &[]), None);
+}
+
+#[test]
+fn switching_the_map_back_on_is_no_rise() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], false), (normal(1), &[[1, 0]], false)]);
+    let mut map = Map::default();
+    map.update(&mut s, &facts(0, None, &[], &[]));
+    map.pause();
+    for at in [900, 900 + SETTLE] {
+        map.update(&mut s, &Facts { percent: 60, ..facts(at, None, &[Some(1)], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
 }

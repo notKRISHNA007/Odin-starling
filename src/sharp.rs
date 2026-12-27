@@ -6,6 +6,49 @@ use std::time::{Duration, Instant};
 
 type Pos = [i32; 3];
 
+/// Where to aim, as Odin works it out: a shot between two targets two blocks
+/// apart hits both. Up to three `[x, y]` spots, the first for the lit block.
+pub fn aim_spots(marked: &[Pos], target: Pos) -> Vec<[f64; 2]> {
+    let block = |x, y| [x, y, 50];
+    // (pair, how many of it are still to hit)
+    let pairs: Vec<([Pos; 2], usize)> = [130, 128, 126]
+        .into_iter()
+        .flat_map(|y| [[block(68, y), block(66, y)], [block(66, y), block(64, y)]])
+        .filter_map(|pair| {
+            let open = pair.iter().filter(|p| !marked.contains(p)).count();
+            (open > 0).then_some((pair, open))
+        })
+        .collect();
+    let mut first: Option<([Pos; 2], usize)> = None;
+    for &p in pairs.iter().filter(|p| p.0.contains(&target)) {
+        if first.is_none_or(|f| p.1 > f.1) {
+            first = Some(p);
+        }
+    }
+    let Some(first) = first else { return Vec::new() };
+    let mid = |pair: [Pos; 2]| f64::from(pair[0][0] + pair[1][0]) / 2.0 + 0.5;
+    let spot = |pair: [Pos; 2]| [mid(pair), f64::from(pair[0][1]) + 0.5];
+    let mut chosen = vec![first.0];
+    for _ in 0..2 {
+        let covered: Vec<Pos> = chosen.iter().flatten().copied().filter(|p| !marked.contains(p)).collect();
+        let last = spot(chosen[chosen.len() - 1]);
+        let score = |p: &([Pos; 2], usize)| {
+            let new = p.0.iter().filter(|b| !marked.contains(b) && !covered.contains(b)).count();
+            let [x, y] = spot(p.0);
+            (new, p.1, -(x - last[0]).hypot(y - last[1]))
+        };
+        let mut best: Option<&([Pos; 2], usize)> = None;
+        for p in pairs.iter().filter(|p| !p.0.contains(&target) && !chosen.contains(&p.0)) {
+            if best.is_none_or(|b| score(p) > score(b)) {
+                best = Some(p);
+            }
+        }
+        let Some(best) = best else { break };
+        chosen.push(best.0);
+    }
+    chosen.into_iter().map(spot).collect()
+}
+
 /// Longest wait for the next emerald after a hit.
 const NEXT: Duration = Duration::from_secs(2);
 
@@ -76,6 +119,22 @@ mod tests {
         s.went_out(A, now);
         s.lit(B, now);
         s
+    }
+
+    #[test]
+    fn aim_spots_cover_the_target_then_the_rest() {
+        let spots = aim_spots(&[], [66, 130, 50]);
+        assert_eq!(spots.len(), 3);
+        // Between the lit block and a neighbour.
+        assert_eq!(spots[0], [67.5, 130.5]);
+        assert!(spots[1..].iter().all(|s| *s != spots[0]));
+        // With all else hit, only the lit block is left to aim at.
+        let marked: Vec<Pos> = [130, 128, 126]
+            .into_iter()
+            .flat_map(|y| [[68, y, 50], [66, y, 50], [64, y, 50]])
+            .filter(|&p| p != A)
+            .collect();
+        assert_eq!(aim_spots(&marked, A), [[67.5, 130.5]]);
     }
 
     #[test]

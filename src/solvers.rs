@@ -2,6 +2,7 @@
 use crate::draw::{self, outline};
 use crate::quiz::ANSWERS;
 use crate::scan::Frame;
+use crate::ui::{Line, pair};
 use crate::text::{raw, strip_codes};
 use mod_api::{BlockState, ClientHost, EntityRef, LevelRef};
 use mod_api::WorldDrawContext;
@@ -21,11 +22,14 @@ pub struct Config {
     pub weirdos: bool,
     pub quiz: bool,
     pub blaze: bool,
+    /// Sharp Shooter aim spots.
+    pub aim: bool,
+    pub quiz_timer: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { terminals: true, simon: true, sharp: true, livid: true, weirdos: true, quiz: true, blaze: true }
+        Self { terminals: true, simon: true, sharp: true, livid: true, weirdos: true, quiz: true, blaze: true, aim: false, quiz_timer: true }
     }
 }
 
@@ -43,6 +47,8 @@ impl Config {
             "weirdos" => &mut self.weirdos,
             "quiz" => &mut self.quiz,
             "blaze" => &mut self.blaze,
+            "aim" => &mut self.aim,
+            "quiz-timer" => &mut self.quiz_timer,
             _ => return None,
         })
     }
@@ -81,6 +87,10 @@ pub struct Solvers {
     /// Count them even with the Blaze solver off.
     pub count_blazes: bool,
     pub rubix: Option<usize>,
+    /// The wait before Oruo's next question: when it ends and which of three.
+    quiz_wait: Option<(Instant, u8)>,
+    /// Until when the F5 Livids cannot be hurt.
+    livid_safe: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -90,6 +100,10 @@ pub struct Simon {
     /// The first round shows two lanterns out of order.
     later: bool,
     idle: u32,
+    /// Start button presses in the first round.
+    starts: u8,
+    /// Ticks until the device opens: presses before are not counted.
+    wait: u32,
 }
 
 const START: Pos = [110, 121, 91];
@@ -103,6 +117,24 @@ impl Simon {
     /// are one block in front of the lanterns.
     pub fn finished(&self, [x, y, z]: Pos) -> Option<usize> {
         (self.order.last() == Some(&[x + 1, y, z])).then_some(self.order.len())
+    }
+
+    /// Whether a press on `pos` is one Odin lets through: with `wrong`, only
+    /// the next button; with `start`, at most that many on the start button
+    /// in the first round. Unsure: it is.
+    pub fn allows(&mut self, pos @ [x, y, z]: Pos, wrong: bool, start: Option<u8>) -> bool {
+        if pos == START {
+            let Some(most) = start.filter(|_| !self.later && self.wait == 0) else { return true };
+            self.starts = self.starts.saturating_add(1);
+            return self.starts <= most;
+        }
+        let button = x == 110 && (120..=123).contains(&y) && (92..=95).contains(&z);
+        !(wrong && button) || self.order.get(self.next).is_none_or(|&want| want == [111, y, z])
+    }
+
+    /// Storm is down: as Odin has it, the device opens 64 ticks later.
+    fn storm_down(&mut self) {
+        (self.starts, self.wait) = (0, 64);
     }
 
     fn clear(&mut self) {
@@ -298,6 +330,7 @@ impl Solvers {
     pub fn tick(&mut self, host: &dyn ClientHost, clearing: bool, floor: &str, ticks: u32) {
         let Some((at, level)) = here(host) else { return };
         self.sharp.expire(Instant::now());
+        self.simon.wait = self.simon.wait.saturating_sub(1);
         // A first round that has gone quiet with the buttons out is over.
         if !self.simon.later && !self.simon.order.is_empty() {
             self.simon.idle += 1;
@@ -308,6 +341,7 @@ impl Solvers {
                     > 8
             {
                 self.simon.later = true;
+                self.simon.starts = 0;
             }
         }
         if ticks % 10 != 0 {
@@ -342,8 +376,46 @@ impl Solvers {
         self.blazes.len()
     }
 
+    /// Countdowns for the boss timer box.
+    pub fn lines(&self, now: Instant) -> Vec<Line> {
+        let left = |end: Instant| Some(end.saturating_duration_since(now).as_secs_f32()).filter(|&s| s > 0.0);
+        let mut out = Vec::new();
+        if let Some((end, stage)) = self.quiz_wait.filter(|_| self.config.quiz_timer) {
+            if let Some(secs) = left(end) {
+                out.extend(pair(&format!("Quiz {stage}/3"), format!("{secs:.1}s")));
+            }
+        }
+        if let Some(secs) = self.livid_safe.and_then(left).filter(|_| self.config.livid) {
+            out.extend(pair("Livid safe", format!("{secs:.1}s")));
+        }
+        out
+    }
+
+    /// Starts and stops the countdowns, on Odin's lines and times.
+    fn countdowns(&mut self, line: &str, now: Instant) {
+        const ORUO: &str = "[STATUE] Oruo the Omniscient: ";
+        if line == "[BOSS] Livid: Welcome, you've arrived right on time. I am Livid, the Master of Shadows." {
+            self.livid_safe = Some(now + Duration::from_secs(17));
+        }
+        let Some(said) = line.strip_prefix(ORUO) else { return };
+        let wait = |ms, stage| Some((now + Duration::from_millis(ms), stage));
+        if said.starts_with("I am Oruo the Omniscient.") {
+            self.quiz_wait = wait(11_000, 1);
+        } else if said.starts_with("2 questions left...") {
+            self.quiz_wait = wait(5_000, 2);
+        } else if said == "One more question!" {
+            self.quiz_wait = wait(5_000, 3);
+        } else if said.ends_with("answered the final question correctly!") {
+            self.quiz_wait = None;
+        }
+    }
+
     /// Returns an alert naming the quiz answer.
     pub fn chat(&mut self, host: &dyn ClientHost, message: &str) -> Option<String> {
+        // The device opens anew after this line.
+        if message == "[BOSS] Storm: I should have known that I stood no chance." {
+            self.simon.storm_down();
+        }
         if message.contains(" completed a device! (") {
             let own = host.local_player().and_then(|p| p.entity().name(host));
             if let (Some(own), Some((at, _))) = (own, here(host)) {
@@ -364,6 +436,7 @@ impl Solvers {
                 }
             }
         }
+        self.countdowns(message, Instant::now());
         self.quiz(message, Instant::now())
     }
 
@@ -529,6 +602,12 @@ impl Solvers {
         if c.weirdos {
             self.chests.iter().for_each(|&(p, right)| cube(p, if right { draw::GREEN } else { draw::RED }));
         }
+        if let Some(target) = self.sharp.target.filter(|_| c.sharp && c.aim) {
+            let spots = crate::sharp::aim_spots(&self.sharp.marked, target);
+            for ([x, y], color) in spots.into_iter().zip([draw::GREEN, draw::GOLD, draw::RED]) {
+                draw::outline_far([x - 0.2, y - 0.2, 49.8], [x + 0.2, y + 0.2, 50.0], color, &mut lines);
+            }
+        }
         if c.simon {
             for (i, &p) in self.simon.order.iter().enumerate().skip(self.simon.next) {
                 let [x, y, z] = p.map(f64::from);
@@ -616,6 +695,39 @@ pub const LIST: [(&str, &str); 7] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simon_presses_that_are_let_through() {
+        let mut simon = Simon::default();
+        let button = |y, z| [110, y, z];
+        // Nothing seen yet: unsure.
+        assert!(simon.allows(button(120, 92), true, None));
+        for (y, z) in [(120, 92), (121, 93)] {
+            simon.change([111, y, z], "sea_lantern", "obsidian", false, 0);
+        }
+        // The first round turns the first two round.
+        assert!(simon.allows(button(121, 93), true, None));
+        assert!(!simon.allows(button(120, 92), true, None));
+        assert!(simon.allows(button(120, 92), false, None));
+        // Blocks that are not the device's buttons are untouched.
+        assert!(simon.allows([109, 120, 92], true, None) && simon.allows(START, true, None));
+        for _ in 0..4 {
+            assert!(simon.allows(START, false, Some(4)));
+        }
+        assert!(!simon.allows(START, false, Some(4)));
+        // Before the device opens a press is neither counted nor blocked.
+        simon.storm_down();
+        for _ in 0..10 {
+            assert!(simon.allows(START, false, Some(4)));
+        }
+        simon.wait = 0;
+        for _ in 0..4 {
+            assert!(simon.allows(START, false, Some(4)));
+        }
+        assert!(!simon.allows(START, false, Some(4)));
+        simon.later = true;
+        assert!(simon.allows(START, false, Some(4)));
+    }
 
     #[test]
     fn npc_lines_and_blaze_tags() {
@@ -750,6 +862,24 @@ mod tests {
         s.quiz("What SkyBlock year is it?", now());
         let year = s.answers[0].clone();
         assert!(s.quiz(&format!("ⓒ {year}"), now()).is_some());
+    }
+
+    #[test]
+    fn countdowns_follow_the_boss_lines() {
+        let start = now();
+        let mut s = Solvers::default();
+        assert!(s.lines(start).is_empty());
+        s.countdowns("[STATUE] Oruo the Omniscient: I am Oruo the Omniscient. I have lived many lives.", start);
+        assert_eq!(s.lines(start)[0][1].0, "11.0s");
+        assert!(s.lines(start + Duration::from_secs(12)).is_empty());
+        s.countdowns("[STATUE] Oruo the Omniscient: One more question!", start);
+        assert_eq!(s.lines(start)[0][0].0, "Quiz 3/3 ");
+        s.countdowns("[STATUE] Oruo the Omniscient: Steve answered the final question correctly!", start);
+        assert!(s.lines(start).is_empty());
+        s.countdowns("[BOSS] Livid: Welcome, you've arrived right on time. I am Livid, the Master of Shadows.", start);
+        assert_eq!(s.lines(start)[0][1].0, "17.0s");
+        s.config.livid = false;
+        assert!(s.lines(start).is_empty());
     }
 
     #[test]

@@ -41,7 +41,7 @@ const HELP: &[(&str, &str)] = &[
     ("map-arrow", "Your marker on the map: two arrows, chevron or beam."),
     // Marker settings (World tab)
     ("marker-style", "Markers as corners, full box edges or filled faces."),
-    ("marker-colors", "Soft colours, the old bright ones, or all white."),
+    ("marker-colors", "Soft colours, the old bright ones, or white waypoints."),
     // Dungeon score bonus (lib.rs "paul")
     ("paul", "Adds Mayor Paul's +10 to the dungeon score."),
     // World flags (menu.rs WORLD)
@@ -77,6 +77,18 @@ const HELP: &[(&str, &str)] = &[
     ("croesus", "Colours Croesus chests by unopened, opened or done."),
     ("gyro", "Draws a ring on the wand's target, red while recharging."),
     ("beam", "Draws a line along each Mage beam in dungeons."),
+    ("tictactoe", "Boxes the best square. Join early, ideally move one."),
+    ("icepath", "Draws where to hit the silverfish, and which way."),
+    ("water-opt", "Water Board uses the quicker, harder lever times."),
+    ("ice-opt", "Ice Fill shows the optimized, harder paths."),
+    ("quiz-timer", "Counts down to Oruo's next question. Uses Boss timers."),
+    ("aim", "Where to aim at Sharp Shooter to hit two targets."),
+    ("inactive", "Boxes on F7 terminals, devices and levers not done."),
+    ("term-gui", "F7 terminals as big squares. A wrong square does nothing, by touch too."),
+    ("block-terms", "Drops wrong terminal taps and too-early last ones. Touch may miss some."),
+    ("block-align", "Drops a click on an arrow that is already right. Sneak to click anyway."),
+    ("block-simon", "Drops a press on the wrong Simon Says button. Sneak to press anyway."),
+    ("block-start", "Drops start button presses past the limit in round one. Sneak to press anyway."),
     // More tab switches (extras.rs SWITCHES)
     ("bar-numbers", "Hides health, mana and defense numbers on the action bar."),
     ("beam-particles", "Hides all firework sparks in dungeons. Needs Mage beam on."),

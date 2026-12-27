@@ -2,7 +2,8 @@
 //! judged on a copy of the terminal's window, the same shape `terminals::solve`
 //! reads. Nothing here touches a real terminal. Melody moves on the game's ticks.
 use crate::menu::{Action, Button};
-use crate::terminals::{Kind, Stack};
+use crate::clicks;
+use crate::terminals::{Kind, Stack, solve, solve_left};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const NAMES: [(&str, &str); 6] = [
@@ -96,6 +97,8 @@ struct Game {
     slots: Vec<Stack>,
     /// What each square shows.
     looks: Vec<(u32, String)>,
+    /// The custom panel's Rubix colour.
+    goal: Option<usize>,
     started: Instant,
     /// Seconds taken, once solved.
     done: Option<f32>,
@@ -132,11 +135,38 @@ impl Game {
             kind,
             slots: vec![stack(BLACK, "", 1); size],
             looks: vec![(0, String::new()); size],
+            goal: None,
             started: now,
             done: None,
         };
         game.fill(rng);
+        if game.kind == Kind::Rubix {
+            solve_left(&game.slots, &mut game.goal);
+        }
         game
+    }
+
+    /// The squares as the custom terminal screen shows them.
+    fn panel(&self, [screen_w, screen_h]: [f32; 2], most: f32, out: &mut Vec<Button>) -> Option<String> {
+        // Room above for the title and below for the buttons.
+        let layout = clicks::layout(&self.kind, [screen_w, screen_h - 52.0], most)?;
+        let mut goal = self.goal;
+        let marks = match self.kind {
+            Kind::Rubix => solve_left(&self.slots, &mut goal),
+            _ => solve(&self.kind, &self.slots, &mut goal),
+        };
+        let faces = clicks::faces(&self.kind, &layout.squares, &self.slots, &marks);
+        for (&(slot, [x, y, w, h]), (color, label)) in layout.squares.iter().zip(faces) {
+            out.push(Button {
+                rect: [x, y + 30.0, w, h],
+                label,
+                on: None,
+                action: Some(Action::SimSlot(slot)),
+                fill: Some(color),
+                look: Default::default(),
+            });
+        }
+        Some(clicks::heading(&self.kind, &self.slots, &marks))
     }
 
     fn set(&mut self, i: usize, item: Stack, color: u32, label: &str) {
@@ -400,8 +430,9 @@ impl Sim {
         }
     }
 
-    /// The panel and buttons for a screen of this size.
-    pub fn layout(&self, [screen_w, screen_h]: [f32; 2]) -> ([f32; 4], Vec<Button>) {
+    /// The panel and buttons for a screen of this size. `custom` is the
+    /// largest square when the custom terminal look is on.
+    pub fn layout(&self, [screen_w, screen_h]: [f32; 2], custom: Option<f32>) -> ([f32; 4], Vec<Button>) {
         let [x, y, w, h] = [2.0, 2.0, screen_w - 4.0, screen_h - 4.0];
         let text = |rect, label: String| Button { rect, label, on: None, action: None, fill: None, look: Default::default() };
         let button = |rect, label: &str, action| Button {
@@ -444,14 +475,17 @@ impl Sim {
                 }
             }
             Some(game) => {
-                out.push(text([x, y + 17.0, w, 12.0], game.title()));
+                let playing = game.done.is_none();
+                let custom = custom.filter(|_| playing).and_then(|most| game.panel([screen_w, screen_h], most, &mut out));
+                let shown = custom.is_some();
+                out.push(text([x, y + 17.0, w, 12.0], custom.unwrap_or_else(|| game.title())));
                 if let Some(time) = game.done {
                     let best = self.best[game.index].unwrap_or(time);
                     let top = (screen_h / 2.0 - 30.0).floor();
                     out.push(text([x, top, w, 12.0], format!("Solved in {time:.2}s")));
                     out.push(text([x, top + 14.0, w, 12.0], format!("Best {best:.2}s")));
                     out.push(button([middle - 50.0, top + 32.0, 100.0, 28.0], "Again", Action::SimStart(game.index)));
-                } else {
+                } else if !shown {
                     let [row, col, rows, cols] = area(game.index);
                     let cell = ((w - 8.0) / cols as f32).min((h - 52.0) / rows as f32).min(48.0).floor();
                     let left = (middle - cell * cols as f32 / 2.0).floor();
@@ -501,7 +535,6 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminals::solve;
     use std::time::Duration;
 
     #[test]
@@ -583,7 +616,7 @@ mod tests {
         for screen in [[320.0, 180.0], [480.0, 220.0], [240.0, 160.0]] {
             for name in [None, Some("panes"), Some("rubix"), Some("numbers"), Some("starts"), Some("select"), Some("melody")] {
                 sim.open(name);
-                for b in sim.layout(screen).1 {
+                for b in sim.layout(screen, None).1 {
                     let [x, y, w, h] = b.rect;
                     assert!(x >= 0.0 && y >= 0.0 && x + w <= screen[0] && y + h <= screen[1], "{screen:?} {b:?}");
                     if b.fill.is_some() {
@@ -596,4 +629,35 @@ mod tests {
         other.load(&format!("paul\ttrue\nsim\tnope\t1\n{}", sim.serialize()));
         assert_eq!(other.best, sim.best);
     }
+    #[test]
+    fn the_custom_panel_can_be_played_to_the_end() {
+        for screen in [[427.0, 240.0], [240.0, 135.0]] {
+            for index in 0..NAMES.len() {
+                let now = Instant::now();
+                let mut sim = Sim { rng: Some(Rng(index as u64 * 7919 + 3)), ..Default::default() };
+                sim.start(index);
+                for _ in 0..400 {
+                    let g = sim.game.as_mut().unwrap();
+                    if g.done.is_some() {
+                        break;
+                    }
+                    if g.kind == Kind::Melody {
+                        (g.melody.at, g.melody.ticks) = (g.melody.target, 0);
+                        g.play_melody();
+                    }
+                    let slot = match g.kind {
+                        Kind::Rubix => solve_left(&g.slots, &mut { g.goal })[0].0,
+                        Kind::Melody => g.melody.row * 9 + 7,
+                        _ => solve(&g.kind, &g.slots, &mut None)[0].0,
+                    };
+                    let buttons = sim.layout(screen, Some(32.0)).1;
+                    let square = buttons.iter().find(|b| b.action == Some(Action::SimSlot(slot))).unwrap();
+                    assert!(square.rect[1] >= 30.0 && square.rect[1] + square.rect[3] <= screen[1] - 20.0, "{index} {screen:?}");
+                    sim.click(slot, now);
+                }
+                assert!(sim.game.as_ref().unwrap().done.is_some(), "{index}");
+            }
+        }
+    }
+
 }

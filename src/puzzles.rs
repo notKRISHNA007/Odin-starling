@@ -1,8 +1,10 @@
 //! Puzzles that need the room's position: Boulder, Ice Fill, Creeper Beams,
 //! Water Board and Teleport Maze. Ported from Odin. Display only.
-use crate::data::{BEAMS, BOULDER, ICE_EASY, ICE_ID, WATER};
+use crate::data::{BEAMS, BOULDER, ICE_EASY, ICE_HARD, ICE_ID, WATER, WATER_OPTIMIZED};
 use crate::draw::{self, AQUA, GOLD, GREEN, RED, WHITE};
+use crate::icepath::IcePath;
 use crate::scan::{Frame, Pos};
+use crate::tictactoe::TicTacToe;
 use mod_api::{ClientHost, LevelRef, WorldDrawContext, WorldLine};
 use std::time::Instant;
 
@@ -13,11 +15,26 @@ pub struct Config {
     pub beams: bool,
     pub water: bool,
     pub tpmaze: bool,
+    pub tictactoe: bool,
+    pub icepath: bool,
+    /// Odin's optimized water and ice solutions.
+    pub water_opt: bool,
+    pub ice_opt: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { boulder: true, icefill: true, beams: true, water: true, tpmaze: true }
+        Self {
+            boulder: true,
+            icefill: true,
+            beams: true,
+            water: true,
+            tpmaze: true,
+            tictactoe: true,
+            icepath: true,
+            water_opt: false,
+            ice_opt: false,
+        }
     }
 }
 
@@ -50,17 +67,21 @@ struct Water {
     clicked: [usize; 7],
     opened: Option<Instant>,
     found: bool,
+    /// Which solutions were loaded.
+    optimized: bool,
 }
 
 impl Water {
-    fn load(&mut self, pattern: u8, slots: &str) {
-        let Some((.., levers)) = WATER.iter().find(|w| w.0 == pattern && w.1 == slots) else { return };
+    fn load(&mut self, pattern: u8, slots: &str, optimized: bool) {
+        let set = if optimized { WATER_OPTIMIZED } else { WATER };
+        let Some((.., levers)) = set.iter().find(|w| w.0 == pattern && w.1 == slots) else { return };
         for (name, times) in levers.iter() {
             if let Some(i) = LEVERS.iter().position(|l| l.0 == *name) {
                 self.times[i] = times.to_vec();
             }
         }
         self.found = true;
+        self.optimized = optimized;
     }
 
     /// Clicks still to make as `(seconds, lever)`, soonest first.
@@ -80,6 +101,10 @@ pub struct Puzzles {
     /// Boxes to push as `(box, button)`. Kept for the run so progress stays.
     boulder: Option<Vec<(Pos, Pos)>>,
     ice: Vec<Pos>,
+    /// Whether `ice` holds the optimized paths.
+    ice_opt: bool,
+    ttt: TicTacToe,
+    path: IcePath,
     beams: Vec<(usize, Pos, Pos)>,
     /// A lantern was lit, so the blocks are read again on the next tick.
     reread: bool,
@@ -120,6 +145,9 @@ fn ray_hits(from: [f64; 3], yaw: f64, pitch: f64, min: [f64; 2], max: [f64; 2]) 
     near <= far
 }
 
+/// One colour for each Creeper Beams pair. None of them turns white.
+pub(crate) const PAIR_COLORS: [u32; 8] = [RED, GREEN, draw::PINK, draw::BLUE, draw::YELLOW, draw::ORANGE, WHITE, draw::PURPLE];
+
 impl Puzzles {
     pub fn leave(&mut self) {
         *self = Self { config: self.config, ..Default::default() };
@@ -150,6 +178,15 @@ impl Puzzles {
         let entered = self.room != room;
         self.room = room;
         let reread = std::mem::take(&mut self.reread);
+        // The entity readers need the room's centre only.
+        if let Some((name, frame)) = room.filter(|_| ticks % 5 == 0) {
+            let middle = frame.real([15, 70, 15]);
+            match name {
+                "Tic Tac Toe" if self.config.tictactoe => self.ttt.tick(host, level, middle),
+                "Ice Path" if self.config.icepath => self.path.tick(host, level, middle),
+                _ => {}
+            }
+        }
         // Reading blocks once a second is plenty.
         if entered || reread || ticks % 20 == 0 {
             self.read(&|p| {
@@ -161,9 +198,20 @@ impl Puzzles {
 
     fn read(&mut self, block: Blocks) {
         let Some((name, frame)) = self.room else { return };
+        // A switched option is read again, unless a lever was pulled.
+        if self.water.found && self.water.optimized != self.config.water_opt && self.water.clicked == [0; 7] {
+            self.water = Water::default();
+        }
+        if self.ice_opt != self.config.ice_opt {
+            self.ice.clear();
+            self.ice_opt = self.config.ice_opt;
+        }
         match name {
             "Boulder" if self.boulder.is_none() => self.boulder = read_boulder(block, frame),
-            "Ice Fill" if self.ice.is_empty() => self.ice = read_ice(block, frame).unwrap_or_default(),
+            "Ice Fill" if self.ice.is_empty() => {
+                let paths = if self.ice_opt { &ICE_HARD } else { &ICE_EASY };
+                self.ice = read_ice(block, frame, paths).unwrap_or_default();
+            }
             "Creeper Beams" if !self.beams_done => {
                 let lit = |p| block(p).is_some_and(|id| id == "sea_lantern");
                 self.beams = BEAMS
@@ -175,7 +223,7 @@ impl Puzzles {
             }
             "Water Board" if !self.water.found => {
                 if let Some((pattern, slots)) = read_water(block, frame) {
-                    self.water.load(pattern, &slots);
+                    self.water.load(pattern, &slots, self.config.water_opt);
                 }
             }
             "Teleport Maze" if self.pads.is_empty() => {
@@ -224,6 +272,9 @@ impl Puzzles {
 
     /// A block changed. The level may not show it yet, so go by `new`.
     pub fn block_changed(&mut self, pos: Pos, old: &str, new: &str) {
+        if self.room.is_some_and(|r| r.0 == "Ice Path") {
+            self.path.block_changed(pos);
+        }
         let Some(("Creeper Beams", frame)) = self.room else { return };
         let [old, new] = [old, new].map(|id| id.trim_start_matches("minecraft:"));
         if new == "chest" && is_air(old) && pos == frame.real([15, 69, 15]) {
@@ -240,7 +291,9 @@ impl Puzzles {
     /// The player right-clicked a block.
     pub fn clicked(&mut self, pos: Pos) {
         let Some((name, frame)) = self.room else { return };
-        if name == "Boulder" {
+        if name == "Tic Tac Toe" {
+            self.ttt.clicked(pos);
+        } else if name == "Boulder" {
             if let Some(list) = &mut self.boulder {
                 list.retain(|b| b.1 != pos);
             }
@@ -268,6 +321,8 @@ impl Puzzles {
             "Water Board" if !self.water.found => "layout not recognised (already started?)".into(),
             "Water Board" => format!("{} clicks left", self.water.remaining().len()),
             "Teleport Maze" => format!("{} pads used, {} possible", self.visited.len(), self.correct.len()),
+            "Tic Tac Toe" => self.ttt.status(),
+            "Ice Path" => self.path.status(),
             _ => return None,
         })
     }
@@ -278,11 +333,13 @@ impl Puzzles {
         let mut lines: Vec<WorldLine> = Vec::new();
         let hand = [eye[0], eye[1] - 0.3, eye[2]];
         match name {
+            "Tic Tac Toe" if c.tictactoe => self.ttt.draw(draw),
+            "Ice Path" if c.icepath => self.path.draw(draw),
             "Boulder" if c.boulder => {
                 for (i, &(target, button)) in self.boulder.iter().flatten().enumerate() {
                     let color = if i == 0 { GREEN } else { GOLD };
                     draw::cube(target, color, &mut lines);
-                    draw::tag(draw, draw::middle(button), &(i + 1).to_string());
+                    draw::tag_far(draw, draw::middle(button), &(i + 1).to_string());
                 }
             }
             "Ice Fill" if c.icefill => {
@@ -292,9 +349,8 @@ impl Puzzles {
                 }
             }
             "Creeper Beams" if c.beams => {
-                let colors = [RED, GREEN, draw::PINK, AQUA, draw::YELLOW, GOLD, WHITE, draw::PURPLE];
                 for &(i, a, b) in &self.beams {
-                    let color = colors[i % colors.len()];
+                    let color = PAIR_COLORS[i % PAIR_COLORS.len()];
                     draw::cube(a, color, &mut lines);
                     draw::cube(b, color, &mut lines);
                     draw::line(draw::middle(a), draw::middle(b), color, &mut lines);
@@ -352,13 +408,13 @@ fn read_boulder(block: Blocks, frame: Frame) -> Option<Vec<(Pos, Pos)>> {
 }
 
 /// The whole path, or nothing until all three floors are recognised.
-fn read_ice(block: Blocks, frame: Frame) -> Option<Vec<Pos>> {
+fn read_ice(block: Blocks, frame: Frame, paths: &[&[&[Pos]]; 3]) -> Option<Vec<Pos>> {
     let air = |p: Pos| block(frame.real(p)).map(|id| is_air(&id));
     let mut path = Vec::new();
     for floor in 0..3 {
         let layout =
             ICE_ID[floor].iter().position(|[a, b]| air(*a) == Some(true) && air(*b) == Some(false))?;
-        path.extend(ICE_EASY[floor][layout].iter().map(|&p| frame.real(p)));
+        path.extend(paths[floor][layout].iter().map(|&p| frame.real(p)));
     }
     Some(path)
 }
@@ -469,6 +525,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn optimized_routes_can_be_switched_on() {
+        let frame = FRAMES[0];
+        let water = [([14, 77, 27], "terracotta"), ([15, 56, 19], "white_wool"), ([15, 56, 18], "white_wool"), ([15, 56, 17], "white_wool")];
+        let mut p = enter("Water Board", frame, &water);
+        let normal = p.water.remaining();
+        p.config.water_opt = true;
+        let world: HashMap<Pos, &str> = water.iter().map(|w| (frame.real(w.0), w.1)).collect();
+        p.read(&|at| Some(world.get(&at).copied().unwrap_or("air").to_string()));
+        assert!(p.water.optimized);
+        assert_ne!(p.water.remaining(), normal);
+        assert_eq!(WATER_OPTIMIZED.len(), WATER.len());
+        assert!(WATER_OPTIMIZED.iter().zip(WATER).all(|(a, b)| (a.0, a.1) == (b.0, b.1)));
+        // Ice: the same floors are recognised, with the other paths.
+        let room: Vec<(Pos, &str)> = (0..3).map(|f| (ICE_ID[f][0][1], "polished_andesite")).collect();
+        let mut p = enter("Ice Fill", frame, &room);
+        let easy = p.ice.clone();
+        assert!(!easy.is_empty());
+        p.config.ice_opt = true;
+        let world: HashMap<Pos, &str> = room.iter().map(|w| (frame.real(w.0), w.1)).collect();
+        p.read(&|at| Some(world.get(&at).copied().unwrap_or("air").to_string()));
+        assert_eq!(p.ice, (0..3).flat_map(|f| ICE_HARD[f][0]).map(|&q| frame.real(q)).collect::<Vec<_>>());
+        assert_ne!(p.ice, easy);
     }
 
     #[test]
