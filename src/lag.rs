@@ -26,15 +26,16 @@ pub enum Hook {
     CameraCycle,
     ScreenEffect,
     NameTag,
+    RenderHand,
 }
 
 /// In `Hook` order.
-const NAMES: [&str; 21] = [
+const NAMES: [&str; 22] = [
     "render_frame_post", "client_tick_post", "client_tick_pre", "screen_render_post", "screen_init_post",
     "render_gui_post", "submit_custom_geometry", "client_block_changed", "right_click_block",
     "client_packet_send", "client_packet", "client_chat_received", "play_sound", "client_particle_add",
     "client_level_unload", "render_player_pre", "render_living_pre", "living_model_posed",
-    "camera_type_cycle", "extract_block_screen_effect", "render_name_tag_can_render",
+    "camera_type_cycle", "extract_block_screen_effect", "render_name_tag_can_render", "render_hand",
 ];
 /// The last minute, kept as six slices so that old peaks drop out.
 const SLICE: u64 = 10;

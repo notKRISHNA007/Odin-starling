@@ -9,6 +9,7 @@ mod dungeon;
 mod etherwarp;
 mod extras;
 mod gyro;
+mod helditem;
 mod help;
 mod hits;
 mod hud;
@@ -50,7 +51,7 @@ use mod_api::{
     ClientChatReceivedEvent, ClientHost, ClientTickPostEvent, Command, CommandArgumentValue, Flow,
     Hand, Hooks, HudMode, LogicalSide, PlaySoundEvent, RegisterClientCommandsEvent, RenderFramePostEvent, RenderPlayerPreEvent, RenderLivingPreEvent,
     LivingModelPosedEvent, CameraTypeCycleEvent, ExtractBlockScreenEffectEvent, BlockScreenEffect,
-    RenderNameTagCanRenderEvent, LoopContext,
+    RenderNameTagCanRenderEvent, RenderHandEvent, LoopContext,
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
     ClientParticleAddEvent, ClientTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
@@ -875,6 +876,21 @@ impl State {
                 }
                 vec![prefixed(&format!("On your screen your name is now {}", self.extras.name), "green")]
             }
+            command if command == "item" || command.starts_with("item ") => {
+                let arg = command[4..].trim();
+                if arg == "reset" {
+                    self.extras.item_size = 100;
+                    self.dirty = true;
+                    return vec![prefixed("Held item size reset to 100%", "green")];
+                }
+                let Some(size) = arg.parse::<u16>().ok().filter(|v| (helditem::MIN..=helditem::MAX).contains(v))
+                else {
+                    return vec![prefixed("/odin item <30-150> or /odin item reset", "red")];
+                };
+                self.extras.item_size = size;
+                self.dirty = true;
+                vec![prefixed(&format!("Held item size set to {size}%"), "green")]
+            }
             command if command == "size" || command.starts_with("size ") => {
                 let Some(size) = extras::parse_size(&command[4..]) else {
                     return vec![prefixed("/odin size <x> <y> <z>, each from -1 to 3", "red")];
@@ -937,6 +953,9 @@ struct OdinPort {
     /// The own entity id while player size is on, else `NO_ID`. Kept outside
     /// the lock: the model hook runs for every model drawn.
     sized: AtomicU32,
+    /// The held item size in percent, kept outside the lock like `sized`.
+    /// 0 is only the default before the first tick, where it means 100.
+    held_size: AtomicU32,
     explosion: OnceLock<[ParticleKey; 2]>,
 }
 
@@ -1018,7 +1037,7 @@ impl Hooks for OdinPort {
             [
                 "", "menu", "hud", "hud reset", "paul", "pb", "where", "doors", "room", "secret add",
                 "secret remove", "secret clear", "secret clear all", "secret import", "lag", "lag reset",
-                "sim", "prices", "prices update", "name off",
+                "sim", "prices", "prices update", "name off", "item reset",
             ]
             .map(String::from)
             .into();
@@ -1089,6 +1108,7 @@ impl Hooks for OdinPort {
         });
         let sized = s.own.as_ref().filter(|_| s.location.in_skyblock && s.extras.on("size"));
         self.sized.store(sized.map_or(NO_ID, |o| o.1), Ordering::Relaxed);
+        self.held_size.store(u32::from(s.extras.item_size), Ordering::Relaxed);
         let State { hidden, extras, location, dungeon, .. } = &mut *s;
         let active = location.island == Island::Dungeon && extras.on("hide-players");
         hidden.tick(host, &dungeon.team, extras.range, active);
@@ -1401,6 +1421,26 @@ impl Hooks for OdinPort {
         let _ = event.model.set_pose(index, size::scaled(pose, scale));
     }
 
+    fn render_hand(&self, host: &dyn ClientHost, event: &mut RenderHandEvent<'_, '_>) -> Flow {
+        let _timer = self.lag.time(lag::Hook::RenderHand);
+        // Runs every frame for both hands: no lock, and the bare arm and maps are left alone.
+        let percent = self.held_size.load(Ordering::Relaxed);
+        if percent == 0 || percent == 100 {
+            return Flow::Continue;
+        }
+        let Some(stack) = event.render.stack else { return Flow::Continue };
+        if stack.item().id(host).unwrap_or_default() == "minecraft:filled_map" {
+            return Flow::Continue;
+        }
+        let left = host.gui_options().main_hand_left != matches!(event.render.hand, Hand::Off);
+        let (translation, scale) = helditem::pose(percent as u16, left, event.render.equip);
+        for (t, d) in event.render.translation.iter_mut().zip(translation) {
+            *t += d;
+        }
+        event.render.scale *= scale;
+        Flow::Continue
+    }
+
     fn camera_type_cycle(&self, _host: &mut dyn ClientHost, event: &mut CameraTypeCycleEvent<'_>) {
         let _timer = self.lag.time(lag::Hook::CameraCycle);
         if *event.next == CameraType::ThirdPersonFront && lock(&self.state).extras.on("no-front-cam") {
@@ -1626,6 +1666,20 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), [b'p', 0xFF, 0xFE]);
         assert!(std::fs::read_to_string(folder.join("odin_port.txt.bak")).unwrap().contains("paul\ttrue"));
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn item_command_sets_and_resets_the_held_size() {
+        let mut s = State::default();
+        assert_eq!(s.run("item 80")[0], prefixed("Held item size set to 80%", "green"));
+        assert_eq!(s.extras.item_size, 80);
+        assert!(s.dirty);
+        for bad in ["item 29", "item 151", "item", "item big"] {
+            s.run(bad);
+            assert_eq!(s.extras.item_size, 80, "{bad}");
+        }
+        assert_eq!(s.run("item reset")[0], prefixed("Held item size reset to 100%", "green"));
+        assert_eq!(s.extras.item_size, 100);
     }
 
     #[test]

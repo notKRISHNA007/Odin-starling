@@ -1,5 +1,6 @@
 //! Switches for the More tab: the render tweaks and the Croesus profit list.
 //! All start off. Saved as `extra<TAB>name<TAB>value` lines.
+use crate::helditem;
 
 /// Name, menu label.
 pub const SWITCHES: [(&str, &str); 10] = [
@@ -25,11 +26,13 @@ pub struct Extras {
     /// Replacement for the player's own name, `§` codes allowed.
     pub name: String,
     pub size: [f32; 3],
+    /// How big the item in your own hand looks, in percent.
+    pub item_size: u16,
 }
 
 impl Default for Extras {
     fn default() -> Self {
-        Self { on: [false; SWITCHES.len()], range: 3, name: String::new(), size: [1.0; 3] }
+        Self { on: [false; SWITCHES.len()], range: 3, name: String::new(), size: [1.0; 3], item_size: 100 }
     }
 }
 
@@ -57,6 +60,15 @@ impl Extras {
         self.range = RANGES[at % RANGES.len()];
     }
 
+    /// One step bigger or smaller, kept within the limits.
+    pub fn step_item_size(&mut self, up: bool) {
+        self.item_size = if up {
+            (self.item_size + helditem::STEP).min(helditem::MAX)
+        } else {
+            self.item_size.saturating_sub(helditem::STEP).max(helditem::MIN)
+        };
+    }
+
     pub fn range_label(&self) -> String {
         match self.range {
             0 => "Hide range: all".into(),
@@ -71,6 +83,7 @@ impl Extras {
         out += &format!("extra\trange\t{}\n", self.range);
         out += &format!("extra\tsize-xyz\t{x} {y} {z}\n");
         out += &format!("extra\tname-text\t{}\n", self.name);
+        out += &format!("extra\titem-size\t{}\n", self.item_size);
         out
     }
 
@@ -83,6 +96,13 @@ impl Extras {
                 "range" => self.range = value.parse().ok().filter(|r| RANGES.contains(r)).unwrap_or(self.range),
                 "size-xyz" => self.size = parse_size(value).unwrap_or(self.size),
                 "name-text" => self.name = value.into(),
+                "item-size" => {
+                    self.item_size = value
+                        .parse()
+                        .ok()
+                        .filter(|v| (helditem::MIN..=helditem::MAX).contains(v))
+                        .unwrap_or(self.item_size)
+                }
                 _ => {
                     if let Some(i) = SWITCHES.iter().position(|s| s.0 == name) {
                         self.on[i] = value == "true";
@@ -106,10 +126,48 @@ mod tests {
         e.next_range();
         e.size = [1.5, -1.0, 0.5];
         e.name = "§6Big Name".into();
+        e.item_size = 64;
         let mut other = Extras::default();
         other.load(&("paul\ttrue\n".to_string() + &e.serialize()));
         assert_eq!(other, e);
         assert_eq!(other.range, 5);
+    }
+
+    #[test]
+    fn item_size_round_trips_and_old_saves_load() {
+        let mut e = Extras::default();
+        assert_eq!(e.item_size, 100);
+        e.load("extra\tsize-xyz\t1 1 1\n");
+        assert_eq!(e.item_size, 100);
+        for bad in ["extra\titem-size\t29\n", "extra\titem-size\t151\n", "extra\titem-size\tbig\n"] {
+            e.load(bad);
+            assert_eq!(e.item_size, 100, "{bad}");
+        }
+        e.load("extra\titem-size\t30\n");
+        assert_eq!(e.item_size, 30);
+        let mut other = Extras::default();
+        other.load(&e.serialize());
+        assert_eq!(other.item_size, 30);
+    }
+
+    #[test]
+    fn stepping_stops_at_both_ends() {
+        let mut e = Extras::default();
+        for _ in 0..10 {
+            e.step_item_size(true);
+        }
+        assert_eq!(e.item_size, 150);
+        e.step_item_size(true);
+        assert_eq!(e.item_size, 150);
+        for _ in 0..20 {
+            e.step_item_size(false);
+        }
+        assert_eq!(e.item_size, 30);
+        e.step_item_size(false);
+        assert_eq!(e.item_size, 30);
+        e.item_size = 35;
+        e.step_item_size(false);
+        assert_eq!(e.item_size, 30);
     }
 
     #[test]
