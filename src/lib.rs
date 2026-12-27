@@ -20,6 +20,7 @@ mod marks;
 mod menu;
 mod name;
 mod players;
+mod prices_data;
 mod profit;
 mod puzzles;
 mod quiz;
@@ -728,6 +729,11 @@ impl State {
                 let Some(folder) = self.save_path.as_ref().and_then(|p| p.parent()) else { return Vec::new() };
                 vec![prefixed(&self.profit.load(folder), "white")]
             }
+            "prices update" => {
+                // The prompt opens on a tick, when chat has closed.
+                self.profit.ask = true;
+                Vec::new()
+            }
             command if command == "name" || command.starts_with("name ") => {
                 let text = command[4..].trim().replace('&', "§");
                 self.dirty = true;
@@ -886,7 +892,7 @@ impl Hooks for OdinPort {
             [
                 "", "menu", "hud", "hud reset", "paul", "pb", "where", "doors", "room", "secret add",
                 "secret remove", "secret clear", "secret clear all", "secret import", "lag", "lag reset",
-                "sim", "prices", "name off",
+                "sim", "prices", "prices update", "name off",
             ]
             .map(String::from)
             .into();
@@ -916,7 +922,6 @@ impl Hooks for OdinPort {
         let mut s = lock(&self.state);
         if s.save_path.is_none() {
             s.open(host.config_dir().join(SAVE_FILE));
-            let _ = s.profit.load(&host.config_dir());
         }
         s.save();
         if host.local_player().is_some() {
@@ -926,6 +931,12 @@ impl Hooks for OdinPort {
                 reply(host, vec![prefixed(&warning, "red")]);
                 s = lock(&self.state);
             }
+        }
+        if std::mem::take(&mut s.profit.ask) {
+            drop(s);
+            let line = profit::open_page(host);
+            reply(host, vec![line]);
+            s = lock(&self.state);
         }
         s.ticks = s.ticks.wrapping_add(1);
         if s.open_in > 0 {

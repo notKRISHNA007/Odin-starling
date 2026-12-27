@@ -1,11 +1,15 @@
-//! Port of Odin's `Croesus` profit for the chest preview screen. Prices come
-//! from a file the player saves; the mod does no networking. Display only.
+//! Port of Odin's `Croesus` profit for the chest preview screen. Prices are
+//! built in, or come from a newer file the player saves; the mod does no
+//! networking. Display only.
 use crate::json::{self, Json};
+use crate::prices_data::{DATA, TAKEN};
 use crate::text::{number, raw, strip_codes};
-use mod_api::{ClientHost, DrawContext, ItemStack};
+use crate::ui::prefixed;
+use mod_api::{ClientHost, DrawContext, ItemStack, Text};
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "odin_prices.json";
 const SOURCE: &str = "https://lb.odtheking.com/averages/7day";
@@ -13,6 +17,17 @@ const SOURCE: &str = "https://lb.odtheking.com/averages/7day";
 const SLOTS: usize = 17;
 /// Unpriced items listed per chest.
 const SHOWN: usize = 3;
+/// Prices older than this are pointed out in the list.
+const STALE_DAYS: u64 = 7;
+/// The widest line of the list, so that it fits beside the container.
+const TEXT_WIDTH: f32 = 110.0;
+const MARGIN: f32 = 2.0;
+/// Smaller text than this is unreadable beside the container.
+const MIN_SCALE: f32 = 0.5;
+/// The scale when there is no room beside the container: cover less of it.
+const OVER_SCALE: f32 = 0.75;
+/// The container's edge past its outermost slots.
+const BORDER: f32 = 8.0;
 
 const ULTIMATES: [&str; 10] = [
     "Soul Eater", "Combo", "Legion", "One For All", "Rend", "Bank", "Swarm", "Last Stand", "Wisdom",
@@ -40,10 +55,14 @@ const RENAMED: [(&str, &str); 16] = [
 
 pub type Prices = HashMap<String, f64>;
 
-/// A flat `{"ITEM_ID": number}` object; other values are skipped.
+/// A flat `{"ITEM_ID": number}` object; other values, and prices of zero or
+/// less, are skipped.
 pub fn parse_prices(text: &str) -> Option<Prices> {
     let Json::Object(fields) = json::parse(text)? else { return None };
-    Some(fields.into_iter().filter_map(|(k, v)| if let Json::Number(n) = v { Some((k, n)) } else { None }).collect())
+    Some(fields.into_iter().filter_map(|(k, v)| match v {
+        Json::Number(n) if n > 0.0 => Some((k, n)),
+        _ => None,
+    }).collect())
 }
 
 fn roman(text: &str) -> Option<u32> {
@@ -90,24 +109,39 @@ pub fn item_value(prices: &Prices, line: &str) -> Option<f64> {
 #[derive(Debug, PartialEq)]
 pub struct Chest {
     pub name: String,
-    /// Priced items less the cost: a floor when `unknown` is not empty.
+    /// Priced items less the cost: a floor when items are unpriced.
     pub profit: f64,
     pub unknown: Vec<String>,
+    /// The cost line could not be read, so `profit` may be too high.
+    pub cost_unknown: bool,
+}
+
+/// "FREE" or "1,000 Coins".
+fn cost(line: &str) -> Option<u64> {
+    let line = line.trim();
+    if line.eq_ignore_ascii_case("free") {
+        return Some(0);
+    }
+    line.strip_suffix(" Coins").and_then(number)
 }
 
 /// A chest from its preview item's name and lore, codes stripped.
 pub fn chest(prices: &Prices, name: &str, lore: &[String]) -> Option<Chest> {
     let start = lore.iter().position(|l| l == "Contents")? + 1;
     let end = start + lore[start..].iter().position(String::is_empty)?;
-    let cost = lore.get(end + 2).and_then(|l| l.strip_suffix(" Coins")).and_then(number).unwrap_or(0);
-    let (mut profit, mut unknown) = (-(cost as f64), Vec::new());
+    let cost = lore.get(end + 2).and_then(|l| cost(l));
+    let (mut profit, mut unknown) = (-(cost.unwrap_or(0) as f64), Vec::new());
+    // First, so that the list never cuts it off.
+    if cost.is_none() {
+        unknown.push("cost".to_string());
+    }
     for line in &lore[start..end] {
         match item_value(prices, line) {
             Some(value) => profit += value,
             None => unknown.push(line.trim().to_string()),
         }
     }
-    Some(Chest { name: name.into(), profit, unknown })
+    Some(Chest { name: name.into(), profit, unknown, cost_unknown: cost.is_none() })
 }
 
 /// "Catacombs - Floor VII", with or without "Master ".
@@ -139,49 +173,246 @@ pub fn coins(value: f64) -> String {
 }
 
 fn how_to_get() -> String {
-    format!("Save {SOURCE} as {FILE} in the config folder, then /odin prices.")
+    format!("Newer ones: /odin prices update, or save {SOURCE} as {FILE} in the config folder, then /odin prices.")
 }
 
-fn age(modified: SystemTime, now: SystemTime) -> String {
-    let hours = now.duration_since(modified).map_or(0, |d| d.as_secs() / 3600);
+fn seconds_old(since: SystemTime, now: SystemTime) -> u64 {
+    now.duration_since(since).map_or(0, |d| d.as_secs())
+}
+
+fn age(since: SystemTime, now: SystemTime) -> String {
+    let hours = seconds_old(since, now) / 3600;
     match hours {
         0..48 => format!("{hours} hours old"),
         _ => format!("{} days old", hours / 24),
     }
 }
 
+fn taken() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(TAKEN)
+}
+
+/// The prices inside the mod.
+pub fn built_in() -> Prices {
+    DATA.lines()
+        .filter_map(|line| {
+            let (id, price) = line.split_once(' ')?;
+            Some((id.to_string(), price.parse().ok()?))
+        })
+        .collect()
+}
+
+/// What was found at the price file's place.
+pub enum Found {
+    Missing,
+    Unreadable,
+    /// The content and, if the system tells, when it was last written.
+    File(String, Option<SystemTime>),
+}
+
+fn find(path: &Path) -> Found {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Found::File(text, std::fs::metadata(path).and_then(|m| m.modified()).ok()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Found::Missing,
+        Err(_) => Found::Unreadable,
+    }
+}
+
+/// Why the built-in prices are used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Why {
+    Missing,
+    Broken,
+    Older,
+    NoDate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    BuiltIn(Why),
+    /// `filled`: how many ids the file lacks and the built-in list gave.
+    File { modified: SystemTime, filled: usize },
+}
+
+/// The player's file if it is a price list written after `taken`, filled up
+/// from the built-in list; else the built-in list.
+pub fn choose(found: Found, built_in: Prices, taken: SystemTime) -> (Prices, Source) {
+    let why = match found {
+        Found::Missing => Why::Missing,
+        Found::Unreadable => Why::Broken,
+        Found::File(text, modified) => match (parse_prices(&text).filter(|p| !p.is_empty()), modified) {
+            (None, _) => Why::Broken,
+            (_, None) => Why::NoDate,
+            (_, Some(m)) if m <= taken => Why::Older,
+            (Some(file), Some(modified)) => {
+                let filled = built_in.keys().filter(|k| !file.contains_key(*k)).count();
+                let mut prices = built_in;
+                prices.extend(file);
+                return (prices, Source::File { modified, filled });
+            }
+        },
+    };
+    (built_in, Source::BuiltIn(why))
+}
+
+/// What `/odin prices` says.
+fn describe(count: usize, source: Source, taken: SystemTime, now: SystemTime) -> String {
+    let text = match source {
+        Source::BuiltIn(why) => {
+            let why = match why {
+                Why::Missing => String::new(),
+                Why::Broken => format!(" {FILE} is not a readable price list, so it is not used."),
+                Why::Older => format!(" {FILE} is older than them, so it is not used."),
+                Why::NoDate => format!(" {FILE} has no readable date, so it is not used."),
+            };
+            format!("Using the built-in prices: {count} items, {}.{why}", age(taken, now))
+        }
+        Source::File { modified, filled } => {
+            let old = if modified > now + Duration::from_secs(3600) {
+                "dated in the future (check the clock)".to_string()
+            } else {
+                age(modified, now)
+            };
+            format!("Using {FILE}: {count} prices, {old}; {filled} of them from the built-in list.")
+        }
+    };
+    format!("{text} {}", how_to_get())
+}
+
+/// The list's line about old prices.
+fn stale(since: SystemTime, now: SystemTime) -> Option<String> {
+    let old = seconds_old(since, now);
+    (old > STALE_DAYS * 86400).then(|| format!("prices {} days old", old / 86400))
+}
+
+/// Opens the price page for `/odin prices update`. The host must not be called
+/// with the state locked.
+pub fn open_page(host: &mut dyn ClientHost) -> Text {
+    let then = format!("save it as {FILE} in the config folder, then run /odin prices.");
+    // Untrusted: the game's prompt with the address and its warning.
+    let text = match host.confirm_link(SOURCE, false) {
+        Ok(()) => format!("Open the page, {then}"),
+        Err(_) => format!("Open {SOURCE} in a browser, {then}"),
+    };
+    prefixed(&text, "white")
+}
+
+/// Where the list goes and how large. `container` is the left and right edge of
+/// the chest screen, `size` the list's at scale 1.
+pub fn layout([screen_w, screen_h]: [f32; 2], container: Option<[f32; 2]>, [w, h]: [f32; 2]) -> ([f32; 2], f32) {
+    let tall = ((screen_h - 2.0 * MARGIN) / h).min(1.0);
+    if let Some([left, right]) = container {
+        let rooms = [left - 2.0 * MARGIN, screen_w - right - 2.0 * MARGIN];
+        let at = |side: usize, scale: f32| {
+            let x = if side == 0 { left - MARGIN - w * scale } else { right + MARGIN };
+            ([x, MARGIN], scale)
+        };
+        if let Some(side) = rooms.iter().position(|room| *room >= w * tall) {
+            return at(side, tall);
+        }
+        let side = usize::from(rooms[1] > rooms[0]);
+        let scale = rooms[side] / w;
+        if scale >= MIN_SCALE {
+            return at(side, scale);
+        }
+    }
+    ([MARGIN, MARGIN], tall.min(OVER_SCALE).min((screen_w - 2.0 * MARGIN) / w))
+}
+
+/// The left and right edge of the container, from its slots.
+fn extent(boxes: &[Option<[f32; 4]>]) -> Option<[f32; 2]> {
+    let mut all = boxes.iter().flatten();
+    let &[x, _, w, _] = all.next()?;
+    let [left, right] = all.fold([x, x + w], |[l, r], &[x, _, w, _]| [l.min(x), r.max(x + w)]);
+    Some([left - BORDER, right + BORDER])
+}
+
+type Line = (String, u32);
+
+/// The list: chests by profit, with their unpriced items when `detail`.
+fn list(chests: &[&Chest], stale: Option<&str>, detail: bool) -> Vec<Line> {
+    const GRAY: u32 = 0xFFAAAAAA;
+    let mut out = Vec::new();
+    for c in chests {
+        let more = match (c.cost_unknown, c.unknown.is_empty()) {
+            (true, _) => " ?",
+            (false, false) => " + ?",
+            (false, true) => "",
+        };
+        let color = if c.profit >= 0.0 { 0xFF55FF55 } else { 0xFFFF5555 };
+        out.push((format!("{} {}{more}", c.name, coins(c.profit)), color));
+        if detail {
+            out.extend(c.unknown.iter().take(SHOWN).map(|item| (format!(" ? {item}"), GRAY)));
+            if c.unknown.len() > SHOWN {
+                out.push((format!(" ? and {} more", c.unknown.len() - SHOWN), GRAY));
+            }
+        }
+    }
+    if let Some(text) = stale {
+        out.push((text.to_string(), GRAY));
+    }
+    out
+}
+
+fn height(lines: usize) -> f32 {
+    lines as f32 * 10.0 + 4.0
+}
+
+/// Draws the list on a dark panel clear of the container.
+fn panel(draw: &mut dyn DrawContext, boxes: &[Option<[f32; 4]>], chests: &[&Chest], stale: Option<&str>) {
+    let screen = draw.size();
+    let mut lines = list(chests, stale, true);
+    // Item names go before the text gets small.
+    if height(lines.len()) * OVER_SCALE > screen[1] - 2.0 * MARGIN {
+        lines = list(chests, stale, false);
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let mut width: f32 = 0.0;
+    for (text, _) in &mut lines {
+        if draw.text_width(text) > TEXT_WIDTH {
+            while !text.is_empty() && draw.text_width(&format!("{text}..")) > TEXT_WIDTH {
+                text.pop();
+            }
+            text.push_str("..");
+        }
+        width = width.max(draw.text_width(text));
+    }
+    let size = [width + 6.0, height(lines.len())];
+    let ([x, y], scale) = layout(screen, extent(boxes), size);
+    draw.fill([x, y, size[0] * scale, size[1] * scale], 0xD0101018);
+    for (row, (text, color)) in lines.iter().enumerate() {
+        let top = y + (3.0 + 10.0 * row as f32) * scale;
+        draw.text_scaled(text, [x + 3.0 * scale, top], scale, *color, true);
+    }
+}
+
 #[derive(Default)]
 pub struct Profit {
     prices: Prices,
-    modified: Option<SystemTime>,
+    /// `None` until the prices are first needed: parsing waits until then.
+    source: Option<Source>,
+    /// `/odin prices update` was typed; the next tick opens the page.
+    pub ask: bool,
     /// Each preview slot's stack and its chest, so lore is read once.
     seen: Vec<(Option<ItemStack>, Option<Chest>)>,
 }
 
 impl Profit {
-    /// Reads the price file and says what happened.
+    /// Reads the prices anew and says which are used.
     pub fn load(&mut self, folder: &Path) -> String {
-        let path = folder.join(FILE);
         self.seen.clear();
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            self.prices.clear();
-            return format!("No {FILE}. {}", how_to_get());
-        };
-        let Some(prices) = parse_prices(&text).filter(|p| !p.is_empty()) else {
-            self.prices.clear();
-            return format!("{FILE} is not a price list. {}", how_to_get());
-        };
+        let (prices, source) = choose(find(&folder.join(FILE)), built_in(), taken());
         self.prices = prices;
-        self.modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let old = self.modified.map_or_else(|| "of unknown age".into(), |m| age(m, SystemTime::now()));
-        format!("{} prices, {old}. To update: {}", self.prices.len(), how_to_get())
+        self.source = Some(source);
+        describe(self.prices.len(), source, taken(), SystemTime::now())
     }
 
     /// Highlights the two best chests and lists every chest's profit.
     pub fn draw(&mut self, host: &dyn ClientHost, draw: &mut dyn DrawContext) {
-        if self.prices.is_empty() {
-            draw.text("Odin: no prices, see /odin prices", [4.0, 4.0], 0xFFFF5555, true);
-            return;
+        if self.source.is_none() {
+            self.load(host.config_dir());
         }
         let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
         let Some(boxes) = menu.slot_boxes(host) else { return };
@@ -202,30 +433,23 @@ impl Profit {
                 *seen = (stack, found);
             }
         }
-        let profits: Vec<Option<f64>> = self.seen.iter().map(|s| s.1.as_ref().map(|c| c.profit)).collect();
-        let top = best(&profits);
-        for (&slot, color) in top.iter().zip([0x8000AA00, 0x80FFFF55]) {
+        // A chest of unknown cost is never called the best.
+        let profits: Vec<Option<f64>> =
+            self.seen.iter().map(|s| s.1.as_ref().filter(|c| !c.cost_unknown).map(|c| c.profit)).collect();
+        for (&slot, color) in best(&profits).iter().zip([0x8000AA00, 0x80FFFF55]) {
             if let Some(Some(rect)) = boxes.get(slot) {
                 draw.fill(*rect, color);
             }
         }
         let mut chests: Vec<&Chest> = self.seen.iter().filter_map(|s| s.1.as_ref()).collect();
         chests.sort_by(|a, b| b.profit.total_cmp(&a.profit));
-        let mut y = 4.0;
-        let mut line = |text: &str, color| {
-            draw.text(text, [4.0, y], color, true);
-            y += 10.0;
+        let since = match self.source {
+            Some(Source::File { modified, .. }) => modified,
+            _ => taken(),
         };
-        for c in chests {
-            let more = if c.unknown.is_empty() { "" } else { " + ?" };
-            let color = if c.profit >= 0.0 { 0xFF55FF55 } else { 0xFFFF5555 };
-            line(&format!("{} {}{more}", c.name, coins(c.profit)), color);
-            for item in c.unknown.iter().take(SHOWN) {
-                line(&format!(" ? {item}"), 0xFFAAAAAA);
-            }
-            if c.unknown.len() > SHOWN {
-                line(&format!(" ? and {} more", c.unknown.len() - SHOWN), 0xFFAAAAAA);
-            }
+        let old = stale(since, SystemTime::now());
+        if !chests.is_empty() {
+            panel(draw, &boxes, &chests, old.as_deref());
         }
     }
 }
@@ -279,17 +503,108 @@ mod tests {
         assert_eq!((coins(-1500.0), coins(2_500_000.0), coins(12.0)), ("-2k".into(), "2.50M".into(), "12".into()));
     }
 
+    fn at(seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
     #[test]
-    fn loads_the_file_and_says_how_old_it_is() {
+    fn built_in_prices_parse() {
+        let p = built_in();
+        assert!(p.len() > 1000);
+        assert_eq!(p.len(), DATA.lines().count());
+        assert!(p.values().all(|v| v.is_finite() && *v > 0.0));
+        for id in ["WITHER_CATALYST", "NECRON_HANDLE", "ESSENCE_WITHER", "RECOMBOBULATOR_3000"] {
+            assert!(p.get(id).is_some_and(|v| *v > 0.0), "{id}");
+        }
+    }
+
+    #[test]
+    fn only_a_newer_good_file_is_used_and_is_filled_up() {
+        let base = || Prices::from([("A".to_string(), 1.0), ("B".to_string(), 2.0)]);
+        let file = |text: &str, when| Found::File(text.into(), when);
+        for (found, why) in [
+            (Found::Missing, Why::Missing),
+            (Found::Unreadable, Why::Broken),
+            (file("nope", Some(at(200))), Why::Broken),
+            (file("{}", Some(at(200))), Why::Broken),
+            (file(r#"{"A":0}"#, Some(at(200))), Why::Broken),
+            (file(r#"{"A":5}"#, Some(at(99))), Why::Older),
+            (file(r#"{"A":5}"#, Some(at(100))), Why::Older),
+            (file(r#"{"A":5}"#, None), Why::NoDate),
+        ] {
+            assert_eq!(choose(found, base(), at(100)), (base(), Source::BuiltIn(why)));
+        }
+        let (prices, source) = choose(file(r#"{"A":5,"C":3}"#, Some(at(101))), base(), at(100));
+        assert_eq!((prices["A"], prices["B"], prices["C"], prices.len()), (5.0, 2.0, 3.0, 3));
+        assert_eq!(source, Source::File { modified: at(101), filled: 1 });
+    }
+
+    #[test]
+    fn says_which_prices_and_how_old() {
+        let day = 86400;
+        let said = describe(9, Source::BuiltIn(Why::Older), at(0), at(3 * day));
+        assert!(said.starts_with("Using the built-in prices: 9 items, 3 days old. odin_prices.json is older"));
+        assert!(said.contains("/odin prices update"));
+        let file = |m| Source::File { modified: at(m), filled: 2 };
+        assert!(describe(9, file(day), at(0), at(day + 7200)).starts_with("Using odin_prices.json: 9 prices, 2 hours old"));
+        assert!(describe(9, file(9 * day), at(0), at(day)).contains("dated in the future"));
+        assert_eq!(stale(at(0), at(7 * day)), None);
+        assert_eq!(stale(at(0), at(8 * day)).as_deref(), Some("prices 8 days old"));
+        assert_eq!(stale(at(day), at(0)), None);
+    }
+
+    #[test]
+    fn loads_the_file_from_the_folder() {
         let folder = std::env::temp_dir().join(format!("odin-prices-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut p = Profit::default();
-        assert!(p.load(&folder).starts_with("No odin_prices.json"));
+        assert!(p.load(&folder).starts_with("Using the built-in prices"));
+        // Written now, so newer than the built-in prices.
         std::fs::write(folder.join(FILE), r#"{"A":1}"#).unwrap();
-        assert!(p.load(&folder).starts_with("1 prices, 0 hours old"));
-        std::fs::write(folder.join(FILE), "{}").unwrap();
-        assert!(p.load(&folder).contains("not a price list"));
+        assert!(p.load(&folder).starts_with("Using odin_prices.json"));
+        assert_eq!(p.prices["A"], 1.0);
+        assert!(p.prices.contains_key("NECRON_HANDLE"));
+        std::fs::write(folder.join(FILE), [0xff, 0xfe]).unwrap();
+        assert!(p.load(&folder).contains("not a readable price list"));
         let _ = std::fs::remove_dir_all(folder);
-        assert_eq!(age(SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(72 * 3600)), "3 days old");
+    }
+
+    #[test]
+    fn an_unreadable_cost_is_marked_not_guessed() {
+        let lore = |cost: &str| ["Contents", "Wither Catalyst", "", "Cost", cost].map(String::from);
+        for (line, profit, unsure) in [("FREE", 4.0, false), ("3 Coins", 1.0, false), ("3 Gems", 4.0, true), ("", 4.0, true)] {
+            let c = chest(&prices(), "Wood", &lore(line)).unwrap();
+            assert_eq!((c.profit, c.cost_unknown), (profit, unsure), "{line}");
+            assert_eq!(c.unknown.first().is_some_and(|u| u == "cost"), unsure);
+        }
+        let c = chest(&prices(), "Wood", &lore("FREE")[..3]).unwrap();
+        assert!(c.cost_unknown);
+        assert_eq!(list(&[&c], None, false)[0].0, "Wood 4 ?");
+    }
+
+    #[test]
+    fn the_list_keeps_off_the_slots() {
+        for screen in [[240.0, 135.0], [320.0, 180.0], [427.0, 240.0], [640.0, 360.0]] {
+            let left = ((screen[0] - 176.0) / 2.0_f32).floor();
+            let chest = [left, left + 176.0];
+            for size in [[116.0, 34.0], [116.0, 204.0]] {
+                let ([x, y], scale) = layout(screen, Some(chest), size);
+                let (w, h) = (size[0] * scale, size[1] * scale);
+                assert!(x >= 0.0 && y >= 0.0 && x + w <= screen[0] && y + h <= screen[1], "{screen:?} {size:?}");
+                assert!(scale > 0.0 && scale <= 1.0);
+                // Only the smallest screen has no room beside the container.
+                if screen[0] > 240.0 {
+                    assert!(x + w <= chest[0] || x >= chest[1], "{screen:?} {size:?}");
+                } else {
+                    assert_eq!([x, y], [MARGIN, MARGIN]);
+                }
+            }
+        }
+        // Left when it fits, else right, else top left.
+        assert_eq!(layout([640.0, 360.0], Some([232.0, 408.0]), [116.0, 34.0]), ([114.0, 2.0], 1.0));
+        assert_eq!(layout([640.0, 360.0], Some([20.0, 196.0]), [116.0, 34.0]), ([198.0, 2.0], 1.0));
+        assert_eq!(layout([640.0, 360.0], None, [116.0, 34.0]), ([2.0, 2.0], 0.75));
+        assert_eq!(extent(&[None, Some([80.0, 1.0, 16.0, 16.0]), Some([224.0, 1.0, 16.0, 16.0])]), Some([72.0, 248.0]));
+        assert_eq!(extent(&[None]), None);
     }
 }
