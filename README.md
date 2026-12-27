@@ -1,39 +1,59 @@
-# Odin Port (Starling 0.9.3)
-Client-side Hypixel SkyBlock HUD, ported from odtheking/Odin (see LICENSE).
-Install: open odin_port.smod with Starling, Options > Mods, enable, Compile, restart.
-Menu: the "Odin" button on the pause menu, Options > Mods > Config, or /odin.
-Commands: /odin | hud (move boxes) | hud reset | toggle <name> | way | pb | paul | where
+![Odin Port: one eye on the dungeon, running on Starling](assets/banner.svg)
 
-0.2.0: fixes the missing zone; action bar stats, FPS/ping, quiver, Spring Boots height,
-Ragnarock alert, dungeon/Kuudra splits with best times; tappable menu and new HUD style.
-Not in yet: hiding the action bar's own numbers, the Spring Boots landing box, TPS.
+# Odin Port
 
-0.3.0: dungeon basics. Score and map info, room secrets, puzzles, blessings, team (off by default),
-mask/Phoenix timers, F7 boss timers, terminal times, end-of-run summary. /odin paul adds Paul's +10.
-Not in: per-player secret counts (needs Hypixel's web API), terracotta timer and mimic kill detection
-(need block/entity tracking). Timers use real time, so server lag shifts them.
+> Odin gave up an eye to see more. You only have to type `/odin`.
 
-0.3.1: move boxes by tapping chat buttons (/odin pad), no dragging needed.
+A client-side **Hypixel SkyBlock** HUD and dungeon helper for **Starling 0.9.3**,
+ported from [odtheking/Odin](https://github.com/odtheking/Odin) and rewritten in Rust.
+The solvers only **show** you the answer. The clicking is still your job.
 
-0.4.0: party and saved waypoints (/odin way), starred mob glow, clicked secret boxes.
+## What's in the hall
 
-0.5.0: etherwarp preview, wither/blood door and key highlight, terracotta timer, mimic kill detection.
+| | |
+|---|---|
+| 🛡️ **Vitals** | Health, defense, mana, FPS, ping, quiver, Spring Boots height |
+| ⏱️ **Time** | Dungeon and Kuudra splits, best times, terminal times, run summary |
+| 🗺️ **Dungeons** | Map box, room names, score, secrets, crypts, blessings, mimic detection |
+| 📍 **Markers** | Waypoints, secret waypoints per room, door and key boxes, starred mobs, etherwarp preview |
+| 🧩 **Puzzles** | Quiz, Blaze, Boulder, Ice Fill, Creeper Beams, Water Board, Teleport Maze, Three Weirdos |
+| ⚔️ **Bosses** | Terminals, Simon Says, Arrow Align, Livid, Spirit Bear, Wither Dragons, King Relics, Blood Camp |
 
-0.6.0: filled door and key boxes, key spawn alert, faster mimic detection, optional party message (/odin way toggle mimic-party).
+## Getting started
 
-0.7.0: touch menu and box editor. Starred mobs get a box that stays with the mob (no more glow).
-Only the current room's doors are shown ("All doors" switch for the old view). Less work per tick.
-Fixed: run data carrying into the next run, chat lines faking keys, Paul +10 not being saved.
+1. Open the `odin_port.smod` package with Starling. This repository holds the source, not the package.
+2. Go to **Options > Mods**, enable it, press **Compile**, then restart.
+3. Open the menu with the **Odin** button on the pause menu, **Options > Mods > Config**, or `/odin`.
 
-0.8.0: solvers (Solve tab): terminals, Simon Says, Sharp Shooter, Livid, Three Weirdos, Quiz, Blaze.
-Display only. Blaze marks the lowest and highest one, as room names are not read yet.
-Menu works with on-screen and gamepad controls; HUD boxes can be dragged. The score box shows
-this room's secrets. Door check looks higher and always shows doors close by; /odin doors lists them.
+## Commands
 
-0.8.1: the fairy room's exit door shows from the rooms next to it.
+| Command | What it does |
+|---|---|
+| `/odin` | Open the menu |
+| `/odin hud` / `/odin hud reset` | Move your boxes / put them back |
+| `/odin toggle <name>` | Turn a box on or off |
+| `/odin way` | Party and saved waypoints |
+| `/odin secret add [label]` | Mark a secret (also `remove`, `clear`, `import`) |
+| `/odin pb` | Your best times |
+| `/odin paul` | Add Paul's +10 to the score |
+| `/odin where` / `/odin room` / `/odin doors` | What the mod thinks it sees, handy for bug reports |
 
-0.9.0: fixed the Quiz solver (it now reads the answers from chat and marks the button). Room scanning
-and a dungeon map box. New solvers: Boulder, Ice Fill, Creeper Beams, Water Board, Teleport Maze, Arrow
-Align, Spirit Bear, Wither Dragons, King Relics, Blood Camp, terminal status. Blaze shows the full order.
-Secret waypoints per room: /odin secret add [label] | remove | clear | import (reads an Odin pack file
-saved as odin_waypoints.json beside odin_port.txt). /odin room tells what the mod sees, for bug reports.
+## Where the saga stands
+
+**Version 0.9.0.** Most features up to 0.8.1 have been tested on a phone.
+The 0.9.0 additions (dungeon map, secret waypoints and the newest solvers) are **not yet play-tested**.
+If something looks wrong, stand in that room, type `/odin room` and send the reply.
+
+See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md). Kuudra helpers are saved for last.
+
+## Play fair
+
+Hypixel decides which mods are allowed, so use this at your own risk.
+The optional `mimic-party` message sends chat for you and is off by default.
+
+## Credits
+
+- **Odin** by [odtheking](https://github.com/odtheking/Odin), the original mod
+- **Starling port** by [notKRISHNA007](https://github.com/notKRISHNA007)
+
+Released under the [BSD 3-Clause License](LICENSE). This port is not affiliated with or endorsed by the Odin author or Hypixel.
