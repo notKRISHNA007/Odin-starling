@@ -2,7 +2,7 @@
 //! All start off. Saved as `extra<TAB>name<TAB>value` lines.
 
 /// Name, menu label.
-pub const SWITCHES: [(&str, &str); 10] = [
+pub const SWITCHES: [(&str, &str); 14] = [
     ("bar-numbers", "Hide bar numbers"),
     ("beam-particles", "Hide beam particles"),
     ("hide-players", "Hide teammates"),
@@ -13,7 +13,24 @@ pub const SWITCHES: [(&str, &str); 10] = [
     ("own-name", "Custom own name"),
     ("size", "Own player size"),
     ("profit", "Croesus profit"),
+    ("hide-hearts", "Hide hearts"),
+    ("hide-armor", "Hide armor bar"),
+    ("hide-food", "Hide food bar"),
+    ("hide-xp", "Hide XP bar"),
 ];
+
+/// Each hiding switch and the one HUD layer it stops, in SkyBlock only.
+const LAYERS: [(&str, &str); 4] = [
+    ("hide-hearts", "minecraft:player_health"),
+    ("hide-armor", "minecraft:armor_level"),
+    ("hide-food", "minecraft:food_level"),
+    ("hide-xp", "minecraft:contextual_info_bar"),
+];
+
+/// Whether a `layers` mask stops this HUD layer.
+pub fn hides(mask: u8, layer: &str) -> bool {
+    LAYERS.iter().position(|l| l.1 == layer).is_some_and(|i| mask & (1 << i) != 0)
+}
 
 /// Hide-teammates distances in blocks; 0 is every teammate.
 pub const RANGES: [u8; 7] = [1, 2, 3, 5, 8, 16, 0];
@@ -52,15 +69,25 @@ impl Extras {
         Some(self.on[i])
     }
 
-    pub fn next_range(&mut self) {
-        let at = RANGES.iter().position(|r| *r == self.range).map_or(0, |i| i + 1);
-        self.range = RANGES[at % RANGES.len()];
+    /// The layers to stop, one bit each as `hides` reads them.
+    pub fn layers(&self) -> u8 {
+        LAYERS.iter().enumerate().filter(|(_, l)| self.on(l.0)).map(|(i, _)| 1 << i).sum()
+    }
+
+    /// The range before or after this one; none at the ends.
+    pub fn next_range(&self, up: bool) -> Option<u8> {
+        let at = RANGES.iter().position(|r| *r == self.range)?;
+        RANGES.get(if up { at + 1 } else { at.checked_sub(1)? }).copied()
+    }
+
+    pub fn step_range(&mut self, up: bool) {
+        self.range = self.next_range(up).unwrap_or(self.range);
     }
 
     pub fn range_label(&self) -> String {
         match self.range {
-            0 => "Hide range: all".into(),
-            blocks => format!("Hide range: {blocks}"),
+            0 => "all".into(),
+            blocks => blocks.to_string(),
         }
     }
 
@@ -103,7 +130,7 @@ mod tests {
         assert!(SWITCHES.iter().all(|(n, _)| !e.on(n)));
         assert_eq!(e.toggle("size"), Some(true));
         assert_eq!(e.toggle("nope"), None);
-        e.next_range();
+        e.step_range(true);
         e.size = [1.5, -1.0, 0.5];
         e.name = "§6Big Name".into();
         let mut other = Extras::default();
@@ -122,8 +149,29 @@ mod tests {
         e.load("extra\trange\t200\n");
         assert_eq!(e.range, 3);
         for _ in RANGES {
-            e.next_range();
+            e.step_range(true);
         }
-        assert_eq!(e.range, 3);
+        assert_eq!((e.range, e.next_range(true), e.range_label()), (0, None, "all".into()));
+        for _ in RANGES {
+            e.step_range(false);
+        }
+        assert_eq!((e.range, e.next_range(false)), (1, None));
+    }
+
+    #[test]
+    fn each_switch_hides_exactly_its_own_layer() {
+        let mut e = Extras::default();
+        assert_eq!(e.layers(), 0);
+        for (switch, layer) in LAYERS {
+            e.toggle(switch);
+            for (_, other) in LAYERS {
+                assert_eq!(hides(e.layers(), other), other == layer);
+            }
+            // The mount's health and the air bubbles stay.
+            for kept in ["minecraft:vehicle_health", "minecraft:air_level", "minecraft:hotbar"] {
+                assert!(!hides(e.layers(), kept));
+            }
+            e.toggle(switch);
+        }
     }
 }

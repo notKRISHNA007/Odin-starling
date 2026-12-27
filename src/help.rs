@@ -20,6 +20,11 @@ const HELP: &[(&str, &str)] = &[
     ("alert", "Short alerts, such as Mimic killed!, for a few seconds."),
     ("warp", "Countdown after a party member enters a dungeon."),
     ("gyrocd", "Seconds until your Gyrokinetic Wand is ready again."),
+    ("overflow", "Overflow mana, shown while you have some."),
+    ("vitality", "Your vitality, while the action bar shows it."),
+    ("ehp", "Effective health: health with defense counted in."),
+    ("speed", "Your Speed stat."),
+    ("bars", "Thin bars under health and mana."),
     // Dungeon widgets (menu.rs DUNGEON)
     ("score", "Dungeon score with room secrets, crypts, deaths and bats."),
     ("room", "Secrets found in your current room, such as 2/4."),
@@ -78,6 +83,10 @@ const HELP: &[(&str, &str)] = &[
     ("own-name", "Shows your name as the text set with /odin name."),
     ("size", "Your own player size in SkyBlock, set with /odin size."),
     ("profit", "Shows the profit of each Croesus chest."),
+    ("hide-hearts", "Hides Minecraft's hearts in SkyBlock."),
+    ("hide-armor", "Hides Minecraft's armour bar in SkyBlock."),
+    ("hide-food", "Hides the food bar in SkyBlock. Mount and air bar stay."),
+    ("hide-xp", "Hides the XP bar and level, horse jump bar too."),
     // World tab: turns the riskier features off together.
     ("low-risk", "Turns off what most likely breaks Hypixel's rules. No guarantee."),
 ];

@@ -1,67 +1,127 @@
-//! Widget settings, HUD drawing and moving boxes.
+//! Widget settings, HUD layout and drawing, and moving boxes.
+//!
+//! Boxes docked under each other form a column: each is drawn right under the
+//! last visible one, and boxes of one size look like a single panel.
 use crate::map;
 use mod_api::text::TextStyle;
 use mod_api::{DrawContext, Text};
 
+/// Line colour that is drawn in the chosen accent.
 pub const ACCENT: u32 = 0xFF3296DC;
 pub const WHITE: u32 = 0xFFFFFFFF;
 pub const GRAY: u32 = 0xFFAAAAAA;
 
-/// Name, on by default, default position as screen fractions, edit-mode sample.
-/// The boxes that are on do not overlap at phone sizes, full or as samples,
-/// and in the editor none starts out under its control bar.
-const WIDGETS: [(&str, bool, f32, f32, &str); 25] = [
-    ("area", true, 0.01, 0.08, "Area: Hub"),
-    ("zone", true, 0.01, 0.145, "Zone: Village"),
-    ("floor", true, 0.01, 0.21, "Floor: F7"),
-    ("slayer", true, 0.01, 0.275, "Revenant Horror IV"),
-    ("lobby", false, 0.25, 0.21, "Lobby: m12AB"),
-    ("health", true, 0.01, 0.34, "Health 1,000/1,000"),
-    ("mana", true, 0.01, 0.405, "Mana 500/500"),
-    ("defense", true, 0.01, 0.47, "Defense 300"),
-    ("perf", true, 0.01, 0.01, "FPS 60  Ping 80ms"),
-    ("quiver", true, 0.62, 0.01, "Flint Arrow x640"),
-    ("spring", true, 0.53, 0.71, "Spring 13.5"),
-    ("splits", true, 0.01, 0.54, "Splits"),
-    ("alert", true, 0.43, 0.07, "Alert text"),
-    ("warp", true, 0.53, 0.78, "Warp: 30s"),
-    ("gyrocd", true, 0.73, 0.53, "Gyro: 30s"),
-    ("score", true, 0.73, 0.59, "Score 300"),
-    ("room", true, 0.83, 0.925, "Room 2/4"),
-    ("puzzles", true, 0.43, 0.15, "Puzzles (2)"),
-    ("blessings", true, 0.36, 0.71, "Power 19"),
-    ("team", false, 0.40, 0.76, "Team"),
-    ("saves", true, 0.83, 0.78, "Bonzo 180s"),
-    ("ticks", true, 0.42, 0.43, "Goldor 2.5s"),
-    ("map", true, 0.80, 0.14, "Map"),
-    ("breaker", false, 0.45, 0.70, "17/20⸕"),
-    ("chests", false, 0.60, 0.44, "Chests: 12"),
+pub const ACCENTS: [(&str, u32); 6] = [
+    ("Blue", ACCENT),
+    ("Green", 0xFF3CC86E),
+    ("Purple", 0xFFA878F0),
+    ("Orange", 0xFFF0962D),
+    ("Red", 0xFFE8555F),
+    ("Pink", 0xFFF078BE),
 ];
-/// Defaults up to 0.9.4. A saved box still exactly there moves to the new one.
+pub const BACKDROPS: [(&str, u32); 3] = [("None", 0), ("Soft", 0xA8101018), ("Solid", 0xF0101018)];
+pub const SIZES: [(&str, f32); 3] = [("S", 0.85), ("M", 1.0), ("L", 1.2)];
+/// The default layout is made for this screen; smaller ones shrink every box.
+const DESIGN: [f32; 2] = [427.0, 240.0];
+/// Wrapped alerts take at most this part of the screen's width.
+const ALERT_WIDTH: f32 = 0.4;
+/// How close an edge snaps, and how close a box docks.
+const SNAP: f32 = 4.0;
+const DOCK: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Anchor {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+impl Anchor {
+    /// The part of the box's width that lies left of its position.
+    fn shift(self) -> f32 {
+        match self {
+            Self::Left => 0.0,
+            Self::Center => 0.5,
+            Self::Right => 1.0,
+        }
+    }
+
+    /// Left, middle or right third of the screen.
+    fn of(centre: f32, screen: f32) -> Self {
+        if centre * 3.0 < screen {
+            Self::Left
+        } else if centre * 3.0 > screen * 2.0 {
+            Self::Right
+        } else {
+            Self::Center
+        }
+    }
+}
+
+use Anchor::{Center as C, Left as L, Right as R};
+
+/// Name, on by default, default position as screen fractions, anchor, the box
+/// it is docked under, edit-mode sample. A docked box repeats its column's
+/// position. The default columns do not overlap at any phone size.
+#[rustfmt::skip]
+const WIDGETS: [(&str, bool, f32, f32, Anchor, &str, &str); 29] = [
+    ("area", true, 0.01, 0.19, L, "perf", "Area: Hub"),
+    ("zone", true, 0.01, 0.19, L, "area", "Zone: Village"),
+    ("floor", true, 0.01, 0.19, L, "zone", "Floor: F7"),
+    ("slayer", true, 0.01, 0.19, L, "floor", "Revenant Horror IV"),
+    ("lobby", false, 0.01, 0.19, L, "quiver", "Lobby: m12AB"),
+    ("health", true, 0.01, 0.48, L, "", "Health 1,000/1,000"),
+    ("mana", true, 0.01, 0.48, L, "health", "Mana 500/500"),
+    ("defense", true, 0.01, 0.48, L, "mana", "Defense 300"),
+    ("perf", true, 0.01, 0.19, L, "", "FPS 60 80ms"),
+    ("quiver", true, 0.01, 0.19, L, "slayer", "Flint Arrow x640"),
+    ("spring", true, 0.58, 0.28, C, "ticks", "Spring 13.5"),
+    ("splits", true, 0.01, 0.48, L, "speed", "Splits"),
+    ("alert", true, 0.5, 0.008, C, "", "Alert text"),
+    ("warp", true, 0.58, 0.28, C, "gyrocd", "Warp: 30s"),
+    ("gyrocd", true, 0.58, 0.28, C, "spring", "Gyro: 30s"),
+    ("score", true, 0.99, 0.008, R, "map", "Score 300"),
+    ("room", true, 0.99, 0.008, R, "score", "Room secrets 2/4"),
+    ("puzzles", true, 0.99, 0.008, R, "room", "Puzzles (2)"),
+    ("blessings", true, 0.99, 0.008, R, "puzzles", "Power 19"),
+    ("team", false, 0.5, 0.72, C, "", "Team"),
+    ("saves", true, 0.58, 0.28, C, "", "Bonzo 180s"),
+    ("ticks", true, 0.58, 0.28, C, "saves", "Goldor 2.5s"),
+    ("map", true, 0.99, 0.008, R, "", "Map"),
+    ("breaker", false, 0.58, 0.28, C, "warp", "17/20⸕"),
+    ("chests", false, 0.99, 0.008, R, "blessings", "Chests: 12"),
+    ("overflow", false, 0.01, 0.48, L, "defense", "Overflow 200"),
+    ("vitality", false, 0.01, 0.48, L, "overflow", "Vitality 100/100"),
+    ("ehp", false, 0.01, 0.48, L, "vitality", "EHP 4,000"),
+    ("speed", false, 0.01, 0.48, L, "ehp", "Speed 100"),
+];
+/// Defaults of 0.9.4. A saved box still exactly there takes the new one.
+#[rustfmt::skip]
+const DEFAULTS_094: [(&str, f32, f32); 25] = [
+    ("area", 0.01, 0.08), ("zone", 0.01, 0.145), ("floor", 0.01, 0.21), ("slayer", 0.01, 0.275),
+    ("lobby", 0.25, 0.21), ("health", 0.01, 0.34), ("mana", 0.01, 0.405), ("defense", 0.01, 0.47),
+    ("perf", 0.01, 0.01), ("quiver", 0.62, 0.01), ("spring", 0.53, 0.71), ("splits", 0.01, 0.54),
+    ("alert", 0.43, 0.07), ("warp", 0.53, 0.78), ("gyrocd", 0.73, 0.53), ("score", 0.73, 0.59),
+    ("room", 0.83, 0.925), ("puzzles", 0.43, 0.15), ("blessings", 0.36, 0.71), ("team", 0.40, 0.76),
+    ("saves", 0.83, 0.78), ("ticks", 0.42, 0.43), ("map", 0.80, 0.14), ("breaker", 0.45, 0.70),
+    ("chests", 0.60, 0.44),
+];
+/// And those from before.
+#[rustfmt::skip]
 const OLD_DEFAULTS: [(&str, f32, f32); 21] = [
-    ("area", 0.01, 0.16),
-    ("zone", 0.01, 0.23),
-    ("floor", 0.01, 0.30),
-    ("slayer", 0.01, 0.37),
-    ("lobby", 0.01, 0.44),
-    ("health", 0.20, 0.16),
-    ("mana", 0.20, 0.23),
-    ("defense", 0.20, 0.30),
-    ("perf", 0.20, 0.01),
-    ("quiver", 0.20, 0.37),
-    ("spring", 0.45, 0.62),
-    ("splits", 0.01, 0.52),
-    ("alert", 0.40, 0.28),
-    ("warp", 0.01, 0.60),
-    ("gyrocd", 0.45, 0.56),
-    ("score", 0.40, 0.09),
-    ("room", 0.40, 0.56),
-    ("puzzles", 0.60, 0.09),
-    ("blessings", 0.20, 0.44),
-    ("saves", 0.20, 0.62),
+    ("area", 0.01, 0.16), ("zone", 0.01, 0.23), ("floor", 0.01, 0.30), ("slayer", 0.01, 0.37),
+    ("lobby", 0.01, 0.44), ("health", 0.20, 0.16), ("mana", 0.20, 0.23), ("defense", 0.20, 0.30),
+    ("perf", 0.20, 0.01), ("quiver", 0.20, 0.37), ("spring", 0.45, 0.62), ("splits", 0.01, 0.52),
+    ("alert", 0.40, 0.28), ("warp", 0.01, 0.60), ("gyrocd", 0.45, 0.56), ("score", 0.40, 0.09),
+    ("room", 0.40, 0.56), ("puzzles", 0.60, 0.09), ("blessings", 0.20, 0.44), ("saves", 0.20, 0.62),
     ("ticks", 0.40, 0.40),
 ];
 pub const COUNT: usize = WIDGETS.len();
+const HEALTH: usize = 5;
+const MANA: usize = 6;
+pub const ALERT: usize = 12;
+const MAP: usize = 22;
 
 pub fn names() -> impl Iterator<Item = &'static str> {
     WIDGETS.iter().map(|w| w.0)
@@ -77,36 +137,139 @@ pub fn pair(label: &str, value: impl ToString) -> Vec<Line> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Widget {
     pub enabled: bool,
-    /// Position as a fraction of the screen, so it survives GUI scale changes.
+    /// Position of the anchor point as a fraction of the screen, so it
+    /// survives GUI scale changes. A docked box follows its column instead.
     pub x: f32,
     pub y: f32,
     pub scale: f32,
+    pub anchor: Anchor,
+    /// The box this one is drawn under.
+    pub dock: Option<usize>,
+}
+
+fn default_widget(i: usize) -> Widget {
+    let (name, enabled, x, y, anchor, dock, _) = WIDGETS[i];
+    // Alerts are a little larger than the rest.
+    let scale = if name == "alert" { 1.2 } else { 1.0 };
+    Widget { enabled, x, y, scale, anchor, dock: names().position(|n| n == dock) }
+}
+
+/// Settings shared by all boxes: indexes into the tables above.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub accent: usize,
+    pub backdrop: usize,
+    pub size: usize,
+    /// Thin bars under health and mana.
+    pub bars: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self { accent: 0, backdrop: 1, size: 1, bars: false }
+    }
+}
+
+impl Style {
+    pub fn color(&self) -> u32 {
+        ACCENTS[self.accent].1
+    }
+}
+
+/// One measured line, and which line of the content it was wrapped from.
+#[derive(Debug)]
+struct Row {
+    pieces: Vec<(String, u32, f32)>,
+    width: f32,
+    source: usize,
+}
+
+/// A box's measured content, kept until its lines change.
+#[derive(Debug, Default)]
+struct Measured {
+    lines: Vec<Line>,
+    sample: bool,
+    wrap: f32,
+    rows: Vec<Row>,
+    width: f32,
+}
+
+/// How a box is drawn inside its rectangle.
+#[derive(Clone, Copy, Debug, Default)]
+struct Place {
+    scale: f32,
+    top: f32,
+    centred: bool,
+}
+
+#[derive(Debug)]
+struct Drag {
+    i: usize,
+    /// Where the finger has taken the box, before snapping.
+    pos: [f32; 2],
+    size: [f32; 2],
+    /// Height with everything docked under it.
+    column: f32,
+    moved: [f32; 2],
+    started: bool,
+    /// The box it docks under when let go.
+    target: Option<usize>,
+    guides: [Option<f32>; 2],
+}
+
+/// What the layout was last made from, apart from the lines.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Key {
+    widgets: [Widget; COUNT],
+    style: Style,
+    screen: [f32; 2],
+    editing: bool,
+    map: bool,
 }
 
 #[derive(Debug)]
 pub struct Ui {
     pub widgets: [Widget; COUNT],
+    pub style: Style,
     pub editing: bool,
     /// Set when the settings need saving.
     pub dirty: bool,
+    /// How opaque each alert line is.
+    pub fade: [f32; 3],
+    /// How full the health and mana bars are.
+    pub bars: [Option<f32>; 2],
     /// Last drawn rectangles, `[x, y, width, height]`, for touch hit tests.
     rects: [Option<[f32; 4]>; COUNT],
+    places: [Place; COUNT],
+    measured: [Measured; COUNT],
+    title: (String, f32),
+    key: Option<Key>,
     screen: [f32; 2],
-    drag: Option<usize>,
+    drag: Option<Drag>,
     /// Box picked for moving with chat buttons.
     selected: Option<usize>,
+    /// The layout before the last change in the editor.
+    undo: Option<[Widget; COUNT]>,
 }
 
 impl Default for Ui {
     fn default() -> Self {
         Self {
-            widgets: WIDGETS.map(|(_, enabled, x, y, _)| Widget { enabled, x, y, scale: 1.0 }),
+            widgets: std::array::from_fn(default_widget),
+            style: Style::default(),
             editing: false,
             dirty: false,
+            fade: [1.0; 3],
+            bars: [None; 2],
             rects: [None; COUNT],
+            places: [Place::default(); COUNT],
+            measured: std::array::from_fn(|_| Measured::default()),
+            title: Default::default(),
+            key: None,
             screen: [1.0, 1.0],
             drag: None,
             selected: None,
+            undo: None,
         }
     }
 }
@@ -131,6 +294,54 @@ pub fn contains([x, y, w, h]: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= x && p[0] < x + w && p[1] >= y && p[1] < y + h
 }
 
+/// Splits lines into measured rows no wider than `wrap`, at spaces when
+/// there are any. Only one-piece lines are wrapped.
+fn measure(draw: &dyn DrawContext, lines: &[Line], wrap: f32) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (source, line) in lines.iter().enumerate() {
+        let pieces: Vec<(String, u32, f32)> =
+            line.iter().map(|(t, c)| (t.clone(), *c, draw.text_width(t))).collect();
+        let width: f32 = pieces.iter().map(|p| p.2).sum();
+        if width <= wrap || pieces.len() != 1 {
+            rows.push(Row { pieces, width, source });
+            continue;
+        }
+        let color = pieces[0].1;
+        let mut rest = pieces[0].0.as_str();
+        while !rest.is_empty() {
+            let mut end = rest.len();
+            while end > 0 && draw.text_width(&rest[..end]) > wrap {
+                let shorter = &rest[..end];
+                let cut = shorter.rfind(' ').filter(|&at| at > 0);
+                end = cut.unwrap_or_else(|| shorter.char_indices().next_back().map_or(0, |c| c.0));
+            }
+            // Not even one letter fits.
+            if end == 0 {
+                end = rest.len();
+            }
+            let part = &rest[..end];
+            let width = draw.text_width(part);
+            rows.push(Row { pieces: vec![(part.into(), color, width)], width, source });
+            rest = rest[end..].trim_start();
+        }
+    }
+    rows
+}
+
+/// The nearest of `marks` within snapping distance: the position and the line
+/// to show for it.
+fn snap(value: f32, limit: f32, marks: impl Iterator<Item = (f32, f32)>) -> (f32, Option<f32>) {
+    let mut best = (value, None);
+    let mut near = SNAP;
+    for (at, line) in marks {
+        if (at - value).abs() < near && (0.0..=limit).contains(&at) {
+            near = (at - value).abs();
+            best = (at, Some(line));
+        }
+    }
+    best
+}
+
 impl Ui {
     pub fn toggle(&mut self, name: &str) -> Result<bool, String> {
         let w = &mut self.widgets[index(name)?];
@@ -143,17 +354,36 @@ impl Ui {
         index(name).is_ok_and(|i| self.widgets[i].enabled)
     }
 
+    fn remember(&mut self) {
+        self.undo = Some(self.widgets);
+    }
+
     pub fn reset(&mut self) {
-        self.widgets = Ui::default().widgets;
+        self.remember();
+        self.widgets = std::array::from_fn(default_widget);
         self.selected = None;
         self.drag = None;
         self.dirty = true;
+    }
+
+    /// Takes back the last move, resize, hide or reset.
+    pub fn undo(&mut self) {
+        if let Some(widgets) = self.undo.take() {
+            self.widgets = widgets;
+            self.drag = None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.is_some()
     }
 
     pub fn start_editing(&mut self) {
         self.editing = true;
         self.selected = None;
         self.drag = None;
+        self.undo = None;
     }
 
     pub fn stop_editing(&mut self) {
@@ -167,52 +397,138 @@ impl Ui {
         self.selected.map(|i| (WIDGETS[i].0, self.rects[i]))
     }
 
-    /// Moves the picked box by GUI pixels and changes its size.
-    pub fn nudge(&mut self, dx: f32, dy: f32, grow: f32) {
-        let Some(i) = self.selected else { return };
-        let [screen_w, screen_h] = self.screen;
-        // Start from where the box is drawn, in case it was pushed on screen.
-        if let Some([x, y, ..]) = self.rects[i] {
-            if dx != 0.0 || dy != 0.0 {
-                self.widgets[i].x = x / screen_w;
-                self.widgets[i].y = y / screen_h;
+    /// The box docked directly under `i`.
+    fn child(&self, i: usize) -> Option<usize> {
+        self.widgets.iter().position(|w| w.dock == Some(i))
+    }
+
+    /// The last box of the column `i` is in.
+    fn tail(&self, mut i: usize) -> usize {
+        while let Some(next) = self.child(i) {
+            i = next;
+        }
+        i
+    }
+
+    /// `i` is `of` or docked somewhere under it.
+    fn under(&self, mut i: usize, of: usize) -> bool {
+        for _ in 0..=COUNT {
+            if i == of {
+                return true;
+            }
+            let Some(up) = self.widgets[i].dock else { break };
+            i = up;
+        }
+        false
+    }
+
+    /// Breaks dock cycles and keeps every column a single chain.
+    fn sanitize(&mut self) {
+        for i in 0..COUNT {
+            let mut at = self.widgets[i].dock;
+            for _ in 0..COUNT {
+                if at == Some(i) {
+                    self.widgets[i].dock = None;
+                    break;
+                }
+                at = at.and_then(|a| self.widgets[a].dock);
             }
         }
+        for parent in 0..COUNT {
+            let mut first = None;
+            for i in 0..COUNT {
+                if self.widgets[i].dock != Some(parent) {
+                    continue;
+                }
+                match first {
+                    None => first = Some(i),
+                    Some(other) => self.widgets[i].dock = Some(self.tail(other)),
+                }
+            }
+        }
+    }
+
+    /// Moves the picked box by GUI pixels and changes its size. A moved box
+    /// leaves the column it was in.
+    pub fn nudge(&mut self, dx: f32, dy: f32, grow: f32) {
+        let Some(i) = self.selected else { return };
+        self.remember();
+        let [screen_w, screen_h] = self.screen;
+        if dx != 0.0 || dy != 0.0 {
+            // Start from where the box is drawn, in case it was pushed on screen.
+            let w = &mut self.widgets[i];
+            let [x, y, width, height] =
+                self.rects[i].unwrap_or([w.x * screen_w, w.y * screen_h, 0.0, 0.0]);
+            let left = (x + dx).clamp(0.0, (screen_w - width).max(0.0));
+            let top = (y + dy).clamp(0.0, (screen_h - height).max(0.0));
+            w.dock = None;
+            w.anchor = Anchor::of(left + width / 2.0, screen_w);
+            w.x = (left + width * w.anchor.shift()) / screen_w;
+            w.y = top / screen_h;
+        }
         let w = &mut self.widgets[i];
-        w.x = (w.x + dx / screen_w).clamp(0.0, 1.0);
-        w.y = (w.y + dy / screen_h).clamp(0.0, 1.0);
         w.scale = (w.scale + grow).clamp(0.5, 3.0);
         self.dirty = true;
     }
 
-    /// Switches off the picked box.
     /// Picks the next enabled box, for controls that cannot point at one.
     pub fn select_next(&mut self) {
         let from = self.selected.map_or(0, |i| i + 1);
         self.selected = (0..COUNT).map(|k| (from + k) % COUNT).find(|&i| self.widgets[i].enabled);
     }
 
+    /// Switches off the picked box.
     pub fn hide_selected(&mut self) {
         if let Some(i) = self.selected.take() {
+            self.remember();
             self.widgets[i].enabled = false;
             self.rects[i] = None;
             self.dirty = true;
         }
     }
 
-    /// One line per widget: `name enabled x y scale`.
+    /// The style line and one line per widget:
+    /// `name enabled x y scale dock anchor`.
     pub fn serialize(&self) -> String {
-        names()
-            .zip(&self.widgets)
-            .map(|(n, w)| format!("{n} {} {} {} {}\n", w.enabled, w.x, w.y, w.scale))
-            .collect()
+        let s = self.style;
+        let mut out = format!("style\t{}\t{}\t{}\t{}\n", s.accent, s.backdrop, s.size, s.bars);
+        for (n, w) in names().zip(&self.widgets) {
+            let dock = w.dock.map_or("-", |d| WIDGETS[d].0);
+            let anchor = match w.anchor {
+                Anchor::Left => 'l',
+                Anchor::Center => 'c',
+                Anchor::Right => 'r',
+            };
+            out += &format!("{n} {} {} {} {} {dock} {anchor}\n", w.enabled, w.x, w.y, w.scale);
+        }
+        out
     }
 
-    /// Bad or unknown lines are skipped, keeping their defaults.
+    fn load_style(&mut self, values: &str) {
+        let mut words = values.split('\t');
+        let mut next = |count: usize, old: usize| {
+            words.next().and_then(|w| w.parse().ok()).filter(|&v| v < count).unwrap_or(old)
+        };
+        let s = &mut self.style;
+        s.accent = next(ACCENTS.len(), s.accent);
+        s.backdrop = next(BACKDROPS.len(), s.backdrop);
+        s.size = next(SIZES.len(), s.size);
+        s.bars = values.ends_with("true");
+    }
+
+    /// Bad or unknown lines are skipped, keeping their defaults. Lines without
+    /// a dock are from before docking: untouched boxes take the new layout,
+    /// moved ones stay alone where they were.
     pub fn load(&mut self, data: &str) {
+        let mut moved = [false; COUNT];
+        let mut old = false;
         for line in data.lines() {
+            if let Some(values) = line.strip_prefix("style\t") {
+                self.load_style(values);
+                continue;
+            }
             let words: Vec<&str> = line.split_whitespace().collect();
-            let [name, enabled, x, y, scale] = words[..] else { continue };
+            let [name, enabled, x, y, scale, ref rest @ ..] = words[..] else { continue };
             let (Ok(i), Ok(enabled), Ok(x), Ok(y), Ok(scale)) = (
                 index(name),
                 enabled.parse(),
@@ -222,96 +538,243 @@ impl Ui {
             ) else {
                 continue;
             };
-            let (mut x, mut y) = (x, y);
-            if OLD_DEFAULTS.contains(&(name, x, y)) {
-                (x, y) = (WIDGETS[i].2, WIDGETS[i].3);
+            if !(x.is_finite() && y.is_finite() && scale.is_finite()) || !matches!(rest.len(), 0 | 2) {
+                continue;
             }
-            if x.is_finite() && y.is_finite() && scale.is_finite() {
-                self.widgets[i] = Widget {
-                    enabled,
-                    x: x.clamp(0.0, 1.0),
-                    y: y.clamp(0.0, 1.0),
-                    scale: scale.clamp(0.5, 3.0),
+            let mut widget = Widget {
+                enabled,
+                x: x.clamp(0.0, 1.0),
+                y: y.clamp(0.0, 1.0),
+                scale: scale.clamp(0.5, 3.0),
+                anchor: Anchor::Left,
+                dock: None,
+            };
+            if let [dock, anchor] = *rest {
+                widget.dock = index(dock).ok();
+                widget.anchor = match anchor {
+                    "c" => Anchor::Center,
+                    "r" => Anchor::Right,
+                    _ => Anchor::Left,
                 };
+            } else {
+                old = true;
+                let at = (name, x, y);
+                moved[i] = !(DEFAULTS_094.contains(&at) || OLD_DEFAULTS.contains(&at));
+                if !moved[i] {
+                    let fresh = default_widget(i);
+                    let scale = if scale == 1.0 { fresh.scale } else { widget.scale };
+                    widget = Widget { enabled, scale, ..fresh };
+                }
+            }
+            self.widgets[i] = widget;
+        }
+        if old {
+            // Nothing is docked under a box the player moved away.
+            for i in (0..COUNT).filter(|&i| !moved[i]) {
+                let mut up = default_widget(i).dock;
+                while let Some(p) = up.filter(|&p| moved[p]) {
+                    up = default_widget(p).dock;
+                }
+                self.widgets[i].dock = up;
+            }
+        }
+        self.sanitize();
+    }
+
+    fn visible(&self, i: usize, map: bool) -> bool {
+        self.widgets[i].enabled
+            && (!self.measured[i].rows.is_empty() || (i == MAP && (map || self.editing)))
+    }
+
+    /// The scale every box's own scale is multiplied by.
+    fn size(&self) -> f32 {
+        let [screen_w, screen_h] = self.screen;
+        SIZES[self.style.size].1 * (screen_w / DESIGN[0]).min(screen_h / DESIGN[1]).clamp(0.56, 1.0)
+    }
+
+    /// Places every visible box, one column at a time.
+    fn layout(&mut self, map: bool) {
+        let [screen_w, screen_h] = self.screen;
+        let size = self.size();
+        self.rects = [None; COUNT];
+        for root in 0..COUNT {
+            if self.widgets[root].dock.is_some() {
+                continue;
+            }
+            let mut column = [0; COUNT];
+            let mut count = 0;
+            let mut next = Some(root);
+            while let Some(i) = next {
+                if self.visible(i, map) {
+                    column[count] = i;
+                    count += 1;
+                }
+                next = self.child(i);
+            }
+            let column = &column[..count];
+            let at = self.widgets[root];
+            let mut widths = [0.0f32; COUNT];
+            let mut heights = [0.0f32; COUNT];
+            let mut start = 0;
+            while start < count {
+                // A run of one size is one panel.
+                let scale = self.widgets[column[start]].scale;
+                let run = column[start..].iter().take_while(|&&i| self.widgets[i].scale == scale).count();
+                let s = scale * size;
+                let width = column[start..start + run]
+                    .iter()
+                    .map(|&i| if i == MAP { map::SIZE[0] * s } else { (self.measured[i].width + 9.0) * s })
+                    .fold(0.0, f32::max);
+                for k in start..start + run {
+                    let i = column[k];
+                    let (top, height) = if i == MAP {
+                        (0.0, map::SIZE[1] * s)
+                    } else {
+                        let top = if k == start { 2.0 * s } else { 0.0 };
+                        let bottom = if k + 1 == start + run { 2.0 * s } else { 0.0 };
+                        let bar = if self.style.bars && matches!(i, HEALTH | MANA) { 3.0 } else { 0.0 };
+                        let lines = self.measured[i].rows.len() as f32 * 10.0;
+                        (top, (lines + bar) * s + top + bottom)
+                    };
+                    widths[k] = width;
+                    heights[k] = height;
+                    self.places[i] = Place { scale: s, top, centred: at.anchor == Anchor::Center };
+                }
+                start += run;
+            }
+            let total: f32 = heights[..count].iter().sum();
+            let mut y = (at.y * screen_h).min(screen_h - total).max(0.0);
+            for (k, &i) in column.iter().enumerate() {
+                let x = (at.x * screen_w - widths[k] * at.anchor.shift()).min(screen_w - widths[k]).max(0.0);
+                self.rects[i] = Some([x, y, widths[k], heights[k]]);
+                y += heights[k];
             }
         }
     }
 
     /// `content` holds each widget's lines, in `names()` order; none hides it.
+    /// Text is measured and boxes are placed only when something changed.
     pub fn render(&mut self, draw: &mut dyn DrawContext, content: &[Vec<Line>], map: Option<&map::View>) {
         self.screen = draw.size();
-        for (i, (.., sample)) in WIDGETS.iter().enumerate() {
-            let w = self.widgets[i];
-            if WIDGETS[i].0 == "map" && w.enabled && (map.is_some() || self.editing) {
-                self.render_map(draw, i, map);
-                continue;
-            }
-            let live = content.get(i).map_or(&[][..], Vec::as_slice);
+        let mut changed = false;
+        for i in 0..COUNT {
+            let widget = self.widgets[i];
+            let live = content.get(i).filter(|_| widget.enabled).map_or(&[][..], Vec::as_slice);
             // Placeholder so that every enabled box can be dragged while editing.
-            let placeholder;
-            let lines = if !w.enabled {
-                &[][..]
-            } else if live.is_empty() && self.editing {
-                placeholder = [vec![(sample.to_string(), GRAY)]];
-                &placeholder[..]
+            let sample = widget.enabled && self.editing && live.is_empty() && i != MAP;
+            let wrap = if i == ALERT {
+                self.screen[0] * ALERT_WIDTH / (widget.scale * self.size())
             } else {
-                live
+                f32::INFINITY
             };
-            if lines.is_empty() {
-                self.rects[i] = None;
+            let m = &self.measured[i];
+            if m.sample == sample && m.wrap == wrap && (sample || m.lines == live) {
                 continue;
             }
-            let s = w.scale;
-            let widths: Vec<f32> = lines
-                .iter()
-                .map(|l| l.iter().map(|(t, _)| draw.text_width(t)).sum())
-                .collect();
-            let width = (widths.iter().fold(0.0f32, |a, b| a.max(*b)) + 9.0) * s;
-            let height = (lines.len() as f32 * 10.0 + 4.0) * s;
-            // Keep the whole box on screen, whatever its size.
-            let x = (w.x * self.screen[0]).min(self.screen[0] - width).max(0.0);
-            let y = (w.y * self.screen[1]).min(self.screen[1] - height).max(0.0);
-            self.rects[i] = Some([x, y, width, height]);
-            let background = if self.selected == Some(i) {
-                0xD0806020
-            } else if self.editing {
-                0xD0204060
-            } else {
-                0x90101018
-            };
-            draw.fill([x, y, width, height], background);
-            draw.fill([x, y, 2.0 * s, height], ACCENT);
-            for (row, line) in lines.iter().enumerate() {
-                let mut left = x + 5.0 * s;
-                let top = y + (3.0 + 10.0 * row as f32) * s;
-                for (text, color) in line {
-                    draw.text_scaled(text, [left, top], s, *color, true);
-                    left += draw.text_width(text) * s;
-                }
+            let lines = if sample { vec![vec![(WIDGETS[i].6.to_string(), GRAY)]] } else { live.to_vec() };
+            let rows = measure(draw, &lines, wrap);
+            let width = rows.iter().map(|r| r.width).fold(0.0, f32::max);
+            self.measured[i] = Measured { lines, sample, wrap, rows, width };
+            changed = true;
+        }
+        let title = map.map_or("Map", |m| m.title.as_str());
+        if self.title.0 != title {
+            self.title = (title.into(), draw.text_width(title));
+        }
+        let key = Key {
+            widgets: self.widgets,
+            style: self.style,
+            screen: self.screen,
+            editing: self.editing,
+            map: map.is_some(),
+        };
+        if changed || self.key != Some(key) {
+            self.key = Some(key);
+            self.layout(map.is_some());
+        }
+        for i in 0..COUNT {
+            if let Some(rect) = self.rects[i] {
+                self.paint(draw, i, rect, map);
             }
+        }
+        if self.editing {
+            self.paint_guides(draw);
         }
     }
 
-    fn render_map(&mut self, draw: &mut dyn DrawContext, i: usize, map: Option<&map::View>) {
-        let w = self.widgets[i];
-        let s = w.scale;
-        let [width, height] = map::SIZE.map(|v| v * s);
-        let x = (w.x * self.screen[0]).min(self.screen[0] - width).max(0.0);
-        let y = (w.y * self.screen[1]).min(self.screen[1] - height).max(0.0);
-        self.rects[i] = Some([x, y, width, height]);
-        let background = match (self.selected == Some(i), self.editing) {
-            (true, _) => 0xD0806020,
-            (_, true) => 0xD0204060,
-            _ => 0x90101018,
+    fn paint(&self, draw: &mut dyn DrawContext, i: usize, [x, y, width, height]: [f32; 4], map: Option<&map::View>) {
+        let Place { scale: s, top, centred } = self.places[i];
+        let accent = self.style.color();
+        let background = if self.selected == Some(i) {
+            0xD0806020
+        } else if self.editing {
+            0xD0204060
+        } else {
+            BACKDROPS[self.style.backdrop].1
         };
-        draw.fill([x, y, width, height], background);
-        for &([fx, fy, fw, fh], color) in map.iter().flat_map(|m| &m.fills) {
-            draw.fill([x + fx * s, y + fy * s, fw * s, fh * s], color);
+        let faded = |color: u32, alpha: f32| (((color >> 24) as f32 * alpha) as u32) << 24 | (color & 0xFF_FFFF);
+        // A fading alert takes its background with it.
+        let whole = if i == ALERT && !self.editing {
+            self.fade.iter().copied().fold(0.0, f32::max)
+        } else {
+            1.0
+        };
+        if background != 0 && whole > 0.02 {
+            draw.fill([x, y, width, height], faded(background, whole));
+            draw.fill([x, y, 2.0 * s, height], faded(accent, whole));
         }
-        let title = map.map_or("Map", |m| m.title.as_str());
-        // Long room names shrink to fit.
-        let fit = (0.9 * s).min((width - 4.0 * s) / draw.text_width(title).max(1.0));
-        draw.text_scaled(title, [x + 2.0 * s, y + height - 9.0 * s], fit, WHITE, true);
+        if i == MAP {
+            let left = x + (width - map::SIZE[0] * s) / 2.0;
+            for &([fx, fy, fw, fh], color) in map.iter().flat_map(|m| &m.fills) {
+                draw.fill([left + fx * s, y + fy * s, fw * s, fh * s], color);
+            }
+            // Long room names shrink to fit.
+            let fit = s.min((width - 4.0 * s) / self.title.1.max(1.0));
+            let at = [x + 2.0 * s + (width - 4.0 * s - self.title.1 * fit) / 2.0, y + height - 9.0 * s];
+            draw.text_scaled(&self.title.0, at, fit, WHITE, true);
+            return;
+        }
+        let measured = &self.measured[i];
+        for (row, line) in measured.rows.iter().enumerate() {
+            let alpha = match i {
+                ALERT if !measured.sample => self.fade.get(line.source).copied().unwrap_or(0.0),
+                _ => 1.0,
+            };
+            // The game draws a nearly clear text colour as opaque.
+            if alpha <= 0.02 {
+                continue;
+            }
+            let mut left = if centred { x + (width - line.width * s) / 2.0 + s } else { x + 5.0 * s };
+            let at = y + top + (1.0 + 10.0 * row as f32) * s;
+            for (text, color, w) in &line.pieces {
+                let color = if *color == ACCENT { accent } else { *color };
+                draw.text_scaled(text, [left, at], s, faded(color, alpha), true);
+                left += w * s;
+            }
+        }
+        if self.style.bars && matches!(i, HEALTH | MANA) {
+            let at = y + top + 10.0 * measured.rows.len() as f32 * s;
+            let full = width - 9.0 * s;
+            let fill = self.bars[i - HEALTH].unwrap_or(if self.editing { 1.0 } else { 0.0 });
+            let color = if i == HEALTH { 0xFFFF5555 } else { 0xFF55FFFF };
+            draw.fill([x + 5.0 * s, at, full, 2.0 * s], 0x80505058);
+            draw.fill([x + 5.0 * s, at, full * fill.clamp(0.0, 1.0), 2.0 * s], color);
+        }
+    }
+
+    /// The lines a held box has snapped to, and where it would dock.
+    fn paint_guides(&self, draw: &mut dyn DrawContext) {
+        let Some(drag) = &self.drag else { return };
+        let [screen_w, screen_h] = self.screen;
+        if let Some(x) = drag.guides[0] {
+            draw.fill([x.min(screen_w - 1.0), 0.0, 1.0, screen_h], 0xB0FFFF55);
+        }
+        if let Some(y) = drag.guides[1] {
+            draw.fill([0.0, y.min(screen_h - 1.0), screen_w, 1.0], 0xB0FFFF55);
+        }
+        if let Some([x, y, w, h]) = drag.target.and_then(|t| self.rects[t]) {
+            draw.fill([x, y + h - 2.0, w, 3.0], 0xFF55FF55);
+        }
     }
 
     /// True if the press landed on a box and should not reach the screen.
@@ -321,19 +784,22 @@ impl Ui {
             return false;
         }
         // Last drawn is on top.
-        self.drag = self.rects.iter().rposition(|r| {
-            r.is_some_and(|[x, y, w, h]| {
-                mouse[0] >= x && mouse[0] <= x + w && mouse[1] >= y && mouse[1] <= y + h
-            })
+        let hit = self.rects.iter().rposition(|r| r.is_some_and(|r| contains(r, mouse)));
+        let Some(i) = hit else { return false };
+        self.selected = Some(i);
+        let [x, y, w, h] = self.rects[i].unwrap_or_default();
+        let column = (0..COUNT).filter(|&k| self.under(k, i)).filter_map(|k| self.rects[k]).map(|r| r[3]).sum();
+        self.drag = Some(Drag {
+            i,
+            pos: [x, y],
+            size: [w, h],
+            column,
+            moved: [0.0; 2],
+            started: false,
+            target: None,
+            guides: [None; 2],
         });
-        if let Some(i) = self.drag {
-            self.selected = Some(i);
-            // Start from where the box really is, in case it was pushed on screen.
-            let [x, y, ..] = self.rects[i].unwrap_or_default();
-            self.widgets[i].x = x / self.screen[0];
-            self.widgets[i].y = y / self.screen[1];
-        }
-        self.drag.is_some()
+        true
     }
 
     /// A finger is holding a box: the screen's widgets must stay mounted.
@@ -341,21 +807,100 @@ impl Ui {
         self.drag.is_some()
     }
 
-    pub fn drag(&mut self, delta: [f32; 2]) -> bool {
-        let Some(i) = self.drag else { return false };
+    pub fn drag(&mut self, mut delta: [f32; 2]) -> bool {
+        let Some(mut drag) = self.drag.take() else { return false };
+        let i = drag.i;
+        if !drag.started {
+            drag.moved = [drag.moved[0] + delta[0], drag.moved[1] + delta[1]];
+            // A shaky tap must not pull the box out of its column.
+            if drag.moved[0].abs().max(drag.moved[1].abs()) < 2.0 {
+                self.drag = Some(drag);
+                return true;
+            }
+            delta = drag.moved;
+            drag.started = true;
+            self.remember();
+            self.widgets[i].dock = None;
+            self.widgets[i].anchor = Anchor::Left;
+        }
         let [screen_w, screen_h] = self.screen;
-        let [_, _, width, height] = self.rects[i].unwrap_or_default();
-        let w = &mut self.widgets[i];
+        let [width, height] = drag.size;
+        let limit = [(screen_w - width).max(0.0), (screen_h - drag.column.max(height)).max(0.0)];
         // Stop where the box stops being drawn, so it follows the finger back.
-        w.x = (w.x + delta[0] / screen_w).clamp(0.0, ((screen_w - width) / screen_w).max(0.0));
-        w.y = (w.y + delta[1] / screen_h).clamp(0.0, ((screen_h - height) / screen_h).max(0.0));
+        for axis in 0..2 {
+            drag.pos[axis] = (drag.pos[axis] + delta[axis]).clamp(0.0, limit[axis]);
+        }
+        let others: Vec<(usize, [f32; 4])> = (0..COUNT)
+            .filter(|&k| !self.under(k, i))
+            .filter_map(|k| Some((k, self.rects[k]?)))
+            .collect();
+        let [px, py] = drag.pos;
+        let middle = |screen: f32, size: f32| ((screen - size) / 2.0, screen / 2.0);
+        let (x, guide_x) = snap(
+            px,
+            limit[0],
+            [(0.0, 0.0), middle(screen_w, width), (limit[0], screen_w)].into_iter().chain(
+                others.iter().flat_map(|&(_, [ox, _, ow, _])| {
+                    [
+                        (ox, ox),
+                        (ox + ow - width, ox + ow),
+                        (ox + ow, ox + ow),
+                        (ox - width, ox),
+                        (ox + (ow - width) / 2.0, ox + ow / 2.0),
+                    ]
+                }),
+            ),
+        );
+        let (mut y, mut guide_y) = snap(
+            py,
+            limit[1],
+            [(0.0, 0.0), middle(screen_h, height), (limit[1], screen_h)].into_iter().chain(
+                others.iter().flat_map(|&(_, [_, oy, _, oh])| {
+                    [(oy, oy), (oy + oh, oy + oh), (oy - height, oy), (oy + oh - height, oy + oh)]
+                }),
+            ),
+        );
+        // Docks under the closest end of a column.
+        drag.target = None;
+        let mut near = DOCK;
+        for &(k, [ox, oy, ow, oh]) in &others {
+            let mut below = self.child(k);
+            while below.is_some_and(|c| others.iter().all(|o| o.0 != c)) {
+                below = below.and_then(|c| self.child(c));
+            }
+            let gap = (py - (oy + oh)).abs();
+            if below.is_none() && gap <= near && px < ox + ow && px + width > ox {
+                near = gap;
+                drag.target = Some(k);
+                (y, guide_y) = (oy + oh, None);
+            }
+        }
+        drag.guides = [guide_x, guide_y];
+        let w = &mut self.widgets[i];
+        w.x = x / screen_w;
+        w.y = y / screen_h;
+        self.drag = Some(drag);
         true
     }
 
+    /// Lets go: the box docks, or picks its anchor from where it is.
     pub fn release(&mut self) -> bool {
-        let held = self.drag.take().is_some();
-        self.dirty |= held;
-        held
+        let Some(drag) = self.drag.take() else { return false };
+        if drag.started {
+            let i = drag.i;
+            if let Some(target) = drag.target {
+                self.widgets[i].dock = Some(self.tail(target));
+            } else {
+                let screen_w = self.screen[0];
+                let width = self.rects[i].map_or(drag.size[0], |r| r[2]);
+                let w = &mut self.widgets[i];
+                let left = (w.x * screen_w).min(screen_w - width).max(0.0);
+                w.anchor = Anchor::of(left + width / 2.0, screen_w);
+                w.x = (left + width * w.anchor.shift()) / screen_w;
+            }
+            self.dirty = true;
+        }
+        true
     }
 }
 
@@ -423,7 +968,7 @@ pub mod tests {
             ("health", _) => (1, 22),
             ("mana", _) => (1, 18),
             ("defense", _) => (1, 14),
-            ("perf", _) => (1, 29),
+            ("perf", _) => (1, 22),
             ("quiver", _) => (1, 23),
             ("spring", _) => (1, 11),
             ("splits", 0) => (4, 21),
@@ -431,10 +976,10 @@ pub mod tests {
             ("splits", _) => (6, 21),
             ("alert", _) => (1, 33),
             ("warp" | "gyrocd", _) => (1, 9),
-            ("score", 0) => (4, 18),
+            ("score", 0) => (3, 18),
             ("room", 0) => (1, 18),
             ("puzzles", 0) => (6, 17),
-            ("blessings", 0 | 1) => (5, 9),
+            ("blessings", 0 | 1) => (3, 16),
             ("saves", 0 | 1) => (3, 13),
             ("ticks", 0) => (1, 17),
             ("ticks", 1) => (6, 20),
@@ -446,16 +991,19 @@ pub mod tests {
     #[test]
     fn default_boxes_do_not_overlap() {
         let map = map::View { fills: Vec::new(), title: "Room".into() };
-        for screen in [[427.0, 240.0], [480.0, 270.0], [640.0, 360.0]] {
+        for screen in [[240.0, 135.0], [320.0, 180.0], [427.0, 240.0], [480.0, 270.0], [640.0, 360.0]] {
             // Place 3 is the editor with nothing live: every box as its sample.
             for place in 0..4 {
                 let mut ui = Ui::default();
                 ui.editing = place == 3;
-                let content: Vec<Vec<Line>> = names().map(|n| full(place, n)).collect();
+                let content: Vec<Vec<Line>> =
+                    names().map(|n| if place == 3 { Vec::new() } else { full(place, n) }).collect();
                 ui.render(&mut Fake(screen), &content, (place == 0).then_some(&map));
                 let shown: Vec<(&str, [f32; 4])> = names().zip(ui.rects).filter_map(|(n, r)| Some((n, r?))).collect();
                 assert!(shown.len() > 8);
-                if ui.editing {
+                // Short screens have no room for both the bar and the boxes;
+                // there the bar moves out of the way instead.
+                if ui.editing && screen[0] >= 427.0 {
                     let width = crate::menu::ONE_ROW;
                     let left = ((screen[0] - width) / 2.0).floor();
                     let top = screen[1] - crate::menu::bar_height(screen[0]) - 2.0;
@@ -479,7 +1027,9 @@ pub mod tests {
         let mut ui = Ui::default();
         ui.load("warp true 0.01 0.6 2\ngyrocd true 0.45 0.57 1\nmap true 0.8 0.14 1\n");
         let at = |name| ui.widgets[index(name).unwrap()];
-        assert_eq!((at("warp").x, at("warp").y, at("warp").scale), (0.53, 0.78, 2.0));
+        let fresh = Ui::default().widgets[index("warp").unwrap()];
+        // Its own column mate moved away, so it docks under the next one up.
+        assert_eq!(at("warp"), Widget { scale: 2.0, dock: index("spring").ok(), ..fresh });
         assert_eq!((at("gyrocd").x, at("gyrocd").y), (0.45, 0.57));
         assert_eq!(at("map"), Ui::default().widgets[index("map").unwrap()]);
     }
@@ -493,9 +1043,237 @@ pub mod tests {
         assert!(ui.press([12.0, 12.0]) && ui.dragging());
         ui.drag([900.0, 900.0]);
         assert_eq!((ui.widgets[0].x, ui.widgets[0].y), (0.75, 0.9));
-        ui.drag([-4.0, -2.0]);
-        assert!((ui.widgets[0].x - 0.74).abs() < 1e-5 && (ui.widgets[0].y - 0.89).abs() < 1e-5);
+        ui.drag([-8.0, -6.0]);
+        assert!((ui.widgets[0].x - 0.73).abs() < 1e-5 && (ui.widgets[0].y - 0.87).abs() < 1e-5);
         ui.release();
         assert!(!ui.dragging());
+    }
+
+    const SCREEN: [f32; 2] = [427.0, 240.0];
+
+    fn at(name: &str) -> usize {
+        index(name).unwrap()
+    }
+
+    fn content(boxes: &[(&str, usize)]) -> Vec<Vec<Line>> {
+        let mut out = vec![Vec::new(); COUNT];
+        for &(name, rows) in boxes {
+            out[at(name)] = vec![vec![("abcdef".to_string(), WHITE)]; rows];
+        }
+        out
+    }
+
+    fn draw(ui: &mut Ui, boxes: &[(&str, usize)]) {
+        ui.render(&mut Fake(SCREEN), &content(boxes), None);
+    }
+
+    fn rect(ui: &Ui, name: &str) -> [f32; 4] {
+        ui.rects[at(name)].unwrap()
+    }
+
+    fn bottom(ui: &Ui, name: &str) -> f32 {
+        let [_, y, _, h] = rect(ui, name);
+        y + h
+    }
+
+    /// Presses the middle of a box and takes its top left corner to `to`.
+    fn drag_to(ui: &mut Ui, name: &str, to: [f32; 2]) {
+        let [x, y, w, h] = rect(ui, name);
+        assert!(ui.press([x + w / 2.0, y + h / 2.0]));
+        assert!(ui.drag([to[0] - x, to[1] - y]));
+    }
+
+    #[test]
+    fn a_column_skips_empty_boxes_and_grows_downwards() {
+        let mut ui = Ui::default();
+        draw(&mut ui, &[("health", 1), ("defense", 1), ("splits", 2)]);
+        assert!(ui.rects[at("mana")].is_none());
+        // One panel: touching, the same width and left edge.
+        assert_eq!(rect(&ui, "defense")[1], bottom(&ui, "health"));
+        assert_eq!(rect(&ui, "splits")[1], bottom(&ui, "defense"));
+        assert_eq!(rect(&ui, "splits")[2], rect(&ui, "health")[2]);
+        let before = rect(&ui, "splits")[1];
+        draw(&mut ui, &[("health", 1), ("mana", 1), ("defense", 3), ("splits", 2)]);
+        assert_eq!(rect(&ui, "splits")[1], before + 30.0);
+        // A column too tall for the screen moves up.
+        draw(&mut ui, &[("health", 1), ("splits", 18)]);
+        assert!((bottom(&ui, "splits") - SCREEN[1]).abs() < 0.01);
+        assert_eq!(rect(&ui, "splits")[1], bottom(&ui, "health"));
+        // Another size is another panel with its own width.
+        ui.widgets[at("mana")].scale = 2.0;
+        draw(&mut ui, &[("health", 1), ("mana", 1), ("defense", 1)]);
+        assert_eq!(rect(&ui, "mana")[2], 2.0 * rect(&ui, "health")[2]);
+        assert_eq!(rect(&ui, "mana")[1], bottom(&ui, "health"));
+        // A hidden first box leaves the column where it was.
+        let top = rect(&ui, "health")[1];
+        ui.widgets[at("health")].enabled = false;
+        draw(&mut ui, &[("mana", 1)]);
+        assert_eq!(rect(&ui, "mana")[1], top);
+    }
+
+    #[test]
+    fn saved_cycles_and_forks_are_untangled() {
+        let mut ui = Ui::default();
+        ui.load("health true 0.1 0.1 1 mana l\nmana true 0.1 0.1 1 health l\nzone true 0.1 0.1 1 zone l\n");
+        assert!(ui.widgets[at("health")].dock.is_none() || ui.widgets[at("mana")].dock.is_none());
+        assert_eq!(ui.widgets[at("zone")].dock, None);
+        // Two boxes under one go on top of each other.
+        ui.load("lobby true 0.1 0.1 1 area l\n");
+        let under: Vec<usize> = (0..COUNT).filter(|&i| ui.widgets[i].dock == Some(at("area"))).collect();
+        assert_eq!(under.len(), 1);
+        draw(&mut ui, &[("area", 1), ("zone", 1), ("lobby", 1), ("floor", 1)]);
+    }
+
+    #[test]
+    fn old_saves_dock_only_what_was_never_moved() {
+        let mut ui = Ui::default();
+        // Area moved away, the rest where 0.9.4 put them.
+        ui.load("area true 0.7 0.6 1\nzone true 0.01 0.145 1\nfloor true 0.01 0.21 1\nalert true 0.43 0.07 1\n");
+        let w = |name| ui.widgets[at(name)];
+        assert_eq!((w("area").x, w("area").y, w("area").dock, w("area").anchor), (0.7, 0.6, None, Anchor::Left));
+        assert_eq!(w("zone").dock, Some(at("perf")));
+        assert_eq!(w("floor").dock, Some(at("zone")));
+        assert_eq!((w("alert").anchor, w("alert").scale, w("alert").x), (Anchor::Center, 1.2, 0.5));
+        let mut other = Ui::default();
+        other.style = Style { accent: 4, backdrop: 0, size: 2, bars: true };
+        other.widgets = ui.widgets;
+        let mut back = Ui::default();
+        back.load(&other.serialize());
+        assert_eq!((back.widgets, back.style), (other.widgets, other.style));
+        // Nonsense keeps what was there.
+        back.load("style\t99\tx\t1\ttrue\n");
+        assert_eq!(back.style, Style { accent: 4, backdrop: 0, size: 1, bars: true });
+    }
+
+    #[test]
+    fn dragging_docks_undocks_and_takes_the_column_along() {
+        let mut ui = Ui::default();
+        ui.start_editing();
+        let boxes = [("health", 1), ("mana", 1), ("defense", 1), ("saves", 1)];
+        draw(&mut ui, &boxes);
+        // A shaky tap changes nothing.
+        let [x, y, ..] = rect(&ui, "mana");
+        ui.press([x + 1.0, y + 1.0]);
+        ui.drag([1.0, 0.0]);
+        ui.release();
+        assert_eq!(ui.widgets[at("mana")].dock, Some(at("health")));
+        assert!(!ui.can_undo() && !ui.dirty);
+        // Far away: it leaves, and what hung under it comes along.
+        drag_to(&mut ui, "mana", [150.0, 180.0]);
+        ui.release();
+        draw(&mut ui, &boxes);
+        assert_eq!(ui.widgets[at("mana")].dock, None);
+        assert_eq!(rect(&ui, "defense")[1], bottom(&ui, "mana"));
+        assert!(ui.dirty);
+        // Close under the end of another column: highlighted, then docked.
+        let [sx, sy, _, sh] = rect(&ui, "warp");
+        drag_to(&mut ui, "mana", [sx + 3.0, sy + sh + 6.0]);
+        assert_eq!(ui.drag.as_ref().unwrap().target, Some(at("warp")));
+        ui.release();
+        draw(&mut ui, &boxes);
+        // At the very end of that column, after its hidden breaker box.
+        assert_eq!(ui.widgets[at("mana")].dock, Some(at("breaker")));
+        assert_eq!(rect(&ui, "mana")[1], bottom(&ui, "warp"));
+        // Undo takes back exactly that drag.
+        ui.undo();
+        assert_eq!(ui.widgets[at("mana")].dock, None);
+        assert!(!ui.can_undo());
+    }
+
+    #[test]
+    fn edges_snap_and_the_anchor_follows_the_third() {
+        let mut ui = Ui::default();
+        ui.start_editing();
+        // Alone, so only the screen's own lines can catch it.
+        for (i, w) in ui.widgets.iter_mut().enumerate() {
+            w.enabled = i == at("saves");
+        }
+        draw(&mut ui, &[("saves", 1)]);
+        let [_, _, w, h] = rect(&ui, "saves");
+        // Near the screen's centre line.
+        drag_to(&mut ui, "saves", [213.5 - w / 2.0 + 3.0, 100.0]);
+        assert_eq!(ui.drag.as_ref().unwrap().guides[0], Some(213.5));
+        ui.release();
+        draw(&mut ui, &[("saves", 1)]);
+        assert_eq!(ui.widgets[at("saves")].anchor, Anchor::Center);
+        assert!((ui.widgets[at("saves")].x - 0.5).abs() < 1e-5);
+        // A centred box grows both ways, a right one to the left.
+        for (x, anchor) in [(213.5 - w / 2.0, Anchor::Center), (427.0 - w, Anchor::Right), (30.0, Anchor::Left)] {
+            drag_to(&mut ui, "saves", [x, 150.0]);
+            ui.release();
+            draw(&mut ui, &[("saves", 1)]);
+            assert_eq!(ui.widgets[at("saves")].anchor, anchor);
+            let [x1, _, w1, _] = rect(&ui, "saves");
+            let mut wider = content(&[]);
+            wider[at("saves")] = vec![vec![("abcdefghijkl".to_string(), WHITE)]];
+            ui.render(&mut Fake(SCREEN), &wider, None);
+            let [x2, _, w2, _] = rect(&ui, "saves");
+            assert!(w2 > w1);
+            let kept = anchor.shift();
+            assert!((x1 + w1 * kept - (x2 + w2 * kept)).abs() < 0.01, "{anchor:?}");
+            draw(&mut ui, &[("saves", 1)]);
+        }
+        // The bottom edge of the screen.
+        drag_to(&mut ui, "saves", [30.0, SCREEN[1] - h - 3.0]);
+        ui.release();
+        assert!((ui.widgets[at("saves")].y * SCREEN[1] + h - SCREEN[1]).abs() < 0.01);
+    }
+
+    #[test]
+    fn undo_takes_back_a_nudge_hide_and_reset() {
+        let mut ui = Ui::default();
+        ui.start_editing();
+        draw(&mut ui, &[]);
+        ui.selected = Some(at("mana"));
+        let start = ui.widgets;
+        ui.nudge(4.0, 0.0, 0.0);
+        assert_eq!(ui.widgets[at("mana")].dock, None);
+        ui.undo();
+        assert_eq!(ui.widgets, start);
+        ui.hide_selected();
+        ui.undo();
+        assert_eq!(ui.widgets, start);
+        ui.selected = Some(at("mana"));
+        ui.nudge(0.0, 0.0, 0.1);
+        let grown = ui.widgets;
+        ui.reset();
+        ui.undo();
+        assert_eq!(ui.widgets, grown);
+    }
+
+    #[test]
+    fn text_is_measured_only_when_it_changes() {
+        struct Count(std::cell::Cell<u32>);
+        impl DrawContext for Count {
+            fn size(&self) -> [f32; 2] {
+                SCREEN
+            }
+            fn fill(&mut self, _: [f32; 4], _: u32) {}
+            fn text_scaled(&mut self, _: &str, _: [f32; 2], _: f32, _: u32, _: bool) {}
+            fn text_width(&self, text: &str) -> f32 {
+                self.0.set(self.0.get() + 1);
+                text.len() as f32 * 6.0
+            }
+            fn with_scissor(&mut self, _: [f32; 4], _: &mut dyn FnMut(&mut dyn DrawContext)) -> Result<(), mod_api::GuiClipRefusal> {
+                Ok(())
+            }
+        }
+        let mut ui = Ui::default();
+        let mut draw = Count(Default::default());
+        let boxes = content(&[("health", 1), ("alert", 1)]);
+        ui.render(&mut draw, &boxes, None);
+        let first = draw.0.get();
+        assert!(first > 0);
+        ui.fade = [0.5; 3];
+        ui.render(&mut draw, &boxes, None);
+        assert_eq!(draw.0.get(), first);
+    }
+
+    #[test]
+    fn long_alerts_wrap_at_words() {
+        let lines = vec![vec![("one two three four".to_string(), WHITE)], vec![("abcdefghijkl".to_string(), WHITE)]];
+        let rows = measure(&Fake(SCREEN), &lines, 60.0);
+        let text: Vec<(&str, usize)> = rows.iter().map(|r| (r.pieces[0].0.as_str(), r.source)).collect();
+        assert_eq!(text, [("one two", 0), ("three four", 0), ("abcdefghij", 1), ("kl", 1)]);
     }
 }

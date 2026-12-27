@@ -1,9 +1,14 @@
 //! The touch menu, drawn on the mod's own screen. Layout and hit tests are
 //! plain data, so they are tested without the game.
-use crate::ui::{ACCENT, GRAY, WHITE, contains};
+use crate::ui::{GRAY, WHITE, contains};
 use mod_api::DrawContext;
 
 pub const MOD_ID: &str = "odin_port";
+/// Tabs the tab bar is sized for: one more is coming.
+const SLOTS: usize = 8;
+/// The most rows a page holds, so that large screens keep a compact panel.
+const ROWS: f32 = 8.0;
+const GOLD: u32 = 0xFFFFAA00;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -28,7 +33,7 @@ const TABS: [(Tab, &str); 7] = [
 ];
 
 /// Widget name and menu label.
-pub const HUD: [(&str, &str); 15] = [
+pub const HUD: [(&str, &str); 19] = [
     ("area", "Area"),
     ("zone", "Zone"),
     ("floor", "Floor"),
@@ -37,6 +42,10 @@ pub const HUD: [(&str, &str); 15] = [
     ("health", "Health"),
     ("mana", "Mana"),
     ("defense", "Defense"),
+    ("overflow", "Overflow mana"),
+    ("vitality", "Vitality"),
+    ("ehp", "Effective HP"),
+    ("speed", "Speed"),
     ("perf", "FPS/TPS/ping"),
     ("quiver", "Quiver"),
     ("spring", "Spring boots"),
@@ -80,8 +89,16 @@ pub enum Action {
     World(&'static str),
     Solver(&'static str),
     Extra(&'static str),
-    NextRange,
+    /// The stepper rows: down or up.
+    Range(bool),
+    TextSize(bool),
+    /// A stepper button at its end.
+    Idle,
+    Accent,
+    Backdrop,
+    Bars,
     NextBox,
+    Undo,
     Paul,
     LowRisk,
     SaveSpot,
@@ -111,19 +128,42 @@ pub struct Button {
     pub action: Option<Action>,
     /// A coloured square instead of the usual button.
     pub fill: Option<u32>,
+    pub look: Look,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Look {
+    #[default]
+    Plain,
+    /// The name in a stepper row.
+    Label,
+    /// The title of a group of switches.
+    Heading,
+    /// A stepper button that can go no further, or an empty undo.
+    Dim,
+    /// A switch that low-risk mode has turned off.
+    Locked,
 }
 
 /// One entry of the open tab.
+#[derive(Default)]
 pub struct Row {
     pub label: String,
     pub on: Option<bool>,
     pub action: Option<Action>,
+    /// `label [-] value [+]`, with the two actions; none at that end.
+    pub stepper: Option<(String, Option<Action>, Option<Action>)>,
+    pub heading: bool,
+    pub locked: bool,
 }
 
 #[derive(Default)]
 pub struct Menu {
     pub tab: Tab,
     page: usize,
+    /// The page each tab was left on.
+    left_on: [usize; SLOTS],
+    titled: bool,
     /// What was last drawn, for hit tests.
     buttons: Vec<Button>,
     panel: [f32; 4],
@@ -141,7 +181,7 @@ pub struct Menu {
 /// The smallest text scale before words are cut instead.
 const READABLE: f32 = 0.65;
 /// The editor buttons: label, action, width.
-const KEYS: [(&str, Action, f32); 10] = [
+const KEYS: [(&str, Action, f32); 11] = [
     ("←", Action::Nudge(-4.0, 0.0), 22.0),
     ("↑", Action::Nudge(0.0, -4.0), 22.0),
     ("↓", Action::Nudge(0.0, 4.0), 22.0),
@@ -151,14 +191,28 @@ const KEYS: [(&str, Action, f32); 10] = [
     ("Hide", Action::Hide, 28.0),
     ("Reset", Action::Reset, 34.0),
     ("Next", Action::NextBox, 28.0),
+    ("Undo", Action::Undo, 28.0),
     ("Done", Action::Done, 30.0),
 ];
 /// All of `KEYS` side by side, with gaps and margins.
-pub const ONE_ROW: f32 = 278.0;
+pub const ONE_ROW: f32 = 308.0;
 
 /// The editor bar's height: its buttons take two rows on a narrow screen.
 pub fn bar_height(screen_w: f32) -> f32 {
     if screen_w >= ONE_ROW { 36.0 } else { 58.0 }
+}
+
+/// Whether the editor bar belongs at the top, so it leaves the picked box
+/// `[x, y, w, h]` uncovered or covers less of it.
+pub fn bar_goes_up([screen_w, screen_h]: [f32; 2], [x, y, w, h]: [f32; 4]) -> bool {
+    let bar_w = if screen_w >= ONE_ROW { ONE_ROW } else { 180.0f32.min(screen_w) };
+    let left = ((screen_w - bar_w) / 2.0).floor();
+    if x + w <= left || x >= left + bar_w {
+        return false;
+    }
+    let height = bar_height(screen_w);
+    let covered = |top: f32| ((y + h).min(top + height) - y.max(top)).max(0.0);
+    covered(screen_h - height - 2.0) > covered(2.0)
 }
 
 /// The menu label of a widget.
@@ -172,22 +226,24 @@ pub fn switch_name(action: Action) -> Option<&'static str> {
         Action::Widget(name) | Action::World(name) | Action::Solver(name) | Action::Extra(name) => Some(name),
         Action::Paul => Some("paul"),
         Action::LowRisk => Some("low-risk"),
+        Action::Bars => Some("bars"),
         _ => None,
     }
 }
 
 fn text(rect: [f32; 4], label: String) -> Button {
-    Button { rect, label, on: None, action: None, fill: None }
+    Button { rect, label, on: None, action: None, fill: None, look: Look::Plain }
 }
 
 fn button(rect: [f32; 4], label: impl Into<String>, action: Action) -> Button {
-    Button { rect, label: label.into(), on: None, action: Some(action), fill: None }
+    Button { rect, label: label.into(), on: None, action: Some(action), fill: None, look: Look::Plain }
 }
 
 impl Menu {
     pub fn switch(&mut self, tab: Tab) {
+        self.left_on[self.tab as usize] = self.page;
         self.tab = tab;
-        self.page = 0;
+        self.page = self.left_on[tab as usize];
         self.help = None;
         self.cancel();
     }
@@ -205,6 +261,7 @@ impl Menu {
 
     /// Lays out the open tab for a screen of this size.
     pub fn layout(&mut self, [screen_w, screen_h]: [f32; 2], rows: Vec<Row>) {
+        let rows_have_switches = rows.iter().any(|r| r.on.is_some());
         let w = (screen_w - 8.0).clamp(120.0, 360.0);
         let columns = if self.tab == Tab::Times {
             1
@@ -217,28 +274,68 @@ impl Menu {
         };
         // Taller screens get bigger touch targets.
         let roomy = screen_h >= 200.0;
-        let (pitch, tab_h, foot_h) = if roomy { (24.0, 20.0, 20.0) } else { (19.0, 18.0, 16.0) };
-        // Seven tabs side by side until their names would get too small.
-        let per_tab_row = if (w - 8.0) / TABS.len() as f32 - 4.0 >= 42.0 * READABLE { TABS.len() } else { 4 };
+        let (mut pitch, tab_h, foot_h) = if roomy { (24.0, 20.0, 20.0) } else { (19.0, 18.0, 16.0) };
+        // All tabs side by side until their names would get too small.
+        let per_tab_row = if (w - 8.0) / SLOTS as f32 - 4.0 >= 42.0 * READABLE { TABS.len() } else { 4 };
         let tab_rows = TABS.len().div_ceil(per_tab_row);
-        let head = 20.0 + tab_rows as f32 * (tab_h + 2.0);
-        let help_h = if rows.iter().any(|r| r.on.is_some()) { 11.0 } else { 0.0 };
+        // A short screen has no room for the title.
+        self.titled = screen_h >= 180.0;
+        if !self.titled {
+            // One more row of slightly lower switches.
+            pitch = 18.0;
+        }
+        let tabs_at = if self.titled { 18.0 } else { 2.0 };
+        let head = tabs_at + 2.0 + tab_rows as f32 * (tab_h + 2.0);
+        let help_h = 11.0;
         let chrome = head + foot_h + 6.0 + help_h;
-        let fit = (((screen_h - 4.0 - chrome) / pitch).floor() as usize).max(1);
-        let per_page = fit * columns;
-        self.pages = rows.len().div_ceil(per_page).max(1);
-        self.page = self.page.min(self.pages - 1);
-        let shown = rows.len().saturating_sub(self.page * per_page).min(per_page);
-        let used = if self.pages > 1 { fit } else { shown.div_ceil(columns).max(1) };
-        let h = chrome + used as f32 * pitch;
+        // The same height on every tab, so the tabs never move.
+        let avail = (screen_h - 4.0 - chrome).min(ROWS * pitch).max(pitch);
+        let h = chrome + avail;
         let [x, y] = [((screen_w - w) / 2.0).floor(), ((screen_h - h) / 2.0).max(0.0).floor()];
         self.panel = [x, y, w, h];
+
+        // Where each row goes: its page and rectangle.
+        let cell = (w - 8.0) / columns as f32;
+        let (mut page, mut top, mut column) = (0, 0.0, 0);
+        let places: Vec<(usize, [f32; 4])> = rows
+            .iter()
+            .map(|row| {
+                if row.heading || row.stepper.is_some() {
+                    if column > 0 {
+                        (top, column) = (top + pitch, 0);
+                    }
+                    let height = if row.heading { 11.0 } else { pitch };
+                    // A title never ends a page.
+                    let need = if row.heading { height + pitch } else { height };
+                    if top + need > avail && top > 0.0 {
+                        (page, top) = (page + 1, 0.0);
+                    }
+                    let at = y + head + top;
+                    top += height;
+                    let height = if row.heading { height } else { height - 2.0 };
+                    (page, [x + 4.0, at, w - 10.0 + 2.0, height])
+                } else {
+                    if column == 0 && top + pitch > avail && top > 0.0 {
+                        (page, top) = (page + 1, 0.0);
+                    }
+                    let rect = [x + 4.0 + column as f32 * cell, y + head + top, cell - 2.0, pitch - 2.0];
+                    column += 1;
+                    if column == columns {
+                        (top, column) = (top + pitch, 0);
+                    }
+                    (page, rect)
+                }
+            })
+            .collect();
+        self.pages = page + 1;
+        self.page = self.page.min(self.pages - 1);
+
         let mut out = Vec::new();
         let tab_w = (w - 8.0) / per_tab_row as f32;
         for (i, (tab, label)) in TABS.into_iter().enumerate() {
             let rect = [
                 x + 4.0 + (i % per_tab_row) as f32 * tab_w,
-                y + 18.0 + (i / per_tab_row) as f32 * (tab_h + 2.0),
+                y + tabs_at + (i / per_tab_row) as f32 * (tab_h + 2.0),
                 tab_w - 2.0,
                 tab_h,
             ];
@@ -246,32 +343,45 @@ impl Menu {
             b.on = (tab == self.tab).then_some(true);
             out.push(b);
         }
-        let cell = (w - 8.0) / columns as f32;
-        for (i, row) in rows.into_iter().skip(self.page * per_page).take(per_page).enumerate() {
-            let rect = [
-                x + 4.0 + (i % columns) as f32 * cell,
-                y + head + (i / columns) as f32 * pitch,
-                cell - 2.0,
-                pitch - 2.0,
-            ];
+        for (row, (_, rect)) in rows.into_iter().zip(places).filter(|(_, p)| p.0 == self.page) {
+            if let Some((value, down, up)) = row.stepper {
+                let [rx, ry, rw, rh] = rect;
+                let plus = rx + rw - 24.0;
+                let minus = plus - 24.0 - 36.0;
+                let mut label = text([rx, ry, minus - rx - 2.0, rh], row.label);
+                label.look = Look::Label;
+                out.push(label);
+                for (at, sign, action) in [(minus, "-", down), (plus, "+", up)] {
+                    let mut b = button([at, ry, 24.0, rh], sign, action.unwrap_or(Action::Idle));
+                    b.look = if action.is_some() { Look::Plain } else { Look::Dim };
+                    out.push(b);
+                }
+                out.push(text([minus + 24.0, ry, 36.0, rh], value));
+                continue;
+            }
             let asked = matches!(row.action, Some(Action::Remove(n)) if self.confirm_remove == Some(n));
             let label = if asked { "Tap again to delete".into() } else { row.label };
-            out.push(Button { rect, label, on: row.on, action: row.action, fill: None });
+            let look = match (row.heading, row.locked) {
+                (true, _) => Look::Heading,
+                (_, true) => Look::Locked,
+                _ => Look::Plain,
+            };
+            out.push(Button { rect, label, on: row.on, action: row.action, fill: None, look });
         }
         let bottom = y + h - help_h - foot_h - 4.0;
-        out.push(button([x + 4.0, bottom, 56.0, foot_h], "Edit HUD", Action::EditHud));
+        out.push(button([x + 4.0, bottom, 50.0, foot_h], "Edit HUD", Action::EditHud));
         out.push(button([x + w - 44.0, bottom, 40.0, foot_h], "Close", Action::Close));
         if self.tab == Tab::Waypoints {
-            out.push(button([x + 64.0, bottom, 60.0, foot_h], "Save spot", Action::SaveSpot));
+            out.push(button([x + 56.0, bottom, 52.0, foot_h], "Save spot", Action::SaveSpot));
         }
         if self.pages > 1 {
             let right = x + w - 48.0;
-            out.push(button([right - 60.0, bottom, 18.0, foot_h], "<", Action::Page(-1)));
+            out.push(button([right - 70.0, bottom, 22.0, foot_h], "<", Action::Page(-1)));
             let label = format!("{}/{}", self.page + 1, self.pages);
-            out.push(text([right - 40.0, bottom, 20.0, foot_h], label));
-            out.push(button([right - 18.0, bottom, 18.0, foot_h], ">", Action::Page(1)));
+            out.push(text([right - 46.0, bottom, 22.0, foot_h], label));
+            out.push(button([right - 22.0, bottom, 22.0, foot_h], ">", Action::Page(1)));
         }
-        if help_h > 0.0 {
+        if rows_have_switches {
             let line = self.help.and_then(crate::help::text).unwrap_or("Tap a switch to see what it does.");
             out.push(text([x + 2.0, y + h - help_h - 1.0, w - 4.0, help_h], line.into()));
         }
@@ -279,7 +389,7 @@ impl Menu {
     }
 
     /// The control bar of the HUD editor. `low` puts it at the top.
-    pub fn editor(&mut self, [screen_w, screen_h]: [f32; 2], selected: Option<&str>, low: bool) {
+    pub fn editor(&mut self, [screen_w, screen_h]: [f32; 2], selected: Option<&str>, low: bool, can_undo: bool) {
         self.low = low;
         let one_row = screen_w >= ONE_ROW;
         let w = if one_row { ONE_ROW } else { 180.0f32.min(screen_w) };
@@ -296,7 +406,11 @@ impl Menu {
             let mut left = x + ((w - wide) / 2.0).floor();
             for &(label, action, width) in *keys {
                 let label = if action == Action::Reset && self.confirm_reset { "Sure?" } else { label };
-                out.push(button([left, y + 14.0 + row as f32 * 22.0, width, 20.0], label, action));
+                let mut b = button([left, y + 14.0 + row as f32 * 22.0, width, 20.0], label, action);
+                if action == Action::Undo && !can_undo {
+                    b.look = Look::Dim;
+                }
+                out.push(b);
                 left += width + 2.0;
             }
         }
@@ -329,39 +443,54 @@ impl Menu {
         None
     }
 
-    pub fn draw(&self, draw: &mut dyn DrawContext, editing: bool, mouse: [f32; 2]) {
+    pub fn draw(&self, draw: &mut dyn DrawContext, editing: bool, mouse: [f32; 2], accent: u32) {
         let [x, y, w, h] = self.panel;
         if !editing {
             let [screen_w, screen_h] = draw.size();
             draw.fill([0.0, 0.0, screen_w, screen_h], 0xA0000000);
         }
         draw.fill([x, y, w, h], 0xF0161618);
-        if !editing {
-            draw.fill([x, y, w, 15.0], ACCENT);
+        if !editing && self.titled {
+            draw.fill([x, y, w, 15.0], accent);
             fitted(draw, "Odin", [x, y, w, 15.0], WHITE);
         }
         for b in &self.buttons {
             let [bx, by, bw, bh] = b.rect;
-            let hover = b.action.is_some() && contains(b.rect, mouse);
+            let hover = b.action.is_some() && b.look != Look::Dim && contains(b.rect, mouse);
             let is_tab = matches!(b.action, Some(Action::Tab(_)));
             if let Some(fill) = b.fill {
                 square(draw, b, fill, hover);
             } else if is_tab {
-                let back = if b.on.is_some() { ACCENT } else { 0xFF2A2A30 };
+                let back = if b.on.is_some() { accent } else { 0xFF2A2A30 };
                 draw.fill(b.rect, back);
                 fitted(draw, &b.label, b.rect, WHITE);
             } else if let Some(on) = b.on {
+                let locked = b.look == Look::Locked;
                 draw.fill(b.rect, if hover { 0xFF34343C } else { 0xFF26262C });
                 let (label, scale) = shrink(draw, &b.label, bw - 29.0);
                 let top = (by + (bh - 8.0 * scale) / 2.0).floor();
-                draw.text_scaled(&label, [bx + 4.0, top], scale, if on { WHITE } else { GRAY }, true);
+                let color = if on { WHITE } else if locked { 0xFF77777C } else { GRAY };
+                draw.text_scaled(&label, [bx + 4.0, top], scale, color, true);
                 let pill = [bx + bw - 22.0, by + (bh - 10.0) / 2.0, 18.0, 10.0];
-                draw.fill(pill, if on { ACCENT } else { 0xFF55555C });
+                draw.fill(pill, if on { accent } else if locked { 0xFF3A3A40 } else { 0xFF55555C });
                 let knob = if on { pill[0] + 9.0 } else { pill[0] + 1.0 };
-                draw.fill([knob, pill[1] + 1.0, 8.0, pill[3] - 2.0], WHITE);
+                draw.fill([knob, pill[1] + 1.0, 8.0, pill[3] - 2.0], if locked { GOLD } else { WHITE });
+                if locked {
+                    // A small mark: low-risk mode did this.
+                    draw.fill([bx, by, 2.0, bh], GOLD);
+                }
             } else if b.action.is_some() {
-                draw.fill(b.rect, if hover { ACCENT } else { 0xFF34343C });
-                fitted(draw, &b.label, b.rect, WHITE);
+                let dim = b.look == Look::Dim;
+                let back = if hover { accent } else if dim { 0xFF222226 } else { 0xFF34343C };
+                draw.fill(b.rect, back);
+                fitted(draw, &b.label, b.rect, if dim { 0xFF66666C } else { WHITE });
+            } else if b.look == Look::Label {
+                draw.fill(b.rect, 0xFF26262C);
+                let (label, scale) = shrink(draw, &b.label, bw - 6.0);
+                draw.text_scaled(&label, [bx + 4.0, (by + (bh - 8.0 * scale) / 2.0).floor()], scale, WHITE, true);
+            } else if b.look == Look::Heading {
+                draw.fill([bx, by + bh - 1.0, bw, 1.0], 0xFF3A3A40);
+                draw.text_scaled(&b.label, [bx + 2.0, by + 1.0], 1.0, accent, true);
             } else {
                 fitted(draw, &b.label, b.rect, GRAY);
             }
@@ -412,7 +541,7 @@ mod tests {
 
     fn rows(n: usize) -> Vec<Row> {
         (0..n)
-            .map(|_| Row { label: "x".into(), on: Some(false), action: Some(Action::Paul) })
+            .map(|_| Row { label: "x".into(), on: Some(false), action: Some(Action::Paul), ..Row::default() })
             .collect()
     }
 
@@ -426,7 +555,7 @@ mod tests {
                 assert!(x >= 0.0 && y >= 0.0, "{screen:?} {b:?}");
                 assert!(x + w <= screen[0] && y + h <= screen[1], "{screen:?} {b:?}");
             }
-            menu.editor(screen, None, false);
+            menu.editor(screen, None, false, false);
             assert!(menu.buttons.iter().all(|b| b.rect[0] + b.rect[2] <= screen[0]));
         }
     }
@@ -445,7 +574,7 @@ mod tests {
     #[test]
     fn reset_needs_two_taps() {
         let mut menu = Menu::default();
-        menu.editor([320.0, 180.0], None, false);
+        menu.editor([320.0, 180.0], None, false, false);
         let r = menu.buttons.iter().find(|b| b.action == Some(Action::Reset)).unwrap().rect;
         let at = [r[0] + 1.0, r[1] + 1.0];
         assert_eq!(menu.press(at), None);
@@ -463,7 +592,7 @@ mod tests {
             }
             for low in [false, true] {
                 let mut menu = Menu::default();
-                menu.editor(screen, Some("Breaker charges"), low);
+                menu.editor(screen, Some("Breaker charges"), low, true);
                 apart(&menu, screen);
                 for b in menu.buttons.iter().filter(|b| b.action.is_some()) {
                     assert!(b.rect[2] >= 22.0 && b.rect[3] >= 20.0, "{b:?}");
@@ -492,7 +621,7 @@ mod tests {
         let mut menu = Menu::default();
         menu.switch(Tab::Waypoints);
         let points = || {
-            (1..=2).map(|n| Row { label: format!("#{n}"), on: None, action: Some(Action::Remove(n)) }).collect()
+            (1..=2).map(|n| Row { label: format!("#{n}"), action: Some(Action::Remove(n)), ..Row::default() }).collect()
         };
         menu.layout([427.0, 240.0], points());
         let at = |menu: &Menu, action| {
@@ -509,5 +638,100 @@ mod tests {
         assert_eq!(menu.press(two), None);
         assert_eq!(menu.press(two), Some(Action::Remove(2)));
     }
-}
 
+    const SIZES: [[f32; 2]; 5] = [[240.0, 135.0], [320.0, 180.0], [427.0, 240.0], [480.0, 270.0], [640.0, 360.0]];
+    const ALL: [Tab; 7] = [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More];
+
+    #[test]
+    fn the_panel_and_tabs_stay_put_on_every_tab() {
+        for screen in SIZES {
+            let mut menu = Menu::default();
+            let mut first = None;
+            for (tab, count) in ALL.into_iter().zip([30, 12, 11, 25, 0, 1, 15]) {
+                menu.switch(tab);
+                menu.layout(screen, rows(count));
+                apart(&menu, screen);
+                let tabs: Vec<[f32; 4]> = menu.hit_areas().into_iter().take(TABS.len()).collect();
+                let now = (menu.panel, tabs);
+                assert_eq!(first.get_or_insert_with(|| now.clone()), &now, "{screen:?} {tab:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_tab_keeps_its_page() {
+        let mut menu = Menu::default();
+        menu.layout([320.0, 180.0], rows(30));
+        menu.turn(1);
+        menu.switch(Tab::More);
+        assert_eq!(menu.page, 0);
+        menu.layout([320.0, 180.0], rows(3));
+        menu.switch(Tab::Hud);
+        assert_eq!(menu.page, 1);
+        for b in menu.buttons.iter().filter(|b| matches!(b.action, Some(Action::Page(_)))) {
+            assert!(b.rect[2] >= 22.0);
+        }
+    }
+
+    #[test]
+    fn stepper_buttons_have_wide_tap_areas_and_stop_at_the_ends() {
+        let step = |down: bool, up: bool| {
+            let mut list = rows(1);
+            list.push(Row {
+                label: "Hide range".into(),
+                stepper: Some(("3".into(), down.then_some(Action::Range(false)), up.then_some(Action::Range(true)))),
+                ..Row::default()
+            });
+            list
+        };
+        for screen in SIZES {
+            let mut menu = Menu::default();
+            menu.layout(screen, step(true, true));
+            apart(&menu, screen);
+            let find = |menu: &Menu, action| menu.buttons.iter().find(|b| b.action == Some(action)).map(|b| b.rect);
+            let (down, up) = (find(&menu, Action::Range(false)).unwrap(), find(&menu, Action::Range(true)).unwrap());
+            for (rect, action) in [(down, Action::Range(false)), (up, Action::Range(true))] {
+                assert!(rect[2] >= 22.0 && rect[3] >= 16.0);
+                for at in [[rect[0], rect[1]], [rect[0] + rect[2] - 0.5, rect[1] + rect[3] - 0.5]] {
+                    assert_eq!(menu.press(at), Some(action), "{screen:?}");
+                }
+            }
+            // At an end the button stays where it is and does nothing.
+            let areas = menu.hit_areas();
+            menu.layout(screen, step(false, true));
+            assert_eq!(menu.hit_areas(), areas);
+            assert_eq!(menu.press([down[0] + 1.0, down[1] + 1.0]), Some(Action::Idle));
+            assert!(menu.buttons.iter().any(|b| b.action == Some(Action::Idle) && b.look == Look::Dim));
+        }
+    }
+
+    #[test]
+    fn a_heading_never_ends_a_page() {
+        for screen in SIZES {
+            let mut list = Vec::new();
+            for group in 0..5 {
+                list.push(Row { label: format!("group {group}"), heading: true, ..Row::default() });
+                list.extend(rows(group + 1));
+            }
+            let total = list.len();
+            let mut menu = Menu::default();
+            let mut seen = 0;
+            for page in 0..total {
+                menu.page = page;
+                let copy = list
+                    .iter()
+                    .map(|r| Row { label: r.label.clone(), on: r.on, action: r.action, heading: r.heading, ..Row::default() })
+                    .collect();
+                menu.layout(screen, copy);
+                if menu.page != page {
+                    break;
+                }
+                apart(&menu, screen);
+                let body: Vec<&Button> = menu.buttons.iter().filter(|b| b.look == Look::Heading || b.action == Some(Action::Paul)).collect();
+                assert!(body.last().is_some_and(|b| b.look != Look::Heading), "{screen:?} page {page}");
+                seen += body.len();
+            }
+            assert_eq!(seen, total);
+        }
+    }
+}

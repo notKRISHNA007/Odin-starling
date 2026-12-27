@@ -333,13 +333,14 @@ impl Sim {
     /// The panel and buttons for a screen of this size.
     pub fn layout(&self, [screen_w, screen_h]: [f32; 2]) -> ([f32; 4], Vec<Button>) {
         let [x, y, w, h] = [2.0, 2.0, screen_w - 4.0, screen_h - 4.0];
-        let text = |rect, label: String| Button { rect, label, on: None, action: None, fill: None };
+        let text = |rect, label: String| Button { rect, label, on: None, action: None, fill: None, look: Default::default() };
         let button = |rect, label: &str, action| Button {
             rect,
             label: label.into(),
             on: None,
             action: Some(action),
             fill: None,
+            look: Default::default(),
         };
         let mut out = Vec::new();
         let bottom = y + h - 20.0;
@@ -396,6 +397,7 @@ impl Sim {
                             on: None,
                             action: Some(Action::SimSlot(i)),
                             fill: Some(if glint { 0xFF2A2A30 } else { *color }),
+                            look: Default::default(),
                         });
                     }
                 }
