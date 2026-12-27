@@ -4,7 +4,7 @@
 use crate::clicks::{self, Config, Guard, Layout};
 use crate::location::Island;
 use crate::{State, lock, stack_info, terminals};
-use mod_api::{ClientHost, ContainerClickRequest, DrawContext, InteractionKey, MenuRef, ScreenWidget, ScreenWidgetId, ScreenWidgets};
+use mod_api::{ClientHost, ContainerClickRequest, DrawContext, InteractionKey, MenuRef, ScreenWidget, ScreenWidgetId};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,14 +29,13 @@ const DRAWN: u64 = 1 << 63;
 /// The terminal slots of a window and where they are.
 #[derive(Clone, PartialEq)]
 pub struct Want {
-    /// None only for the widget put on while the screen is being set up.
-    menu: Option<MenuRef>,
+    menu: MenuRef,
     /// None is the custom screen's widget, over everything.
     rects: Vec<(Option<usize>, [f32; 4])>,
 }
 
 impl Want {
-    fn custom(menu: Option<MenuRef>) -> Self {
+    fn custom(menu: MenuRef) -> Self {
         Self { menu, rects: vec![(None, WHOLE)] }
     }
 
@@ -64,6 +63,8 @@ pub struct TermUi {
     panel: Option<(Arc<Panel>, bool)>,
     /// The last panel read from a window, and its title and when.
     last: Option<(String, Arc<Panel>, Instant)>,
+    /// The window `mount_early` last did.
+    early: Option<MenuRef>,
     /// The window or the waiting clicks changed since the panel was built.
     dirty: bool,
     /// Left click goal of the Rubix panel.
@@ -145,7 +146,7 @@ impl State {
         let slots = boxes.iter().take(kind.size()).enumerate();
         // The game's own slot reaches one pixel further on each side.
         let rects = slots.filter_map(|(i, b)| b.map(|[x, y, w, h]| (Some(i), [x - 1.0, y - 1.0, w + 2.0, h + 2.0])));
-        self.termui.want = Some(Want { menu: Some(menu), rects: rects.collect() });
+        self.termui.want = Some(Want { menu, rects: rects.collect() });
         self.termui.kind = Some(kind.clone());
         if !self.termui.judged {
             self.term_judge();
@@ -192,7 +193,7 @@ impl State {
         if let Some(panel) = &fresh {
             self.termui.last = Some((title.into(), panel.clone(), now));
         }
-        self.termui.want = Some(Want::custom(Some(menu)));
+        self.termui.want = Some(Want::custom(menu));
         // The server reopens the window after a click: the last panel, which
         // takes no tap, stays until the new one is there.
         let Some(panel) = fresh.or_else(|| self.termui.stand_in(title)) else { return false };
@@ -209,7 +210,7 @@ impl State {
     fn term_tap(&mut self, host: &dyn ClientHost, at: [f32; 2]) -> Option<ContainerClickRequest> {
         let Some((panel, true)) = &self.termui.panel else { return None };
         let slot = panel.layout.slot_at(at)?;
-        let menu = self.termui.want.as_ref()?.menu?;
+        let menu = self.termui.want.as_ref()?.menu;
         if host.local_player()?.container_menu(host) != Some(menu) {
             return None;
         }
@@ -248,7 +249,7 @@ impl State {
         let (Some(want), Some(kind)) = (&self.termui.want, self.termui.kind.clone()) else { return false };
         // Only the terminal's own slots, and the two buttons that click.
         let hit = want.rects.iter().find(|r| crate::ui::contains(r.1, mouse));
-        let (Some(&(Some(slot), _)), Some(menu), 0 | 1) = (hit, want.menu, button) else { return false };
+        let (Some(&(Some(slot), _)), menu, 0 | 1) = (hit, want.menu, button) else { return false };
         if host.local_player().and_then(|p| p.container_menu(host)) != Some(menu) {
             return false;
         }
@@ -308,23 +309,33 @@ fn hit(state: &Arc<Mutex<State>>, slot: Option<usize>, rect: [f32; 4]) -> TermHi
     TermHit { bits, bit, state: slot.is_none().then(|| state.clone()), rect }
 }
 
-/// While a terminal's screen is set up: the custom screen's widget goes on
-/// before anything can be tapped. The server reopens the window after every
-/// click, and until its contents are in the last panel stands there.
-pub fn mount_early(state: &Arc<Mutex<State>>, widgets: &mut dyn ScreenWidgets, title: &str, kind: terminals::Kind) {
+/// Once for each new window of a terminal, before it is drawn: the custom
+/// screen's widget goes on before anything can be tapped. The server reopens
+/// the window after every click, and until its contents are in the last panel
+/// stands there.
+pub fn mount_early(host: &mut dyn ClientHost, state: &Arc<Mutex<State>>, title: &str, kind: terminals::Kind) {
+    if lock(state).location.island != Island::Dungeon {
+        return;
+    }
+    let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
     {
         let s = lock(state);
-        if s.location.island != Island::Dungeon || !s.termui.config.term_gui {
+        let has = s.termui.mounted.as_ref().is_some_and(|m| m.0.is_custom() && m.0.menu == menu);
+        // Taken off again by the tick: the window is shown as it is.
+        if has || s.termui.early == Some(menu) {
             return;
         }
     }
+    // Not under the lock: the widget asks for it.
+    let Some(widgets) = host.screen_widgets() else { return };
     let ids = vec![widgets.add_widget(Box::new(hit(state, None, WHOLE)))];
     let mut s = lock(state);
     let stand_in = s.termui.stand_in(title);
     s.termui.show(stand_in.map(|p| (p, false)));
     s.termui.kind = Some(kind);
-    s.termui.want = Some(Want::custom(None));
-    s.termui.mounted = Some((Want::custom(None), ids));
+    s.termui.early = Some(menu);
+    s.termui.want = Some(Want::custom(menu));
+    s.termui.mounted = Some((Want::custom(menu), ids));
 }
 
 /// From the tick: puts the widgets over the terminal's slots.
@@ -337,7 +348,7 @@ pub fn mount(host: &mut dyn ClientHost, state: &Arc<Mutex<State>>) {
         (s.termui.want.clone(), s.termui.mounted.clone())
     };
     let open = host.local_player().and_then(|p| p.container_menu(host));
-    let want = want.filter(|w| w.menu.is_none() || open == w.menu);
+    let want = want.filter(|w| open == Some(w.menu));
     let Some(widgets) = host.screen_widgets() else { return };
     // A resize drops them.
     let alive = mounted.as_ref().is_some_and(|m| widgets.children().iter().any(|c| m.1.first() == Some(&c.id)));

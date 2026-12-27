@@ -67,7 +67,7 @@ use mod_api::{
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientStoppingEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
     ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay, ScreenClosingEvent,
-    InteractionKeyMappingTriggeredEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenRenderPreEvent, ScreenInitPostEvent,
+    InteractionKeyMappingTriggeredEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenRenderPreEvent, RenderFramePreEvent,
 };
 use std::path::PathBuf;
 use std::collections::HashSet;
@@ -2353,6 +2353,19 @@ impl Hooks for OdinPort {
         }
     }
 
+    /// The custom terminal's widget goes on here, before the window's first
+    /// frame. Not a screen init hook: having one makes the engine set up every
+    /// screen's widgets as it opens.
+    fn render_frame_pre(&self, host: &mut dyn ClientHost, _event: &mut RenderFramePreEvent) {
+        if !self.term_custom.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(title) = host.screen_title().map(|t| text::strip_codes(&t)) else { return };
+        if let Some(kind) = terminals::kind(&title) {
+            termui::mount_early(host, &self.state, &title, kind);
+        }
+    }
+
     fn render_frame_post(&self, _host: &mut dyn ClientHost, event: &mut RenderFramePostEvent) {
         lock(&self.state).performance.frame(event.elapsed);
     }
@@ -2380,14 +2393,6 @@ impl Hooks for OdinPort {
         }
     }
 
-    fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
-        if !self.term_custom.load(Ordering::Relaxed) {
-            return;
-        }
-        if let Some((kind, title)) = terminal_of(event.screen.title) {
-            termui::mount_early(&self.state, &mut *event.widgets, &title, kind);
-        }
-    }
     fn screen_render_pre(&self, host: &dyn ClientHost, event: &mut ScreenRenderPreEvent<'_>) -> Flow {
         if !self.term_custom.load(Ordering::Relaxed) {
             return Flow::Continue;
@@ -2945,5 +2950,11 @@ mod tests {
         let saved = std::fs::read_to_string(folder.join(SAVE_FILE)).unwrap();
         assert!(saved.contains("paul\ttrue"), "{saved}");
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn no_hook_makes_the_engine_set_up_every_screen() {
+        // Spelled in two halves, so that this line is not found.
+        assert!(!include_str!("lib.rs").contains(concat!("fn screen_", "init_")));
     }
 }
