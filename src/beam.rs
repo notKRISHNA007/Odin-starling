@@ -5,7 +5,7 @@ use crate::draw::line;
 use mod_api::WorldDrawContext;
 use std::collections::VecDeque;
 
-const COLOR: u32 = 0xFFAA0000;
+const COLOR: u32 = crate::draw::RED;
 /// Ticks a beam stays.
 const LIFE: u32 = 40;
 const MIN_POINTS: usize = 3;

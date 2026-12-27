@@ -1,4 +1,5 @@
 //! World markers: party and saved waypoints, starred mob glow, clicked secret boxes.
+use crate::draw;
 use crate::dungeon::Dungeon;
 use crate::etherwarp::{self, Target};
 use crate::items::Gear;
@@ -6,9 +7,7 @@ use crate::location::{Island, Location};
 use crate::rooms;
 use crate::marks::{self, Marks};
 use crate::text::strip_codes;
-use mod_api::{
-    ClientHost, CrosshairTarget, EntityRef, NameTagOptions, Text, WorldDepth, WorldDrawContext, WorldLine, WorldQuad,
-};
+use mod_api::{ClientHost, CrosshairTarget, EntityRef, Text, WorldDrawContext, WorldLine};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
@@ -36,11 +35,14 @@ pub struct Config {
     pub mimic: bool,
     /// Box where Spring Boots will land you.
     pub spring_box: bool,
+    /// The shape and colours of every marker in the world.
+    pub style: draw::Style,
+    pub colors: draw::Colors,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { party: true, mobs: true, secrets: true, chime: true, plain_names: false, doors: true, all_doors: false, ether: true, terracotta: true, mimic: true, spring_box: true }
+        Self { party: true, mobs: true, secrets: true, chime: true, plain_names: false, doors: true, all_doors: false, ether: true, terracotta: true, mimic: true, spring_box: true, style: draw::Style::Corners, colors: draw::Colors::Soft }
     }
 }
 
@@ -61,6 +63,26 @@ struct Clicked {
     until: Instant,
 }
 
+impl Config {
+    pub fn style_name(&self) -> &'static str {
+        draw::Style::ALL.iter().find(|s| s.0 == self.style).map_or("", |s| s.1)
+    }
+
+    pub fn colors_name(&self) -> &'static str {
+        draw::Colors::ALL.iter().find(|c| c.0 == self.colors).map_or("", |c| c.1)
+    }
+
+    pub fn next_style(&mut self) {
+        let i = draw::Style::ALL.iter().position(|s| s.0 == self.style).unwrap_or(0);
+        self.style = draw::Style::ALL[(i + 1) % 3].0;
+    }
+
+    pub fn next_colors(&mut self) {
+        let i = draw::Colors::ALL.iter().position(|c| c.0 == self.colors).unwrap_or(0);
+        self.colors = draw::Colors::ALL[(i + 1) % 3].0;
+    }
+}
+
 #[derive(Default)]
 pub struct World {
     /// Name stands of plain mobs, hidden while "Hide mob names" is on.
@@ -68,6 +90,8 @@ pub struct World {
     pub config: Config,
     /// The mimic is to be told to the party, so watch for it.
     pub tell_mimic: bool,
+    /// The dungeon map wants to know where starred mobs are.
+    pub map_wants_stars: bool,
     pub dirty: bool,
     saved: Vec<Saved>,
     temp: Vec<Temp>,
@@ -155,39 +179,6 @@ fn under<T>(tag: [[f64; 3]; 2], bodies: impl Iterator<Item = (T, [[f64; 3]; 2])>
         .map(|(mob, _)| mob)
 }
 
-/// The twelve edges of a box.
-fn edges(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
-    let corner = |bits: usize| {
-        std::array::from_fn(|axis| if bits >> axis & 1 == 0 { min[axis] } else { max[axis] })
-    };
-    for a in 0..8 {
-        for axis in 0..3 {
-            if a >> axis & 1 == 0 {
-                let b = a | 1 << axis;
-                out.push(WorldLine::new(corner(a), corner(b), color, 2.0, WorldDepth::ThroughWalls));
-            }
-        }
-    }
-}
-
-/// The six sides of a box, seen through walls.
-fn faces(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldQuad>) {
-    for axis in 0..3 {
-        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
-        for side in [min[axis], max[axis]] {
-            let corners = [(min[a], min[b]), (max[a], min[b]), (max[a], max[b]), (min[a], max[b])]
-                .map(|(u, v)| {
-                    let mut p = [0.0; 3];
-                    p[axis] = side;
-                    p[a] = u;
-                    p[b] = v;
-                    p
-                });
-            out.push(WorldQuad::new(corners, color, WorldDepth::ThroughWalls));
-        }
-    }
-}
-
 fn block(at: [i32; 3]) -> [f64; 3] {
     at.map(f64::from)
 }
@@ -263,7 +254,8 @@ impl World {
         let hunting = (self.config.mimic || self.tell_mimic)
             && !dungeon.mimic
             && matches!(dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7");
-        if !(self.config.mobs || self.config.doors || self.config.plain_names || hunting) {
+        let stars = self.config.mobs || self.map_wants_stars;
+        if !(stars || self.config.doors || self.config.plain_names || hunting) {
             self.starred.clear();
             return;
         }
@@ -283,7 +275,7 @@ impl World {
         // A pair lives as long as its mob does, however the name tag moves.
         self.starred
             .retain(|_, mob| mob.is_alive(host) != Some(false) && mob.position(host).is_some());
-        if !self.config.mobs {
+        if !stars {
             self.starred.clear();
         }
         let mut stands = Vec::new();
@@ -302,7 +294,7 @@ impl World {
                 }
             } else if self.config.plain_names && plain_name(&name) && entity.is_invisible(host) == Some(true) {
                 self.plain_tags.insert(entity.id());
-            } else if self.config.mobs && !self.starred.contains_key(&entity.id()) && starred_name(&name) {
+            } else if stars && !self.starred.contains_key(&entity.id()) && starred_name(&name) {
                 stands.push(entity);
             }
         }
@@ -340,8 +332,18 @@ impl World {
             };
             let (half_x, half_z) = ((max[0] - min[0]) / 2.0, (max[2] - min[2]) / 2.0);
             let top = y + (max[1] - min[1]);
-            edges([x - half_x, y, z - half_z], [x + half_x, top, z + half_z], 0xFFFFFF55, lines);
+            draw::mob([x - half_x, y, z - half_z], [x + half_x, top, z + half_z], draw::GOLD, lines);
         }
+    }
+
+    /// Where the starred mobs are.
+    pub fn starred(&self, host: &dyn ClientHost) -> Vec<[f64; 3]> {
+        self.starred.values().filter_map(|m| m.position(host)).collect()
+    }
+
+    /// The secret block under the crosshair.
+    pub fn aimed(&self) -> Option<[i32; 3]> {
+        self.aimed
     }
 
     /// The player sent a "use item on block" packet.
@@ -392,30 +394,26 @@ impl World {
     pub fn draw(&self, host: &dyn ClientHost, partial: f32, draw: &mut dyn WorldDrawContext) {
         let mut lines = Vec::new();
         self.mob_boxes(host, partial, &mut lines);
-        let mut quads = Vec::new();
         let island = self.island.name();
         let saved = self
             .saved
             .iter()
             .enumerate()
             .filter(|(_, w)| w.island == island)
-            .map(|(i, w)| (format!("#{}", i + 1), w.at, 0xFF55FFFF));
-        let temp = self.temp.iter().map(|w| (w.name.clone(), w.at, 0xFFFFAA00));
+            .map(|(i, w)| (format!("#{}", i + 1), w.at, draw::AQUA));
+        let temp = self.temp.iter().map(|w| (w.name.clone(), w.at, draw::GOLD));
         for (name, at, color) in saved.chain(temp) {
             let [x, y, z] = block(at);
-            edges([x, y, z], [x + 1.0, y + 1.0, z + 1.0], color, &mut lines);
+            draw::cube_far(at, color, &mut lines);
             let top = [x + 0.5, y + 1.0, z + 0.5];
-            lines.push(WorldLine::new(top, [top[0], y + 60.0, top[2]], color, 2.0, WorldDepth::ThroughWalls));
+            draw::line(top, [top[0], y + 60.0, top[2]], color, &mut lines);
             let far = self.player.map_or(0.0, |p| {
                 ((p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2)).sqrt()
             });
-            let label = Text::literal(&format!("{name} {far:.0}m"));
-            let _ = draw.name_tag(top, &label, NameTagOptions::new(true, true, 0xF0));
+            draw::tag_far(draw, top, &format!("{name} {far:.0}m"));
         }
         for c in self.clicked.iter().filter(|_| self.config.secrets) {
-            let [x, y, z] = block(c.at);
-            let color = if c.locked { 0xFFFF5555 } else { 0xFFFFAA00 };
-            edges([x, y, z], [x + 1.0, y + 1.0, z + 1.0], color, &mut lines);
+            draw::cube(c.at, if c.locked { draw::RED } else { draw::AQUA }, &mut lines);
         }
         let marks = &self.marks;
         for &([x, z], blood) in &marks.doors {
@@ -429,31 +427,23 @@ impl World {
                 continue;
             }
             let open = if blood { marks.blood_key } else { marks.wither_keys > 0 };
-            let color = if open { 0xFF55FF55 } else { 0xFFFF5555 };
+            let color = if open { draw::GREEN } else { draw::RED };
             let [x, z] = [f64::from(x), f64::from(z)];
             let (min, max) = ([x - 1.0, 69.0, z - 1.0], [x + 2.0, 73.0, z + 2.0]);
-            edges(min, max, color, &mut lines);
-            faces(min, max, color & 0x00FF_FFFF | 0x5000_0000, &mut quads);
+            draw::outline(min, max, color, &mut lines);
         }
         if let Some(([x, y, z], blood)) = marks.key {
-            let color = if blood { 0xFFFF5555 } else { 0xFF000000 };
+            let color = if blood { draw::RED } else { draw::DARK };
             let (min, max) = ([x - 0.5, y + 1.0, z - 0.5], [x + 0.5, y + 2.0, z + 0.5]);
-            edges(min, max, color, &mut lines);
-            faces(min, max, color & 0x00FF_FFFF | 0x8000_0000, &mut quads);
+            draw::outline_far(min, max, color, &mut lines);
         }
         let now = Instant::now();
         for &(at, back) in marks.pots.iter().filter(|p| p.1 > now && self.config.terracotta) {
             let [x, y, z] = block(at);
-            let label = Text::literal(&format!("{:.1}s", (back - now).as_secs_f32()));
-            let _ = draw.name_tag([x + 0.5, y, z + 0.5], &label, NameTagOptions::new(true, true, 0xF0));
+            draw::tag_far(draw, [x + 0.5, y, z + 0.5], &format!("{:.1}s", (back - now).as_secs_f32()));
         }
         if let Some(t) = &self.ether {
-            let color = if t.ok { 0xFF55FF55 } else { 0xFFFF5555 };
-            let [x, y, z] = block(t.at);
-            edges([x, y, z], [x + 1.0, y + 1.0, z + 1.0], color, &mut lines);
-        }
-        if !quads.is_empty() {
-            let _ = draw.quads(&quads);
+            draw::cube_far(t.at, if t.ok { draw::GREEN } else { draw::RED }, &mut lines);
         }
         if !lines.is_empty() {
             let _ = draw.lines(&lines);
@@ -564,6 +554,7 @@ impl World {
         out += &format!("world2\t{}\t{}\t{}\t{}\n", c.doors, c.ether, c.terracotta, c.mimic);
         out += &format!("world4\t{}\n", c.all_doors);
         out += &format!("world5\t{}\n", c.spring_box);
+        out += &format!("world6\t{}\t{}\n", c.style_name(), c.colors_name());
         for w in &self.saved {
             let [x, y, z] = w.at;
             out += &format!("wp\t{}\t{x}\t{y}\t{z}\n", w.island);
@@ -594,6 +585,14 @@ impl World {
                 ["world5", a] => {
                     if let Ok(spring_box) = a.parse() {
                         self.config.spring_box = spring_box;
+                    }
+                }
+                ["world6", style, colors] => {
+                    if let Some(s) = draw::Style::ALL.iter().find(|s| s.1 == style) {
+                        self.config.style = s.0;
+                    }
+                    if let Some(c) = draw::Colors::ALL.iter().find(|c| c.1 == colors) {
+                        self.config.colors = c.0;
                     }
                 }
                 ["wp", island, x, y, z] => {
@@ -642,9 +641,16 @@ mod tests {
         let mut a = World { island: Island::Hub, ..Default::default() };
         a.command("way 1 2 3");
         a.command("way toggle mobs");
+        a.config.next_style();
+        a.config.next_colors();
         let mut b = World::default();
         b.load(&a.serialize());
         assert_eq!(b.serialize(), a.serialize());
         assert!(!b.config.mobs);
+        assert_eq!((b.config.style, b.config.colors), (draw::Style::Box, draw::Colors::Classic));
+        // A save from before the marker settings keeps the new look.
+        let mut old = World::default();
+        old.load("world5\tfalse");
+        assert_eq!((old.config.style, old.config.colors), (draw::Style::Corners, draw::Colors::Soft));
     }
 }

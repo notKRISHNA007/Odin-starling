@@ -723,6 +723,8 @@ impl Ui {
             BACKDROPS[self.style.backdrop].1
         };
         let faded = |color: u32, alpha: f32| (((color >> 24) as f32 * alpha) as u32) << 24 | (color & 0xFF_FFFF);
+        // The map draws its own background.
+        let background = if i == MAP && !self.editing && self.selected != Some(i) { 0 } else { background };
         // A fading alert takes its background with it.
         let whole = if i == ALERT && !self.editing {
             self.fade.iter().copied().fold(0.0, f32::max)
@@ -735,8 +737,15 @@ impl Ui {
         }
         if i == MAP {
             let left = x + (width - map::SIZE[0] * s) / 2.0;
-            for &([fx, fy, fw, fh], color) in map.iter().flat_map(|m| &m.fills) {
-                draw.fill([left + fx * s, y + fy * s, fw * s, fh * s], color);
+            if let Some(m) = map {
+                for &([fx, fy, fw, fh], color) in m.base.0.iter().chain(&m.fills) {
+                    draw.fill([left + fx * s, y + fy * s, fw * s, fh * s], color);
+                }
+                for (at, text, color) in m.base.1.iter().chain(&m.labels) {
+                    let small = 0.6 * s;
+                    let from = [left + at[0] * s - draw.text_width(text) * small / 2.0, y + (at[1] - 2.4) * s];
+                    draw.text_scaled(text, from, small, *color, true);
+                }
             }
             // Long room names shrink to fit.
             let fit = s.min((width - 4.0 * s) / self.title.1.max(1.0));
@@ -1009,7 +1018,7 @@ pub mod tests {
 
     #[test]
     fn default_boxes_do_not_overlap() {
-        let map = map::View { fills: Vec::new(), title: "Room".into() };
+        let map = map::View { title: "Room".into(), ..Default::default() };
         for screen in [[240.0, 135.0], [320.0, 180.0], [427.0, 240.0], [480.0, 270.0], [640.0, 360.0]] {
             // Place 3 is the editor with nothing live: every box as its sample.
             for place in 0..=KUUDRA {

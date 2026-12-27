@@ -105,6 +105,10 @@ pub enum Action {
     Accent,
     Backdrop,
     Bars,
+    MarkerStyle,
+    MarkerColors,
+    /// A switch of the dungeon map.
+    Map(&'static str),
     Kuudra(&'static str),
     Announce(&'static str),
     Party(&'static str),
@@ -248,7 +252,10 @@ pub fn switch_name(action: Action) -> Option<&'static str> {
         | Action::Extra(name)
         | Action::Kuudra(name)
         | Action::Announce(name)
-        | Action::Party(name) => Some(name),
+        | Action::Party(name)
+        | Action::Map(name) => Some(name),
+        Action::MarkerStyle => Some("marker-style"),
+        Action::MarkerColors => Some("marker-colors"),
         Action::Paul => Some("paul"),
         Action::LowRisk => Some("low-risk"),
         Action::Bars => Some("bars"),

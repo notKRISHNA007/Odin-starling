@@ -1,7 +1,7 @@
 //! Secret waypoints saved per room, in Odin's room coordinates, so Odin
 //! waypoint packs can be imported.
 use crate::data;
-use crate::draw::{self, AQUA, GOLD, RED};
+use crate::draw::{self, AQUA, RED};
 use crate::json::{self, Json};
 use crate::scan::{Frame, Pos};
 use crate::unpack::unpack;
@@ -233,16 +233,27 @@ impl Secrets {
         })
     }
 
-    pub fn draw(&self, draw: &mut dyn WorldDrawContext, room: &str, frame: Frame) {
+    /// Every point is drawn alike; the one looked at, else the nearest, is bolder.
+    pub fn draw(&self, draw: &mut dyn WorldDrawContext, room: &str, frame: Frame, eye: [f64; 3], aimed: Option<Pos>) {
         let mut lines: Vec<WorldLine> = Vec::new();
         for &at in self.trapped.iter().filter(|_| self.trapped_on) {
             // Slightly inside the block, so the secret's box stays visible.
             let min = at.map(f64::from);
             draw::outline(min.map(|v| v + 0.1), min.map(|v| v + 0.9), RED, &mut lines);
         }
-        for p in self.shown(room) {
-            let at = frame.real(p.at);
-            draw::cube(at, if p.kind == Kind::Secret { AQUA } else { GOLD }, &mut lines);
+        let far = |p: Pos| (0..3).map(|i| (draw::middle(p)[i] - eye[i]).powi(2)).sum::<f64>();
+        let points: Vec<(&Point, Pos)> = self.shown(room).map(|p| (p, frame.real(p.at))).collect();
+        let strong = points
+            .iter()
+            .map(|p| p.1)
+            .find(|&at| Some(at) == aimed)
+            .or_else(|| points.iter().map(|p| p.1).min_by(|&a, &b| far(a).total_cmp(&far(b))));
+        for &(p, at) in &points {
+            if Some(at) == strong {
+                draw::cube_strong(at, AQUA, &mut lines);
+            } else {
+                draw::cube(at, AQUA, &mut lines);
+            }
             if !p.label.is_empty() {
                 let mid = draw::middle(at);
                 draw::tag(draw, [mid[0], mid[1] + 1.0, mid[2]], &p.label);

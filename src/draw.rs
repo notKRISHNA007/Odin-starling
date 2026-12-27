@@ -1,26 +1,208 @@
-//! Shared world-space shapes.
-use mod_api::{NameTagOptions, Text, WorldDepth, WorldDrawContext, WorldLine};
+//! Shared world-space shapes and the one look they all have: soft colours with
+//! a fixed meaning, short corner brackets, a faint fill, fading with distance.
+use mod_api::{NameTagOptions, Text, WorldDepth, WorldDrawContext, WorldLine, WorldQuad};
+use std::cell::RefCell;
 
-pub const GREEN: u32 = 0xFF55FF55;
-pub const RED: u32 = 0xFFFF5555;
-pub const GOLD: u32 = 0xFFFFAA00;
-pub const AQUA: u32 = 0xFF55FFFF;
-pub const WHITE: u32 = 0xFFFFFFFF;
-pub const PURPLE: u32 = 0xFFAA00AA;
+/// Go, right.
+pub const GREEN: u32 = 0xFF7FD6A4;
+/// Stop, wrong.
+pub const RED: u32 = 0xFFE57373;
+/// Next, attention.
+pub const GOLD: u32 = 0xFFE8B45A;
+/// Information: waypoints and secrets.
+pub const AQUA: u32 = 0xFF8EC5E8;
+pub const WHITE: u32 = 0xFFE6E6E6;
+pub const PURPLE: u32 = 0xFFB08CD9;
+pub const BLUE: u32 = 0xFF7F9CE0;
+pub const PINK: u32 = 0xFFE09AC8;
+pub const ORANGE: u32 = 0xFFE89A6C;
+pub const YELLOW: u32 = 0xFFE6D77A;
+/// Stands for the black of a wither key, still visible at night.
+pub const DARK: u32 = 0xFF585866;
 
-pub fn line(a: [f64; 3], b: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
-    out.push(WorldLine::new(a, b, color, 2.0, WorldDepth::ThroughWalls));
+/// The neon colour "Classic" shows in place of each soft one.
+const CLASSIC: [(u32, u32); 11] = [
+    (GREEN, 0x55FF55),
+    (RED, 0xFF5555),
+    (GOLD, 0xFFAA00),
+    (AQUA, 0x55FFFF),
+    (WHITE, 0xFFFFFF),
+    (PURPLE, 0xAA00AA),
+    (BLUE, 0x5555FF),
+    (PINK, 0xFF55FF),
+    (ORANGE, 0xFF8800),
+    (YELLOW, 0xFFFF55),
+    (DARK, 0x000000),
+];
+
+/// Full strength up to here, gone at `GONE` blocks.
+const NEAR: f64 = 12.0;
+const GONE: f64 = 48.0;
+/// Name tags show this close, at most `MOST`; the nearest `FEW` always.
+const TAG_RANGE: f64 = 16.0;
+const MOST: usize = 8;
+const FEW: usize = 3;
+/// How much of each edge a corner bracket covers.
+const CORNER: f64 = 0.25;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Style {
+    #[default]
+    Corners,
+    Box,
+    Fill,
 }
 
-pub fn outline(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
-    for a in 0..8usize {
-        for axis in 0..3 {
-            if a >> axis & 1 == 0 {
-                let corner = |bits: usize| std::array::from_fn(|i| if bits >> i & 1 == 0 { min[i] } else { max[i] });
-                line(corner(a), corner(a | 1 << axis), color, out);
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Colors {
+    #[default]
+    Soft,
+    Classic,
+    White,
+}
+
+impl Style {
+    pub const ALL: [(Style, &str); 3] = [(Style::Corners, "Corners"), (Style::Box, "Box"), (Style::Fill, "Fill")];
+}
+
+impl Colors {
+    pub const ALL: [(Colors, &str); 3] = [(Colors::Soft, "Soft"), (Colors::Classic, "Classic"), (Colors::White, "White")];
+}
+
+/// How a box is treated.
+#[derive(Clone, Copy)]
+struct Kind {
+    /// Faint faces, for blocks but not for mobs or large areas.
+    fill: bool,
+    /// Fades and vanishes with distance; markers to walk to do not.
+    fade: bool,
+    strong: bool,
+}
+
+const BLOCK: Kind = Kind { fill: true, fade: true, strong: false };
+
+/// What one frame of the world is drawn with.
+struct Frame {
+    style: Style,
+    colors: Colors,
+    eye: [f64; 3],
+    quads: Vec<WorldQuad>,
+    tags: Vec<(f64, [f64; 3], String)>,
+}
+
+thread_local! {
+    static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
+}
+
+/// Starts a frame. Until `end`, fills and name tags are gathered.
+pub fn begin(style: Style, colors: Colors, eye: [f64; 3]) {
+    FRAME.set(Some(Frame { style, colors, eye, quads: Vec::new(), tags: Vec::new() }));
+}
+
+/// Submits the frame's fills and the name tags worth showing.
+pub fn end(draw: &mut dyn WorldDrawContext) {
+    let Some(mut frame) = FRAME.take() else { return };
+    if !frame.quads.is_empty() {
+        let _ = draw.quads(&frame.quads);
+    }
+    frame.tags.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (i, (far, at, text)) in frame.tags.iter().enumerate() {
+        if i < FEW || (i < MOST && *far <= TAG_RANGE) {
+            tag_far(draw, *at, text);
+        }
+    }
+}
+
+fn settings() -> (Style, Colors, Option<[f64; 3]>) {
+    FRAME.with_borrow(|f| f.as_ref().map_or((Style::Corners, Colors::Soft, None), |f| (f.style, f.colors, Some(f.eye))))
+}
+
+/// The colour as the player chose to see it, at `strength` of its opacity.
+fn paint(color: u32, colors: Colors, strength: f64) -> u32 {
+    let alpha = (f64::from(color >> 24) * strength).round() as u32;
+    let rgb = color & 0x00FF_FFFF;
+    let rgb = match colors {
+        Colors::Soft => rgb,
+        Colors::Classic => CLASSIC.iter().find(|c| c.0 & 0x00FF_FFFF == rgb).map_or(rgb, |c| c.1),
+        Colors::White => WHITE & 0x00FF_FFFF,
+    };
+    alpha << 24 | rgb
+}
+
+/// Distance from the eye to the nearest point of a box.
+fn distance(eye: [f64; 3], min: [f64; 3], max: [f64; 3]) -> f64 {
+    (0..3).map(|i| (eye[i] - eye[i].clamp(min[i], max[i])).powi(2)).sum::<f64>().sqrt()
+}
+
+fn fade(far: f64) -> f64 {
+    ((GONE - far) / (GONE - NEAR)).clamp(0.0, 1.0)
+}
+
+fn segment(a: [f64; 3], b: [f64; 3], color: u32, width: f32, out: &mut Vec<WorldLine>) {
+    out.push(WorldLine::new(a, b, color, width, WorldDepth::ThroughWalls));
+}
+
+fn shape(min: [f64; 3], max: [f64; 3], color: u32, kind: Kind, out: &mut Vec<WorldLine>) {
+    let (style, colors, eye) = settings();
+    let strength = eye.filter(|_| kind.fade).map_or(1.0, |eye| fade(distance(eye, min, max)));
+    if strength < 0.05 {
+        return;
+    }
+    let corner = |bits: usize| -> [f64; 3] { std::array::from_fn(|i| if bits >> i & 1 == 0 { min[i] } else { max[i] }) };
+    let line = paint(color, colors, strength);
+    let width = if kind.strong { 2.5 } else { 1.5 };
+    if style != Style::Fill {
+        for a in 0..8usize {
+            for axis in 0..3 {
+                let (from, to) = (corner(a), corner(a ^ 1 << axis));
+                if style == Style::Corners {
+                    let mut end = from;
+                    end[axis] += (to[axis] - from[axis]) * CORNER;
+                    segment(from, end, line, width, out);
+                } else if a >> axis & 1 == 0 {
+                    segment(from, to, line, width, out);
+                }
             }
         }
     }
+    // Faces: the whole look in "Fill", a faint hint under corners on blocks.
+    let alpha = match style {
+        Style::Fill => 0.28,
+        Style::Corners if kind.fill => 0.10,
+        _ => return,
+    };
+    let color = paint(color, colors, strength * alpha * if kind.strong { 2.0 } else { 1.0 });
+    FRAME.with_borrow_mut(|frame| {
+        let Some(frame) = frame else { return };
+        for face in [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]] {
+            frame.quads.push(WorldQuad::new(face.map(corner), color, WorldDepth::ThroughWalls));
+        }
+    });
+}
+
+/// A free line: paths, beams and rings. It does not fade.
+pub fn line(a: [f64; 3], b: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
+    segment(a, b, paint(color, settings().1, 1.0), 1.5, out);
+}
+
+/// A block-like box.
+pub fn outline(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
+    shape(min, max, color, BLOCK, out);
+}
+
+/// A box that is seen from any distance, such as a place to walk to.
+pub fn outline_far(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
+    shape(min, max, color, Kind { fade: false, ..BLOCK }, out);
+}
+
+/// Round a mob or a large area: never filled under corners.
+pub fn mob(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
+    shape(min, max, color, Kind { fill: false, ..BLOCK }, out);
+}
+
+/// `mob`, seen from any distance.
+pub fn mob_far(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
+    shape(min, max, color, Kind { fill: false, fade: false, strong: false }, out);
 }
 
 pub fn cube(p: [i32; 3], color: u32, out: &mut Vec<WorldLine>) {
@@ -28,10 +210,120 @@ pub fn cube(p: [i32; 3], color: u32, out: &mut Vec<WorldLine>) {
     outline(min, min.map(|v| v + 1.0), color, out);
 }
 
+pub fn cube_far(p: [i32; 3], color: u32, out: &mut Vec<WorldLine>) {
+    let min = p.map(f64::from);
+    outline_far(min, min.map(|v| v + 1.0), color, out);
+}
+
+/// The block being looked at, or the next one to get: bolder.
+pub fn cube_strong(p: [i32; 3], color: u32, out: &mut Vec<WorldLine>) {
+    let min = p.map(f64::from);
+    shape(min, min.map(|v| v + 1.0), color, Kind { strong: true, ..BLOCK }, out);
+}
+
 pub fn middle(p: [i32; 3]) -> [f64; 3] {
     p.map(|v| f64::from(v) + 0.5)
 }
 
+/// A name tag that shows only when it is among the near ones.
 pub fn tag(draw: &mut dyn WorldDrawContext, at: [f64; 3], text: &str) {
+    let queued = FRAME.with_borrow_mut(|frame| {
+        let Some(frame) = frame else { return false };
+        frame.tags.push((distance(frame.eye, at, at), at, text.into()));
+        true
+    });
+    if !queued {
+        tag_far(draw, at, text);
+    }
+}
+
+/// A name tag that always shows.
+pub fn tag_far(draw: &mut dyn WorldDrawContext, at: [f64; 3], text: &str) {
     let _ = draw.name_tag(at, &Text::literal(text), NameTagOptions::new(true, true, 0xF0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        quads: usize,
+        tags: Vec<[f64; 3]>,
+    }
+
+    impl WorldDrawContext for Fake {
+        fn draw_text_mesh(&mut self, _: mod_api::TextMeshRef, _: [f64; 3], _: [f32; 12], _: u32) -> Result<f32, mod_api::DrawError> {
+            Ok(0.0)
+        }
+        fn quads(&mut self, quads: &[WorldQuad]) -> Result<(), mod_api::DrawError> {
+            self.quads += quads.len();
+            Ok(())
+        }
+        fn name_tag(&mut self, at: [f64; 3], _: &Text, _: NameTagOptions) -> Result<(), mod_api::DrawError> {
+            self.tags.push(at);
+            Ok(())
+        }
+    }
+
+    fn boxed(style: Style, colors: Colors, at: f64, f: fn([f64; 3], [f64; 3], u32, &mut Vec<WorldLine>)) -> (Vec<WorldLine>, usize) {
+        begin(style, colors, [0.0; 3]);
+        let mut lines = Vec::new();
+        f([at, 0.0, 0.0], [at + 1.0, 1.0, 1.0], GREEN, &mut lines);
+        let mut fake = Fake::default();
+        end(&mut fake);
+        (lines, fake.quads)
+    }
+
+    #[test]
+    fn corners_are_short_and_blocks_are_faintly_filled() {
+        let (lines, quads) = boxed(Style::Corners, Colors::Soft, 2.0, outline);
+        assert_eq!((lines.len(), quads), (24, 6));
+        for l in &lines {
+            let long: f64 = (0..3).map(|i| (l.to[i] - l.from[i]).abs()).sum();
+            assert!((long - 0.25).abs() < 1e-9);
+            // Every bracket starts at a corner and stays inside the box.
+            assert!(l.from[0] == 2.0 || l.from[0] == 3.0);
+            assert!((2.0..=3.0).contains(&l.to[0]) && (0.0..=1.0).contains(&l.to[1]));
+            assert_eq!((l.color, l.width), (GREEN, 1.5));
+        }
+        assert_eq!(boxed(Style::Corners, Colors::Soft, 2.0, mob).1, 0);
+        let (lines, quads) = boxed(Style::Box, Colors::Soft, 2.0, outline);
+        assert_eq!((lines.len(), quads), (12, 0));
+        let (lines, quads) = boxed(Style::Fill, Colors::Soft, 2.0, mob);
+        assert_eq!((lines.len(), quads), (0, 6));
+    }
+
+    #[test]
+    fn boxes_fade_and_vanish_with_distance() {
+        assert_eq!(boxed(Style::Corners, Colors::Soft, 12.0, outline).0[0].color, GREEN);
+        assert_eq!(boxed(Style::Corners, Colors::Soft, 30.0, outline).0[0].color >> 24, 0x80);
+        let (lines, quads) = boxed(Style::Corners, Colors::Soft, 48.0, outline);
+        assert_eq!((lines.len(), quads), (0, 0));
+        assert_eq!(boxed(Style::Corners, Colors::Soft, 90.0, outline_far).0[0].color, GREEN);
+    }
+
+    #[test]
+    fn colours_can_be_classic_or_white() {
+        assert_eq!(boxed(Style::Box, Colors::Classic, 0.0, outline).0[0].color, 0xFF55FF55);
+        assert_eq!(boxed(Style::Box, Colors::White, 0.0, outline).0[0].color, WHITE);
+    }
+
+    #[test]
+    fn only_near_tags_show() {
+        let shown = |places: &[f64]| {
+            begin(Style::Corners, Colors::Soft, [0.0; 3]);
+            let mut fake = Fake::default();
+            for &x in places {
+                tag(&mut fake, [x, 0.0, 0.0], "a");
+            }
+            assert!(fake.tags.is_empty());
+            end(&mut fake);
+            fake.tags.iter().map(|t| t[0]).collect::<Vec<_>>()
+        };
+        // The nearest few show even when all are far.
+        assert_eq!(shown(&[50.0, 20.0, 40.0, 30.0]), [20.0, 30.0, 40.0]);
+        assert_eq!(shown(&[1.0, 2.0, 3.0, 4.0, 30.0]), [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(shown(&[1.0; 20]).len(), MOST);
+    }
 }

@@ -247,6 +247,7 @@ struct State {
     own: Option<(String, u32)>,
     sim: termsim::Sim,
     map: Option<map::View>,
+    map_marks: map::Map,
     /// The player's block, for commands.
     here: Option<[i32; 3]>,
     /// Play the alert sound on the next tick.
@@ -387,6 +388,8 @@ impl State {
             }
             Tab::Dungeon => {
                 let mut rows = widgets(&menu::DUNGEON);
+                rows.push(switch("Secrets on map", self.map_marks.secrets, Action::Map("map-secrets")));
+                rows.push(switch("Names on map", self.map_marks.names, Action::Map("map-names")));
                 rows.push(switch("Paul +10", self.dungeon.paul, Action::Paul));
                 rows.push(button("Terminal sim".into(), Action::Sim));
                 rows
@@ -398,6 +401,10 @@ impl State {
                     c.spring_box,
                 ];
                 std::iter::once(switch("Low-risk mode", self.low_risk, Action::LowRisk))
+                    .chain([
+                        button(format!("Marker style: {}", c.style_name()), Action::MarkerStyle),
+                        button(format!("Marker colours: {}", c.colors_name()), Action::MarkerColors),
+                    ])
                     .chain(menu::WORLD.iter().zip(on).map(|(&(name, label), on)| switch(label, on, Action::World(name))))
                     .collect()
             }
@@ -611,6 +618,20 @@ impl State {
             Action::Backdrop => {
                 self.ui.style.backdrop = (self.ui.style.backdrop + 1) % ui::BACKDROPS.len();
                 self.ui.dirty = true;
+            }
+            Action::MarkerStyle => {
+                self.world.config.next_style();
+                self.world.dirty = true;
+            }
+            Action::MarkerColors => {
+                self.world.config.next_colors();
+                self.world.dirty = true;
+            }
+            Action::Map(name) => {
+                if let Some(flag) = self.map_marks.flag(name) {
+                    *flag = !*flag;
+                    self.dirty = true;
+                }
             }
             Action::Bars => {
                 self.ui.style.bars = !self.ui.style.bars;
@@ -836,14 +857,37 @@ impl State {
             self.important(&message, 2);
             self.chime = true;
         }
+        if self.ticks % 10 == 0 && clearing && self.ui.enabled("map") {
+            let own = self.own.as_ref().map_or("", |o| o.0.as_str());
+            self.map_marks.find(host, level, &self.dungeon.team, own);
+        }
         if self.ticks % 4 == 0 {
             let yaw = entity.rotation(host).map_or(0.0, |r| r[0]);
             let found = self
                 .room
                 .filter(|(.., seen)| seen.elapsed() < Duration::from_secs(2))
                 .map(|(found, max, _)| (found, max));
-            self.map = (clearing && !self.scan.rooms.is_empty())
-                .then(|| map::view(&self.scan, at, yaw, found));
+            self.map = None;
+            if clearing && !self.scan.rooms.is_empty() {
+                let own = self.own.as_ref().map_or("", |o| o.0.as_str());
+                let mates = self.map_marks.mates(host, &self.dungeon.team, own);
+                let cell_room = |p: [f64; 3]| rooms::cell(p[0], p[2]).and_then(|c| self.scan.at(c));
+                let seen: Vec<Option<usize>> = mates.iter().map(|m| m.at.and_then(cell_room)).collect();
+                let starred: Vec<usize> = self.world.starred(host).into_iter().filter_map(cell_room).collect();
+                let facts = map::Facts {
+                    ticks: self.ticks,
+                    puzzles: &self.dungeon.puzzles,
+                    blood_done: self.dungeon.watcher_done(),
+                    percent: self.dungeon.cleared_percent,
+                    here: cell_room(at),
+                    secrets: found,
+                    mates: &seen,
+                    starred: &starred,
+                };
+                self.map_marks.update(&mut self.scan, &facts);
+                let floor = &self.dungeon.floor;
+                self.map = Some(self.map_marks.view(&self.scan, floor, at, yaw, found, &mates));
+            }
         }
     }
 
@@ -910,6 +954,7 @@ impl State {
             let data = self.ui.serialize() + &self.splits.serialize() + &self.world.serialize() + &self.solvers.serialize() + &paul
                 + &self.flags() + &self.secrets.serialize()
                 + &self.sim.serialize()
+                + &self.map_marks.serialize()
                 + &self.extras.serialize()
                 + &self.kuudra.serialize() + &self.tracker.serialize()
                 + &self.announce.serialize() + &self.actions.serialize()
@@ -972,6 +1017,7 @@ impl State {
         self.beams.clear();
         self.hidden.ids.clear();
         self.map = None;
+        self.map_marks.reset();
         self.saves = Default::default();
         self.ticks_boss = Default::default();
         self.terminals = Default::default();
@@ -995,6 +1041,7 @@ impl State {
         self.solvers.load(data);
         self.secrets.load(data);
         self.sim.load(data);
+        self.map_marks.load(data);
         self.extras.load(data);
         self.kuudra.load(data);
         self.tracker.load(data);
@@ -1699,6 +1746,7 @@ impl Hooks for OdinPort {
         }
         let State { beams, ticks, .. } = &mut *s;
         beams.expire(*ticks);
+        s.world.map_wants_stars = s.ui.enabled("map");
         let State { world, location, dungeon, gear, ticks, announce, .. } = &mut *s;
         let had_mimic = dungeon.mimic;
         world.tell_mimic = announce.live("a-mimic");
@@ -1931,6 +1979,10 @@ impl Hooks for OdinPort {
     fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
         let s = lock(&self.state);
         if s.location.in_skyblock {
+            // Fills and name tags are gathered and picked by distance from the eye.
+            let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
+            let eye = feet.map_or([0.0; 3], |[x, y, z]| [x, y + 1.62, z]);
+            draw::begin(s.world.config.style, s.world.config.colors, eye);
             s.world.draw(host, event.view.partial_tick, &mut *event.draw);
             let height = f64::from(s.spring.blocks());
             if s.world.config.spring_box && height > 0.0 {
@@ -1938,7 +1990,7 @@ impl Hooks for OdinPort {
                 if let Some([x, y, z]) = feet {
                     let mut lines = Vec::new();
                     let min = [x, y + height, z];
-                    draw::outline(min, min.map(|v| v + 1.0), draw::RED, &mut lines);
+                    draw::outline_far(min, min.map(|v| v + 1.0), draw::AQUA, &mut lines);
                     let _ = event.draw.lines(&lines);
                 }
             }
@@ -1951,7 +2003,7 @@ impl Hooks for OdinPort {
                     s.puzzles.draw(&mut *event.draw, [x, y + 1.62, z]);
                 }
                 if let Some((name, frame)) = s.room() {
-                    s.secrets.draw(&mut *event.draw, name, frame);
+                    s.secrets.draw(&mut *event.draw, name, frame, eye, s.world.aimed());
                 }
                 s.boss.draw(&mut *event.draw);
             }
@@ -1959,6 +2011,7 @@ impl Hooks for OdinPort {
                 let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
                 s.kuudra.draw(host, &mut *event.draw, feet);
             }
+            draw::end(&mut *event.draw);
         }
     }
 

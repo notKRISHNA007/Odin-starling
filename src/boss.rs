@@ -66,7 +66,7 @@ struct Dragon {
 
 const DRAGONS: [Dragon; 5] = [
     Dragon { name: "Red", color: RED, spawn: [27, 14, 59], flames: [27.0, 59.0], min: [14.5, 13.0, 45.5], max: [39.5, 28.0, 70.5] },
-    Dragon { name: "Orange", color: GOLD, spawn: [85, 14, 56], flames: [85.0, 56.0], min: [72.0, 8.0, 47.0], max: [102.0, 28.0, 77.0] },
+    Dragon { name: "Orange", color: draw::ORANGE, spawn: [85, 14, 56], flames: [85.0, 56.0], min: [72.0, 8.0, 47.0], max: [102.0, 28.0, 77.0] },
     Dragon { name: "Green", color: GREEN, spawn: [27, 14, 94], flames: [26.0, 94.0], min: [7.0, 8.0, 80.0], max: [37.0, 28.0, 110.0] },
     Dragon { name: "Blue", color: AQUA, spawn: [84, 14, 94], flames: [85.0, 94.0], min: [71.5, 13.0, 82.5], max: [96.5, 26.0, 107.5] },
     Dragon { name: "Purple", color: draw::PURPLE, spawn: [56, 14, 125], flames: [56.0, 125.0], min: [45.5, 13.0, 113.5], max: [68.5, 23.0, 136.5] },
@@ -76,8 +76,8 @@ const DRAGONS: [Dragon; 5] = [
 const RELICS: [(&str, &str, [i32; 3], u32); 5] = [
     ("GREEN_KING_RELIC", "Green", [49, 7, 44], GREEN),
     ("PURPLE_KING_RELIC", "Purple", [54, 7, 41], draw::PURPLE),
-    ("BLUE_KING_RELIC", "Blue", [59, 7, 44], 0xFF5555FF),
-    ("ORANGE_KING_RELIC", "Orange", [57, 7, 42], GOLD),
+    ("BLUE_KING_RELIC", "Blue", [59, 7, 44], draw::BLUE),
+    ("ORANGE_KING_RELIC", "Orange", [57, 7, 42], draw::ORANGE),
     ("RED_KING_RELIC", "Red", [51, 7, 42], RED),
 ];
 
@@ -475,29 +475,29 @@ impl Boss {
         let mut lines: Vec<WorldLine> = Vec::new();
         for &(at, clicks) in &self.align {
             let color = if clicks < 3 { "§a" } else if clicks < 5 { "§6" } else { "§c" };
-            draw::tag(draw, draw::middle(at), &format!("{color}{clicks}"));
+            draw::tag_far(draw, draw::middle(at), &format!("{color}{clicks}"));
         }
         if self.config.dragons && self.m7() {
             for (d, since) in DRAGONS.iter().zip(self.spawning) {
                 if since.is_some_and(|t| t.elapsed().as_secs_f32() < 5.0) {
-                    draw::outline(d.min, d.max, d.color, &mut lines);
-                    draw::tag(draw, draw::middle(d.spawn), d.name);
+                    draw::mob_far(d.min, d.max, d.color, &mut lines);
+                    draw::tag_far(draw, draw::middle(d.spawn), d.name);
                 }
             }
             for &([x, y, z], health) in &self.health {
-                draw::tag(draw, [x, y + 1.0, z], &format!("{:.0}M", health / 1e6));
+                draw::tag_far(draw, [x, y + 1.0, z], &format!("{:.0}M", health / 1e6));
             }
         }
         if let Some((_, name, at, color)) = self.relic.filter(|_| self.config.relics).map(|i| RELICS[i]) {
-            draw::cube(at, color, &mut lines);
+            draw::cube_far(at, color, &mut lines);
             let mid = draw::middle(at);
             draw::line(mid, [mid[0], mid[1] + 30.0, mid[2]], color, &mut lines);
-            draw::tag(draw, [mid[0], mid[1] + 1.5, mid[2]], name);
+            draw::tag_far(draw, [mid[0], mid[1] + 1.5, mid[2]], name);
         }
         for &([x, y, z], left) in &self.camp {
             let color = if left > 1.5 { GREEN } else if left > 0.5 { GOLD } else if left > 0.0 { RED } else { AQUA };
-            draw::outline([x - 0.5, y + 1.5, z - 0.5], [x + 0.5, y + 2.5, z + 0.5], color, &mut lines);
-            draw::tag(draw, [x, y + 3.0, z], &format!("{:.1}s", left.max(0.0)));
+            draw::outline_far([x - 0.5, y + 1.5, z - 0.5], [x + 0.5, y + 2.5, z + 0.5], color, &mut lines);
+            draw::tag_far(draw, [x, y + 3.0, z], &format!("{:.1}s", left.max(0.0)));
         }
         if !lines.is_empty() {
             let _ = draw.lines(&lines);

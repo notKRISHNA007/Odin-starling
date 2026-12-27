@@ -94,7 +94,7 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
         },
         "lobby" => optional("Lobby", &loc.lobby),
         "chests" if matches!(loc.island, Island::Dungeon | Island::DungeonHub) => d.chests.map_or(Vec::new(), |n| {
-            vec![vec![("Chests: ".into(), 0xFFFFAA00), (n.to_string(), 0xFF55FF55)]]
+            vec![vec![("Chests: ".into(), GRAY), (n.to_string(), WHITE)]]
         }),
         "saves" => d
             .saves

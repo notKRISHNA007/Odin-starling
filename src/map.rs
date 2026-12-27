@@ -1,172 +1,550 @@
-//! A small dungeon map drawn from the scanned rooms. Only rooms walked into
-//! are shown, plus a grey hint behind each of their doors.
-use crate::scan::{DoorKind, Scanner};
+//! A dungeon map that reads like the game's own: rooms joined into their
+//! shape, door stubs, checks and crosses. The real map picture cannot be read
+//! by a mod, so it shows only what the mod knows. A room is explored once you
+//! or a teammate was in it.
+//!
+//! White check: cleared. Green check: cleared with all secrets, or with none
+//! to find. Your own room is always settled; a teammate's room is only marked
+//! when nothing else can explain it.
+use crate::dungeon::{Puzzle, Teammate};
+use crate::scan::{DoorKind, Room, Scanner};
+use mod_api::{ClientHost, EntityRef, LevelRef};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::ControlFlow;
+use std::sync::Arc;
 
-const CELL: f32 = 11.0;
-const GAP: f32 = 2.0;
+const CELL: f32 = 12.0;
+const GAP: f32 = 3.0;
+const PITCH: f32 = CELL + GAP;
 /// How wide a door is drawn.
 const DOOR: f32 = 4.0;
-const HINT: u32 = 0xFF50_5050;
-const NOSE: u32 = 0xFFFF_FF55;
-const NORMAL_DOOR: u32 = 0xFFC8_9060;
-const WITHER_DOOR: u32 = 0xFFB8_B8B8;
-const BLOOD_DOOR: u32 = 0xFFFF_3030;
+/// Wither and blood doors are wider, to be seen at a glance.
+const LOCK: f32 = 6.0;
+const PAD: f32 = 3.0;
+const INNER: f32 = 6.0 * PITCH - GAP;
 /// Width and height in GUI pixels at scale 1, with a line for the room name.
-pub const SIZE: [f32; 2] = [6.0 * (CELL + GAP) + 1.0, 6.0 * (CELL + GAP) + 11.0];
+pub const SIZE: [f32; 2] = [INNER + 2.0 * PAD, INNER + 2.0 * PAD + 10.0];
+
+// The colours of the game's map.
+const ENTRANCE: u32 = 0xFF00_7C00;
+const NORMAL: u32 = 0xFF72_431B;
+const UNKNOWN: u32 = 0xFF41_4141;
+const FAIRY: u32 = 0xFFF2_7FA5;
+const PUZZLE: u32 = 0xFFB2_4CD8;
+const TRAP: u32 = 0xFFD8_7F33;
+const BLOOD: u32 = 0xFFFF_0000;
+const MINIBOSS: u32 = 0xFFE5_E533;
+const LOCKED: u32 = 0xFF0D_0D0D;
+
+/// Round the black of a wither door, so it shows on the dark background.
+const RIM: u32 = 0xFFE0_E0E0;
+const BACK: u32 = 0x9838_3840;
+const BORDER: u32 = 0xFF8C_8C96;
+const SHADE: u32 = 0xF008_0808;
+const QUESTION: u32 = 0xFFC8_C8C8;
+const DONE: u32 = 0xFFFF_FFFF;
+const FULL: u32 = 0xFF33_FF33;
+const CROSS: u32 = 0xFFFF_2020;
+
+/// Ticks between a rise of "Cleared" and giving it to a room.
+const SETTLE: u32 = 40;
+/// A puzzle or the blood room finishing this close to a rise explains it.
+const EXPLAINS: u32 = 60;
+/// Ticks in a room before its mobs are surely loaded and a rise can be its own.
+const INSIDE: u32 = 20;
+/// Ticks in a room before the action bar's count is surely its own.
+const ARRIVED: u32 = 40;
+/// Players stand between these, on every floor.
+const AREA: [[f64; 3]; 2] = [[-201.0, 0.0, -201.0], [-9.0, 256.0, -9.0]];
+
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
+pub enum Mark {
+    /// Cleared.
+    White,
+    /// Cleared with all its secrets.
+    Green,
+    Failed,
+}
 
 /// Rectangles to fill, relative to the map's corner.
+pub type Fill = ([f32; 4], u32);
+/// Small text: its middle, what it says and its colour.
+pub type Label = ([f32; 2], String, u32);
+
 #[derive(Default)]
 pub struct View {
-    pub fills: Vec<([f32; 4], u32)>,
+    /// Rooms and doors, shared until something on them changes.
+    pub base: Arc<(Vec<Fill>, Vec<Label>)>,
+    /// The players, over them.
+    pub fills: Vec<Fill>,
+    pub labels: Vec<Label>,
     pub title: String,
 }
 
+/// A living teammate: where they stand, if seen, and how to draw them.
+#[derive(Clone, Debug)]
+pub struct Mate {
+    pub at: Option<[f64; 3]>,
+    pub color: u32,
+    pub initial: String,
+}
+
+/// What this tick knows about the run.
+pub struct Facts<'a> {
+    pub ticks: u32,
+    pub puzzles: &'a [Puzzle],
+    /// The Watcher has let the party pass.
+    pub blood_done: bool,
+    /// "Cleared: NN%" on the sidebar.
+    pub percent: u64,
+    /// The room the player stands in.
+    pub here: Option<usize>,
+    /// The action bar's "found/max", when seen just now.
+    pub secrets: Option<(u64, u64)>,
+    /// Each living teammate's room; `None` when they cannot be seen.
+    pub mates: &'a [Option<usize>],
+    /// Rooms with a starred mob left.
+    pub starred: &'a [usize],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Known {
+    cleared: bool,
+    failed: bool,
+    /// Secrets found when last in it.
+    found: Option<u64>,
+    had_starred: bool,
+    /// You were in it around a clear that could not be given yet: settled by
+    /// the next rise, or on the next visit with no starred mob left.
+    waiting: bool,
+}
+
+/// A rise of "Cleared" waiting to settle: when, and who stood where.
+struct Rise {
+    at: u32,
+    mine: Option<usize>,
+    mates: Vec<Option<usize>>,
+}
+
+pub struct Map {
+    /// "Secrets on map".
+    pub secrets: bool,
+    /// "Names on map".
+    pub names: bool,
+    /// By the scanner's room index.
+    known: Vec<Known>,
+    /// Teammates' entities, by name.
+    bodies: Vec<(String, EntityRef)>,
+    percent: Option<u64>,
+    rise: Option<Rise>,
+    explained: Option<u32>,
+    /// The player's room and when they walked in.
+    here: (Option<usize>, u32),
+    drawn: (u64, Arc<(Vec<Fill>, Vec<Label>)>),
+}
+
+impl Default for Map {
+    fn default() -> Self {
+        Self {
+            secrets: true,
+            names: false,
+            known: Vec::new(),
+            bodies: Vec::new(),
+            percent: None,
+            rise: None,
+            explained: None,
+            here: (None, 0),
+            drawn: Default::default(),
+        }
+    }
+}
+
+/// Rooms never cleared by the "Cleared" number: they say so themselves.
+fn own_rule(kind: &str) -> bool {
+    matches!(kind, "ENTRANCE" | "FAIRY" | "BLOOD" | "PUZZLE")
+}
+
 fn color(kind: &str) -> u32 {
-    let rgb = match kind {
-        "ENTRANCE" => 0x1E9E3C,
-        "BLOOD" => 0xD02020,
-        "FAIRY" => 0xE060C0,
-        "PUZZLE" => 0x9040C0,
-        "TRAP" => 0xD07020,
-        "CHAMPION" => 0xD0C020,
-        _ => 0x8A5A30,
-    };
-    0xFF00_0000 | rgb
+    match kind {
+        "ENTRANCE" => ENTRANCE,
+        "BLOOD" => BLOOD,
+        "FAIRY" => FAIRY,
+        "PUZZLE" => PUZZLE,
+        "TRAP" => TRAP,
+        "CHAMPION" => MINIBOSS,
+        _ => NORMAL,
+    }
 }
 
-/// World position to a point on the map. Rooms are 31 blocks, gaps 1.
-fn point(v: f64) -> f32 {
-    ((v + 201.0) / 32.0).clamp(0.0, 6.0) as f32 * (CELL + GAP)
+/// The tab list calls both Blaze rooms by one name.
+fn is_puzzle(room: &str, puzzle: &str) -> bool {
+    room == puzzle || (puzzle == "Higher Or Lower" && matches!(room, "Higher Blaze" | "Lower Blaze"))
 }
 
-/// `yaw` is the player's, in degrees; `found` the room's secrets so far.
-pub fn view(scan: &Scanner, player: [f64; 3], yaw: f32, found: Option<(u64, u64)>) -> View {
-    let mut fills = Vec::new();
-    let at = |c: i32| c as f32 * (CELL + GAP) + 1.0;
-    let visited = |cell| scan.at(cell).is_some_and(|i| scan.rooms[i].visited);
-    for (i, room) in scan.rooms.iter().enumerate().filter(|r| r.1.visited) {
-        let paint = color(room.def.kind);
-        for &[x, z] in &room.cells {
-            fills.push(([at(x), at(z), CELL, CELL], paint));
-            // Fill the gaps between cells of the same room.
-            if x < 5 && scan.at([x + 1, z]) == Some(i) {
-                fills.push(([at(x) + CELL, at(z), GAP, CELL], paint));
-            }
-            if z < 5 && scan.at([x, z + 1]) == Some(i) {
-                fills.push(([at(x), at(z) + CELL, CELL, GAP], paint));
+/// Columns and rows of a floor's dungeon.
+fn extent(floor: &str) -> [i32; 2] {
+    match floor.get(floor.len().saturating_sub(1)..).unwrap_or("") {
+        "E" => [4, 4],
+        "1" => [4, 5],
+        "2" | "3" => [5, 5],
+        "4" => [6, 5],
+        _ => [6, 6],
+    }
+}
+
+/// Where cell 0's corner is, so that smaller floors sit in the middle.
+fn origin(scan: &Scanner, floor: &str) -> [f32; 2] {
+    let size = extent(floor);
+    [0, 1].map(|i| {
+        let used = scan.rooms.iter().flat_map(|r| &r.cells).map(|c| c[i] + 1).max().unwrap_or(0);
+        PAD + (6 - used.max(size[i])) as f32 * PITCH / 2.0
+    })
+}
+
+impl Map {
+    pub fn flag(&mut self, name: &str) -> Option<&mut bool> {
+        match name {
+            "map-secrets" => Some(&mut self.secrets),
+            "map-names" => Some(&mut self.names),
+            _ => None,
+        }
+    }
+
+    pub fn serialize(&self) -> String {
+        format!("mapopt\t{}\t{}\n", self.secrets, self.names)
+    }
+
+    pub fn load(&mut self, data: &str) {
+        for line in data.lines() {
+            if let ["mapopt", a, b] = line.split('\t').collect::<Vec<_>>()[..] {
+                if let (Ok(secrets), Ok(names)) = (a.parse(), b.parse()) {
+                    (self.secrets, self.names) = (secrets, names);
+                }
             }
         }
     }
-    let doors = || scan.doors.iter().filter(|d| d.cells.into_iter().any(visited));
-    // Just the cell a door leads to: nothing of the room's kind or shape.
-    for door in doors() {
-        for [x, z] in door.cells.into_iter().filter(|&c| !visited(c)) {
-            fills.push(([at(x), at(z), CELL, CELL], HINT));
+
+    /// A new run: only the settings stay.
+    pub fn reset(&mut self) {
+        *self = Self { secrets: self.secrets, names: self.names, ..Default::default() };
+    }
+
+    /// Looks for the teammates among the players the client knows.
+    pub fn find(&mut self, host: &dyn ClientHost, level: LevelRef, team: &[Teammate], own: &str) {
+        let wanted = team.iter().filter(|t| !t.dead && t.name != own).count();
+        self.bodies.clear();
+        if wanted == 0 {
+            return;
+        }
+        let _ = level.visit_entities_in(host, AREA[0], AREA[1], &mut |e| {
+            if e.kind(host).and_then(|k| k.id(host)).is_some_and(|id| id == "minecraft:player") {
+                if let Some(name) = e.name(host).filter(|n| n != own && team.iter().any(|t| t.name == *n)) {
+                    self.bodies.push((name, e));
+                }
+            }
+            if self.bodies.len() < wanted { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+        });
+    }
+
+    /// The living teammates, where the last search can still see them.
+    pub fn mates(&self, host: &dyn ClientHost, team: &[Teammate], own: &str) -> Vec<Mate> {
+        team.iter()
+            .filter(|t| !t.dead && t.name != own)
+            .map(|t| Mate {
+                at: self.bodies.iter().find(|b| b.0 == t.name).and_then(|b| b.1.position(host)),
+                color: crate::leap::color(&t.class),
+                initial: t.name.chars().take(1).collect(),
+            })
+            .collect()
+    }
+
+    /// Marks rooms from what is known now, and counts teammates' rooms as seen.
+    pub fn update(&mut self, scan: &mut Scanner, facts: &Facts) {
+        self.known.resize(scan.rooms.len(), Known::default());
+        let ticks = facts.ticks;
+        let left = |i: usize| facts.starred.contains(&i);
+        for &i in facts.starred {
+            self.known[i].had_starred = true;
+        }
+        if self.here.0 != facts.here {
+            // Its mobs are dead, but the number has not moved for it yet.
+            if let Some(i) = self.here.0 {
+                if self.known[i].had_starred && !left(i) && !self.known[i].cleared {
+                    self.known[i].waiting = true;
+                }
+            }
+            self.here = (facts.here, ticks);
+        }
+        let inside = ticks.wrapping_sub(self.here.1);
+        for &i in facts.mates.iter().flatten() {
+            scan.rooms[i].visited = true;
+        }
+        // The tab list and the Watcher say it, wherever the room is.
+        for (i, room) in scan.rooms.iter_mut().enumerate() {
+            let puzzle = facts.puzzles.iter().find(|p| is_puzzle(room.def.name, &p.name)).map(|p| p.mark);
+            let done = puzzle == Some('✔') || (facts.blood_done && room.def.kind == "BLOOD");
+            self.known[i].failed = puzzle == Some('✖');
+            if done && !self.known[i].cleared {
+                self.known[i].cleared = true;
+                self.explained = Some(ticks);
+            }
+            room.visited |= done || self.known[i].failed;
+        }
+        if let (Some(i), Some((found, max))) = (facts.here, facts.secrets) {
+            if inside >= ARRIVED && max == u64::from(scan.rooms[i].def.secrets) && max > 0 {
+                self.known[i].found = Some(found.min(max));
+            }
+        }
+        // Back in a room that was left unsettled.
+        if let Some(i) = facts.here {
+            if inside >= ARRIVED && self.known[i].waiting && !left(i) {
+                self.clear(i);
+            }
+        }
+        // A rejoined run jumps from nothing to a lot; that is no single room.
+        if self.percent.is_some_and(|old| facts.percent > old && (old > 0 || facts.percent <= 15)) {
+            let mine = facts.here.filter(|_| inside >= INSIDE);
+            self.rise = Some(Rise { at: ticks, mine, mates: facts.mates.to_vec() });
+        }
+        self.percent = Some(facts.percent);
+        if let Some(rise) = self.rise.take_if(|r| ticks.wrapping_sub(r.at) >= SETTLE) {
+            if self.explained.is_none_or(|e| e.abs_diff(rise.at) > EXPLAINS) {
+                self.settle(scan, facts.starred, rise);
+            }
         }
     }
-    for door in doors() {
-        let [[x, z], other] = door.cells;
-        let inset = (CELL - DOOR) / 2.0;
-        let rect = if other[0] != x {
-            [at(x) + CELL, at(z) + inset, GAP, DOOR]
-        } else {
-            [at(x) + inset, at(z) + CELL, DOOR, GAP]
-        };
-        let paint = match door.kind {
-            DoorKind::Normal => NORMAL_DOOR,
-            DoorKind::Wither => WITHER_DOOR,
-            DoorKind::Blood => BLOOD_DOOR,
-        };
-        fills.push((rect, paint));
+
+    fn clear(&mut self, room: usize) {
+        self.known[room].cleared = true;
+        self.known[room].waiting = false;
     }
-    let [x, y] = [point(player[0]), point(player[2])];
-    // A dot with a nose: yaw 0 faces +z, down on the map, and turns towards -x.
+
+    /// Gives a rise of "Cleared" to a room.
+    fn settle(&mut self, scan: &Scanner, starred: &[usize], rise: Rise) {
+        let open = |i: &usize| !self.known[*i].cleared && !own_rule(scan.rooms[*i].def.kind);
+        let fits = |i: &usize| open(i) && !starred.contains(i);
+        // Yours, when nothing in it is left to kill.
+        if let Some(i) = rise.mine.filter(fits) {
+            return self.clear(i);
+        }
+        let mut theirs: Vec<usize> = rise.mates.iter().flatten().copied().filter(fits).collect();
+        theirs.sort_unstable();
+        theirs.dedup();
+        let waiting: Vec<usize> = (0..self.known.len()).filter(|i| self.known[*i].waiting && fits(i)).collect();
+        // Not yet yours: remember it for later.
+        let later = rise.mine.filter(open);
+        // With someone out of sight, the room that was done may be theirs.
+        let only = (theirs.len() == 1 && rise.mates.iter().all(Option::is_some)).then(|| theirs[0]);
+        if let Some(i) = only.or_else(|| (waiting.len() == 1).then(|| waiting[0])) {
+            self.clear(i);
+        }
+        if let Some(i) = later {
+            self.known[i].waiting = true;
+        }
+    }
+
+    fn mark_of(&self, i: usize, room: &Room) -> Option<Mark> {
+        if room.def.kind == "ENTRANCE" {
+            return Some(Mark::Green);
+        }
+        let known = self.known.get(i).copied().unwrap_or_default();
+        if known.failed {
+            return Some(Mark::Failed);
+        }
+        // A room with no secrets has them all.
+        let full = room.def.secrets == 0 || known.found == Some(u64::from(room.def.secrets));
+        known.cleared.then_some(if full { Mark::Green } else { Mark::White })
+    }
+
+    /// The "2/4" under a room, when there is something left to say.
+    fn count(&self, i: usize, room: &Room) -> Option<String> {
+        let found = self.known.get(i)?.found.filter(|_| self.secrets)?;
+        (self.mark_of(i, room) != Some(Mark::Green)).then(|| format!("{found}/{}", room.def.secrets))
+    }
+
+    /// Everything that stays still: background, rooms, doors and their marks.
+    fn draw_base(&self, scan: &Scanner, [left, top]: [f32; 2]) -> (Vec<Fill>, Vec<Label>) {
+        let side = SIZE[0];
+        let mut fills = vec![([0.0, 0.0, side, side], BACK)];
+        for edge in [[0.0, 0.0, side, 1.0], [0.0, side - 1.0, side, 1.0], [0.0, 1.0, 1.0, side - 2.0], [side - 1.0, 1.0, 1.0, side - 2.0]] {
+            fills.push((edge, BORDER));
+        }
+        let mut labels = Vec::new();
+        let at = |c: [i32; 2]| [left + c[0] as f32 * PITCH, top + c[1] as f32 * PITCH];
+        let visited = |cell| scan.at(cell).is_some_and(|i| scan.rooms[i].visited);
+        // From one cell to another, at most a neighbour or a square of four.
+        let span = |a: [i32; 2], b: [i32; 2]| {
+            let ([x, y], [x2, y2]) = (at(a), at(b));
+            [x, y, x2 - x + CELL, y2 - y + CELL]
+        };
+        let mut marks = Vec::new();
+        for (i, room) in scan.rooms.iter().enumerate().filter(|r| r.1.visited) {
+            let paint = color(room.def.kind);
+            let cells = &room.cells;
+            let min = [0, 1].map(|a| cells.iter().map(|c| c[a]).min().unwrap_or(0));
+            let max = [0, 1].map(|a| cells.iter().map(|c| c[a]).max().unwrap_or(0));
+            // The corner of an L has a neighbour both ways.
+            let beside = |c: [i32; 2], a: usize| cells.iter().copied().find(|o| o[a] != c[a] && o[1 - a] == c[1 - a] && (o[a] - c[a]).abs() == 1);
+            let elbow = cells.iter().copied().find(|&c| cells.len() == 3 && beside(c, 0).is_some() && beside(c, 1).is_some());
+            if (max[0] - min[0] + 1) * (max[1] - min[1] + 1) == cells.len() as i32 {
+                fills.push((span(min, max), paint));
+            } else if let Some(c) = elbow {
+                for other in [beside(c, 0), beside(c, 1)].into_iter().flatten() {
+                    fills.push((span(c.min(other), c.max(other)), paint));
+                }
+            } else {
+                fills.extend(cells.iter().map(|&c| (span(c, c), paint)));
+            }
+            // One mark, in the room's first square from the top left.
+            let first = cells.iter().copied().min_by_key(|c| [c[1], c[0]]).unwrap_or(min);
+            marks.push((at(first).map(|v| v + CELL / 2.0), self.mark_of(i, room), self.count(i, room)));
+        }
+        let doors = || scan.doors.iter().filter(|d| d.cells.into_iter().any(visited));
+        let mut unknown: Vec<[i32; 2]> = doors().flat_map(|d| d.cells).filter(|&c| !visited(c)).collect();
+        unknown.sort_unstable();
+        unknown.dedup();
+        for &cell in &unknown {
+            let [x, y] = at(cell);
+            fills.push(([x, y, CELL, CELL], UNKNOWN));
+            question([x + CELL / 2.0, y + CELL / 2.0], &mut fills);
+        }
+        for door in doors() {
+            let [a, b] = door.cells;
+            let kinds = door.cells.map(|c| scan.at(c).filter(|_| visited(c)).map(|i| scan.rooms[i].def.kind));
+            let special = |not: &str| {
+                kinds.into_iter().flatten().map(|k| (k, color(k))).find(|k| k.1 != NORMAL && k.0 != not).map(|k| k.1)
+            };
+            // The scanner turns an opened wither or blood door into a normal one.
+            let paint = match door.kind {
+                DoorKind::Wither => LOCKED,
+                DoorKind::Blood => BLOOD,
+                _ if kinds.contains(&Some("BLOOD")) => BLOOD,
+                _ if kinds.contains(&None) => UNKNOWN,
+                _ => special("FAIRY").or_else(|| special("")).unwrap_or(NORMAL),
+            };
+            let [x, y] = at(a);
+            let wide = if door.kind == DoorKind::Normal { DOOR } else { LOCK };
+            let inset = (CELL - wide) / 2.0;
+            let across = b[0] != a[0];
+            let rect = if across { [x + CELL, y + inset, GAP, wide] } else { [x + inset, y + CELL, wide, GAP] };
+            if paint == LOCKED {
+                let [x, y, w, h] = rect;
+                let rim = if across { [x, y - 1.0, w, h + 2.0] } else { [x - 1.0, y, w + 2.0, h] };
+                fills.push((rim, RIM));
+            }
+            fills.push((rect, paint));
+        }
+        for ([x, y], mark, count) in marks {
+            let lift = if mark.is_some() && count.is_some() { 2.5 } else { 0.0 };
+            match mark {
+                Some(Mark::White) => check([x, y - lift], DONE, &mut fills),
+                Some(Mark::Green) => check([x, y], FULL, &mut fills),
+                Some(Mark::Failed) => cross([x, y], &mut fills),
+                None => {}
+            }
+            if let Some(count) = count {
+                labels.push(([x, y + if mark.is_some() { 3.5 } else { 0.0 }], count, DONE));
+            }
+        }
+        (fills, labels)
+    }
+
+    /// `yaw` is the player's, in degrees; `found` the room's secrets so far.
+    pub fn view(&mut self, scan: &Scanner, floor: &str, player: [f64; 3], yaw: f32, found: Option<(u64, u64)>, mates: &[Mate]) -> View {
+        let origin = origin(scan, floor);
+        let mut key = DefaultHasher::new();
+        origin.map(f32::to_bits).hash(&mut key);
+        for (i, room) in scan.rooms.iter().enumerate() {
+            (room.def.name, &room.cells, room.visited).hash(&mut key);
+            (self.mark_of(i, room), self.count(i, room)).hash(&mut key);
+        }
+        for d in &scan.doors {
+            (d.cells, d.kind as u8).hash(&mut key);
+        }
+        let key = key.finish();
+        if self.drawn.0 != key || self.drawn.1.0.is_empty() {
+            self.drawn = (key, Arc::new(self.draw_base(scan, origin)));
+        }
+        // World position to a point on the map. A cell is 32 blocks.
+        let point = |at: [f64; 3]| {
+            [(at[0], origin[0]), (at[2], origin[1])]
+                .map(|(v, o)| (o + ((v + 201.0) / 32.0).clamp(0.0, 6.0) as f32 * PITCH - GAP / 2.0).clamp(2.0, SIZE[0] - 2.0))
+        };
+        let (mut fills, mut labels) = (Vec::new(), Vec::new());
+        for mate in mates {
+            let Some([x, y]) = mate.at.map(point) else { continue };
+            fills.push(([x - 2.5, y - 2.5, 5.0, 5.0], SHADE));
+            fills.push(([x - 1.5, y - 1.5, 3.0, 3.0], mate.color));
+            if self.names {
+                labels.push(([x, y - 5.0], mate.initial.clone(), mate.color));
+            }
+        }
+        arrow(point(player), yaw, &mut fills);
+        let title = scan.room().map_or(String::new(), |r| match (found, r.def.secrets) {
+            (Some((found, max)), _) if max > 0 => format!("{} {found}/{max}", r.def.name),
+            (_, 0) => r.def.name.to_string(),
+            (_, n) => format!("{} ({n})", r.def.name),
+        });
+        View { base: self.drawn.1.clone(), fills, labels, title }
+    }
+}
+
+/// Pixel art with its middle at `at`, over a dark edge.
+fn glyph(at: [f32; 2], size: [f32; 2], parts: &[[f32; 4]], color: u32, out: &mut Vec<Fill>) {
+    let [left, top] = [0, 1].map(|i| (at[i] - size[i] / 2.0).floor());
+    out.extend(parts.iter().map(|&[x, y, w, h]| ([left + x - 1.0, top + y - 1.0, w + 2.0, h + 2.0], SHADE)));
+    out.extend(parts.iter().map(|&[x, y, w, h]| ([left + x, top + y, w, h], color)));
+}
+
+fn check(at: [f32; 2], color: u32, out: &mut Vec<Fill>) {
+    let parts = [[0.0, 2.0], [1.0, 3.0], [2.0, 4.0], [3.0, 3.0], [4.0, 2.0], [5.0, 1.0], [6.0, 0.0]].map(|[x, y]| [x, y, 1.0, 2.0]);
+    glyph(at, [7.0, 6.0], &parts, color, out);
+}
+
+fn cross(at: [f32; 2], out: &mut Vec<Fill>) {
+    let parts: Vec<[f32; 4]> = (0..6).flat_map(|i| [i as f32, 5.0 - i as f32].map(|x| [x, i as f32, 2.0, 1.0])).collect();
+    glyph(at, [7.0, 6.0], &parts, CROSS, out);
+}
+
+fn question(at: [f32; 2], out: &mut Vec<Fill>) {
+    let parts = [[1.0, 0.0, 3.0, 1.0], [0.0, 1.0, 2.0, 1.0], [3.0, 1.0, 2.0, 2.0], [2.0, 3.0, 2.0, 2.0], [2.0, 6.0, 2.0, 1.0]];
+    glyph(at, [5.0, 7.0], &parts, QUESTION, out);
+}
+
+/// The player's arrow, pointing where they look: yaw 0 faces down the map.
+fn arrow([x, y]: [f32; 2], yaw: f32, out: &mut Vec<Fill>) {
     let (sin, cos) = yaw.to_radians().sin_cos();
-    for (far, size) in [(2.5, 2.0), (4.0, 1.0)] {
-        let at = [x + 0.5 - sin * far - size / 2.0, y + 0.5 + cos * far - size / 2.0];
-        fills.push(([at[0], at[1], size, size], NOSE));
+    // Tip, a back corner, the notch and the other corner; "ahead" is +v.
+    let shape: [[f32; 2]; 4] = [[0.0, 4.5], [-3.5, -3.5], [0.0, -1.5], [3.5, -3.5]];
+    let turned = shape.map(|[u, v]| [x + u * cos - v * sin, y + u * sin + v * cos]);
+    let inside = |p: [f32; 2]| {
+        let mut odd = false;
+        for i in 0..4 {
+            let (a, b) = (turned[i], turned[(i + 1) % 4]);
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                odd = !odd;
+            }
+        }
+        odd
+    };
+    let mut runs = Vec::new();
+    for row in -5..=5 {
+        let mut start = None;
+        for col in -5..=6 {
+            let hit = col <= 5 && inside([x + col as f32, y + row as f32]);
+            match (hit, start) {
+                (true, None) => start = Some(col),
+                (false, Some(from)) => {
+                    runs.push([x + from as f32 - 0.5, y + row as f32 - 0.5, (col - from) as f32, 1.0]);
+                    start = None;
+                }
+                _ => {}
+            }
+        }
     }
-    fills.push(([x - 1.0, y - 1.0, 3.0, 3.0], 0xFFFF_FFFF));
-    let title = scan.room().map_or(String::new(), |r| match (found, r.def.secrets) {
-        (Some((found, max)), _) if max > 0 => format!("{} {found}/{max}", r.def.name),
-        (_, 0) => r.def.name.to_string(),
-        (_, n) => format!("{} ({n})", r.def.name),
-    });
-    View { fills, title }
+    out.extend(runs.iter().map(|&[a, b, w, h]| ([a - 0.7, b - 0.7, w + 1.4, h + 1.4], SHADE)));
+    out.extend(runs.into_iter().map(|r| (r, DONE)));
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::data::ROOMS;
-    use crate::scan::{Door, Room};
-
-    fn scanner(rooms: &[(&str, &[[i32; 2]], bool)]) -> Scanner {
-        let mut s = Scanner::default();
-        for &(name, cells, seen) in rooms {
-            let def = ROOMS.iter().find(|r| r.name == name).unwrap();
-            for &cell in cells {
-                s.test_add(cell, def);
-            }
-            let room: &mut Room = s.rooms.last_mut().unwrap();
-            room.visited = seen;
-        }
-        s
-    }
-
-    fn cell(x: i32, z: i32) -> [f32; 4] {
-        [x as f32 * 13.0 + 1.0, z as f32 * 13.0 + 1.0, CELL, CELL]
-    }
-
-    #[test]
-    fn only_visited_rooms_and_hints_show() {
-        let mut s = scanner(&[
-            ("Quiz", &[[0, 0]], true),
-            ("Altar", &[[1, 0], [2, 0]], false),
-            ("Blood", &[[4, 4]], false),
-        ]);
-        let player = [-185.0, 70.0, -185.0];
-        // Without a door, the unvisited rooms are not there at all.
-        assert_eq!(view(&s, player, 0.0, None).fills.len(), 4);
-        s.doors.push(Door { cells: [[0, 0], [1, 0]], kind: DoorKind::Wither });
-        s.doors.push(Door { cells: [[4, 4], [5, 4]], kind: DoorKind::Blood });
-        let fills = view(&s, player, 0.0, None).fills;
-        assert_eq!(
-            fills,
-            [
-                (cell(0, 0), color("PUZZLE")),
-                (cell(1, 0), HINT),
-                ([12.0, 4.5, GAP, DOOR], WITHER_DOOR),
-                ([6.0, 8.5, 2.0, 2.0], NOSE),
-                ([6.5, 10.5, 1.0, 1.0], NOSE),
-                // The dot sits in the middle of the first cell.
-                ([5.5, 5.5, 3.0, 3.0], 0xFFFF_FFFF),
-            ]
-        );
-    }
-
-    #[test]
-    fn doors_line_up_with_cells() {
-        let mut s = scanner(&[("Quiz", &[[2, 2]], true), ("Altar", &[[2, 3]], true)]);
-        s.doors.push(Door { cells: [[2, 2], [2, 3]], kind: DoorKind::Normal });
-        // Standing in the door, world column -121 by -105.
-        let fills = view(&s, [-120.5, 70.0, -104.5], 0.0, None).fills;
-        let door = fills[fills.len() - 4];
-        assert_eq!(door, ([30.5, 38.0, DOOR, GAP], NORMAL_DOOR));
-        let dot = fills[fills.len() - 1].0;
-        assert!((dot[0] + 1.0 - 32.5).abs() < 0.5 && (dot[1] + 1.0 - 39.0).abs() < 0.5, "{dot:?}");
-        assert!(!fills.iter().any(|f| f.1 == HINT));
-    }
-
-    #[test]
-    fn the_nose_points_where_the_player_looks() {
-        let s = scanner(&[("Quiz", &[[0, 0]], true)]);
-        let player = [-185.0, 70.0, -185.0];
-        for (yaw, dx, dy) in [(0.0, 0.0, 1.0), (90.0, -1.0, 0.0), (180.0, 0.0, -1.0), (-90.0, 1.0, 0.0)] {
-            let fills = view(&s, player, yaw, None).fills;
-            let [dot, tip] = [fills[fills.len() - 1].0, fills[fills.len() - 2].0];
-            let off = [tip[0] + 0.5 - dot[0] - 1.5, tip[1] + 0.5 - dot[1] - 1.5];
-            assert!((off[0] - 4.0 * dx).abs() < 0.1 && (off[1] - 4.0 * dy).abs() < 0.1, "{yaw}: {off:?}");
-        }
-    }
-}
+mod tests;

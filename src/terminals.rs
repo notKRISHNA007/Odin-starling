@@ -107,9 +107,9 @@ fn prefixes(color: &str) -> Vec<&str> {
 /// One slot to mark: index, colour and an optional number.
 pub type Mark = (usize, u32, Option<String>);
 
-const GREEN: u32 = 0xB000C800;
-const DIM: u32 = 0x8000A0A0;
-const RED: u32 = 0xB0C83232;
+const GREEN: u32 = 0xC0468F68;
+const DIM: u32 = 0xA0507C9C;
+const RED: u32 = 0xC0B05454;
 
 /// `goal` keeps the Rubix target colour between frames.
 pub fn solve(kind: &Kind, slots: &[Stack], goal: &mut Option<usize>) -> Vec<Mark> {
@@ -125,7 +125,7 @@ pub fn solve(kind: &Kind, slots: &[Stack], goal: &mut Option<usize>) -> Vec<Mark
             red.into_iter()
                 .enumerate()
                 .map(|(n, i)| {
-                    let color = match n { 0 => GREEN, 1 => DIM, 2 => 0x6000A0A0, _ => 0 };
+                    let color = match n { 0 => GREEN, 1 => DIM, 2 => 0x60507C9C, _ => 0 };
                     (i, color, Some(slots[i].count.to_string()))
                 })
                 .collect()
@@ -177,7 +177,7 @@ pub fn solve(kind: &Kind, slots: &[Stack], goal: &mut Option<usize>) -> Vec<Mark
             let at = |id: &str| slots.iter().rposition(|s| s.id == id);
             let target = at("magenta_stained_glass_pane");
             let moving = at("lime_stained_glass_pane");
-            let mut out: Vec<Mark> = target.into_iter().map(|i| (i, 0x80C832C8, None)).collect();
+            let mut out: Vec<Mark> = target.into_iter().map(|i| (i, 0x909070B8, None)).collect();
             if let (Some(t), Some(m)) = (target, moving) {
                 if t % 9 == m % 9 {
                     out.extend(at("lime_terracotta").map(|i| (i, GREEN, None)));

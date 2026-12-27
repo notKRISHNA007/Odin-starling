@@ -514,24 +514,21 @@ impl Solvers {
     pub fn draw(&self, host: &dyn ClientHost, draw: &mut dyn WorldDrawContext) {
         let c = self.config;
         let mut lines = Vec::new();
-        let mut cube = |p: Pos, color: u32| {
-            let min = p.map(f64::from);
-            outline(min, min.map(|v| v + 1.0), color, &mut lines);
-        };
+        let mut cube = |p: Pos, color: u32| draw::cube(p, color, &mut lines);
         if c.sharp {
-            self.sharp.marked.iter().for_each(|&p| cube(p, 0xFFFF5555));
-            self.sharp.target.into_iter().for_each(|p| cube(p, 0xFF55FF55));
+            self.sharp.marked.iter().for_each(|&p| cube(p, draw::RED));
+            self.sharp.target.into_iter().for_each(|p| cube(p, draw::GREEN));
         }
         if c.weirdos {
-            self.chests.iter().for_each(|&(p, right)| cube(p, if right { 0xFF55FF55 } else { 0xFFFF5555 }));
+            self.chests.iter().for_each(|&(p, right)| cube(p, if right { draw::GREEN } else { draw::RED }));
         }
         if c.simon {
             for (i, &p) in self.simon.order.iter().enumerate().skip(self.simon.next) {
                 let [x, y, z] = p.map(f64::from);
                 let color = match i - self.simon.next {
-                    0 => 0xFF55FF55,
-                    1 => 0xFFFFAA00,
-                    _ => 0xFFFF5555,
+                    0 => draw::GREEN,
+                    1 => draw::GOLD,
+                    _ => draw::RED,
                 };
                 outline([x - 0.15, y + 0.37, z + 0.3], [x + 0.05, y + 0.63, z + 0.7], color, &mut lines);
             }
@@ -543,11 +540,11 @@ impl Solvers {
                 let [x, y, z] = draw::middle(at);
                 draw::cube(at, draw::GREEN, &mut lines);
                 draw::line([x, y, z], [x, y + 12.0, z], draw::GREEN, &mut lines);
-                draw::tag(draw, [x, y + 2.0, z], &format!("{} Correct", LETTERS[i]));
+                draw::tag_far(draw, [x, y + 2.0, z], &format!("{} Correct", LETTERS[i]));
             } else {
                 for &[x, y, z] in &self.quiz_marks {
                     outline([x - 0.5, y - 0.5, z - 0.5], [x + 0.5, y + 0.5, z + 0.5], draw::GREEN, &mut lines);
-                    draw::tag(draw, [x, y + 0.6, z], "Correct");
+                    draw::tag_far(draw, [x, y + 0.6, z], "Correct");
                 }
             }
         }
@@ -555,8 +552,13 @@ impl Solvers {
             let mut previous = None;
             for (i, (blaze, color, label)) in self.blaze_order().into_iter().enumerate() {
                 let Some([x, y, z]) = blaze.position(host) else { continue };
-                outline([x - 0.5, y - 2.0, z - 0.5], [x + 0.5, y, z + 0.5], color, &mut lines);
-                draw::tag(draw, [x, y + 0.5, z], &label);
+                draw::mob_far([x - 0.5, y - 2.0, z - 0.5], [x + 0.5, y, z + 0.5], color, &mut lines);
+                // The next ones to shoot are always numbered.
+                if i < 3 {
+                    draw::tag_far(draw, [x, y + 0.5, z], &label);
+                } else {
+                    draw::tag(draw, [x, y + 0.5, z], &label);
+                }
                 if i < 3 {
                     if let Some(from) = previous.replace([x, y - 1.0, z]).filter(|_| self.descending().is_some()) {
                         draw::line(from, [x, y - 1.0, z], color, &mut lines);
@@ -566,8 +568,8 @@ impl Solvers {
         }
         if c.livid {
             if let Some([x, y, z]) = self.livid_body.and_then(|e| e.position(host)) {
-                outline([x - 0.4, y, z - 0.4], [x + 0.4, y + 1.9, z + 0.4], 0xFF55FF55, &mut lines);
-                draw::tag(draw, [x, y + 2.4, z], "Real Livid");
+                draw::mob_far([x - 0.4, y, z - 0.4], [x + 0.4, y + 1.9, z + 0.4], draw::GREEN, &mut lines);
+                draw::tag_far(draw, [x, y + 2.4, z], "Real Livid");
             }
         }
         if !lines.is_empty() {

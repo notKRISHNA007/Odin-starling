@@ -292,7 +292,7 @@ impl Puzzles {
                 }
             }
             "Creeper Beams" if c.beams => {
-                let colors = [RED, GREEN, 0xFFFF55FF, AQUA, 0xFFFFFF55, GOLD, WHITE, draw::PURPLE];
+                let colors = [RED, GREEN, draw::PINK, AQUA, draw::YELLOW, GOLD, WHITE, draw::PURPLE];
                 for &(i, a, b) in &self.beams {
                     let color = colors[i % colors.len()];
                     draw::cube(a, color, &mut lines);
@@ -308,7 +308,7 @@ impl Puzzles {
                     let label = if left > 0.0 { format!("{left:.1}s") } else { "CLICK ME!".into() };
                     // Stack the labels of one lever.
                     let above = steps[..n].iter().filter(|s| s.1 == i).count() as f64;
-                    draw::tag(draw, [at[0], at[1] + 1.0 + above * 0.4, at[2]], &label);
+                    draw::tag_far(draw, [at[0], at[1] + 1.0 + above * 0.4, at[2]], &label);
                     if n < 2 {
                         let color = if n == 0 { GREEN } else { GOLD };
                         draw::cube(frame.real(LEVERS[i].1), color, &mut lines);
