@@ -61,7 +61,7 @@ use mod_api::{
     Hand, Hooks, HudMode, LogicalSide, PlaySoundEvent, RegisterClientCommandsEvent, RenderFramePostEvent, RenderPlayerPreEvent, RenderLivingPreEvent,
     LivingModelPosedEvent, CameraTypeCycleEvent, ExtractBlockScreenEffectEvent, BlockScreenEffect,
     RenderNameTagCanRenderEvent, RenderHandEvent, LoopContext,
-    RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
+    RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientStoppingEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
     ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
 };
@@ -938,7 +938,17 @@ impl State {
                 ));
             }
         }
+        // Read now rather than on first use, which is often a chest opening.
+        if let Some(folder) = path.parent() {
+            let _ = self.profit.load(folder);
+        }
         self.save_path = Some(path);
+    }
+
+    /// Writes what is left and waits for it: the game is closing.
+    fn close(&mut self) {
+        self.save();
+        self.writer = None;
     }
 
     /// The switches this file saves, one per line.
@@ -2198,6 +2208,10 @@ impl Hooks for OdinPort {
         s.actions.leave();
     }
 
+    fn client_stopping(&self, _host: &mut dyn ClientHost, _event: &mut ClientStoppingEvent) {
+        lock(&self.state).close();
+    }
+
     fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelUnloadEvent<'_>) {
         let _timer = self.lag.time(lag::Hook::LevelUnload);
         let mut s = lock(&self.state);
@@ -2780,5 +2794,19 @@ mod tests {
         s.draw_screen(&mut draw, [0.0; 2]);
         assert_ne!(s.menu.hit_areas(), areas, "the bar moves out of the way afterwards");
     }
-}
 
+    #[test]
+    fn prices_are_read_at_start_and_the_last_change_is_written_on_quit() {
+        let folder = save::test_folder("quit");
+        let mut s = State::default();
+        s.open(folder.join(SAVE_FILE));
+        // Not left for the first chest, which would stall it.
+        assert!(s.profit.read());
+        s.run("paul");
+        s.dirty = true;
+        s.close();
+        let saved = std::fs::read_to_string(folder.join(SAVE_FILE)).unwrap();
+        assert!(saved.contains("paul\ttrue"), "{saved}");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}

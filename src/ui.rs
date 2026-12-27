@@ -698,9 +698,13 @@ impl Ui {
             self.key = Some(key);
             self.layout(map.is_some());
         }
-        for i in 0..COUNT {
-            if let Some(rect) = self.rects[i] {
-                self.paint(draw, i, rect, map);
+        // A held box, with what is docked under it, goes on top of the others.
+        let held = |i| self.drag.as_ref().is_some_and(|d| self.under(i, d.i));
+        for on_top in [false, true] {
+            for i in (0..COUNT).filter(|&i| held(i) == on_top) {
+                if let Some(rect) = self.rects[i] {
+                    self.paint(draw, i, rect, map);
+                }
             }
         }
         if self.editing {
@@ -1047,6 +1051,50 @@ pub mod tests {
         assert_eq!(at("warp"), Widget { scale: 2.0, dock: index("spring").ok(), ..fresh });
         assert_eq!((at("gyrocd").x, at("gyrocd").y), (0.45, 0.57));
         assert_eq!(at("map"), Ui::default().widgets[index("map").unwrap()]);
+    }
+
+    #[test]
+    fn a_held_box_is_drawn_over_the_others() {
+        #[derive(Default)]
+        struct Texts(Vec<String>);
+        impl DrawContext for Texts {
+            fn size(&self) -> [f32; 2] {
+                SCREEN
+            }
+            fn fill(&mut self, _: [f32; 4], _: u32) {}
+            fn text_scaled(&mut self, text: &str, _: [f32; 2], _: f32, _: u32, _: bool) {
+                self.0.push(text.into());
+            }
+            fn text_width(&self, text: &str) -> f32 {
+                text.len() as f32 * 6.0
+            }
+            fn with_scissor(&mut self, _: [f32; 4], _: &mut dyn FnMut(&mut dyn DrawContext)) -> Result<(), mod_api::GuiClipRefusal> {
+                Ok(())
+            }
+        }
+        let mut ui = Ui::default();
+        ui.start_editing();
+        let mut content = vec![Vec::new(); COUNT];
+        for (i, name) in names().enumerate() {
+            content[i] = vec![vec![(name.to_string(), WHITE)]];
+        }
+        let drawn = |ui: &mut Ui| {
+            let mut texts = Texts::default();
+            ui.render(&mut texts, &content, None);
+            texts.0
+        };
+        let normal = drawn(&mut ui);
+        // Hold a box that has one docked under it.
+        let head = (0..COUNT).find(|&i| ui.rects[i].is_some() && ui.child(i).is_some()).unwrap();
+        let [x, y, ..] = ui.rects[head].unwrap();
+        ui.press([x + 1.0, y + 1.0]);
+        let held = ui.selected.unwrap();
+        let column: Vec<&str> = names().enumerate().filter(|&(i, _)| ui.under(i, held) && ui.rects[i].is_some()).map(|(_, n)| n).collect();
+        let now = drawn(&mut ui);
+        assert_eq!(now.len(), normal.len());
+        assert!(now[now.len() - column.len()..].iter().all(|t| column.contains(&t.as_str())), "{column:?} {now:?}");
+        ui.release();
+        assert_eq!(drawn(&mut ui), normal);
     }
 
     #[test]

@@ -134,6 +134,8 @@ pub fn parse(message: &str) -> Option<Said<'_>> {
     }
     if let Some(rest) = message.strip_prefix("Party > ") {
         let (who, text) = rest.split_once(": ")?;
+        // A faction or status sign may follow the name.
+        let who = who.strip_suffix(" ቾ").or_else(|| who.strip_suffix(" ⚒")).unwrap_or(who);
         let name = player(who)?;
         if text == "FRESH" {
             return Some(Said::Fresh(name));
@@ -718,6 +720,14 @@ fn code(color: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_after_a_party_name_is_left_off() {
+        for sign in ["ቾ", "⚒"] {
+            assert_eq!(parse(&format!("Party > [MVP+] Bob {sign}: FRESH")), Some(Said::Fresh("Bob")));
+            assert_eq!(parse(&format!("Party > Bob {sign}: No X!")), Some(Said::Missing(Spot::X)));
+        }
+    }
 
     #[test]
     fn reads_chat_lines() {

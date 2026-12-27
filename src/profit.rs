@@ -414,6 +414,11 @@ impl Profit {
         describe(self.prices.len(), source, taken(), SystemTime::now())
     }
 
+    #[cfg(test)]
+    pub fn read(&self) -> bool {
+        self.source.is_some()
+    }
+
     /// The prices, read on first use.
     pub fn prices(&mut self, folder: &Path) -> &Prices {
         if self.source.is_none() {

@@ -38,6 +38,9 @@ Fixed:
 - Croesus cost is no longer read as 0.
 - An empty custom name no longer hides your own name.
 - Alerts no longer replace each other.
+- A box you drag in the editor is drawn on top of the others.
+- Prices are read at startup, not when a chest opens.
+- A change made just before you quit the game is saved.
 
 ## 0.9.4
 
