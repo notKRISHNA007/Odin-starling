@@ -243,6 +243,10 @@ pub fn read(host: &dyn ClientHost) -> Snapshot {
             snap.sidebar.push(display.unwrap_or_else(|| teamed.remove(&holder).unwrap_or(holder)));
         }
     }
+    // Outside SkyBlock nothing reads the tab list.
+    if snap.objective != "SBScoreboard" {
+        return snap;
+    }
     if let Ok(Some(tab)) = host.client_session().client_tab_list() {
         if let Ok(Some(footer)) = tab.copy_footer() {
             snap.footer = raw(&footer);

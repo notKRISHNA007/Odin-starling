@@ -244,6 +244,11 @@ impl Boss {
         *self = Self { config: self.config, ..Default::default() };
     }
 
+    /// Whether `flame` has any use for particles now.
+    pub fn wants_flames(&self) -> bool {
+        self.config.dragons && self.m7()
+    }
+
     fn m7(&self) -> bool {
         self.in_boss && self.floor == "M7"
     }

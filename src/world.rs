@@ -72,8 +72,9 @@ pub struct World {
     saved: Vec<Saved>,
     temp: Vec<Temp>,
     clicked: Vec<Clicked>,
-    /// Name stand id to the starred mob under it, kept until the mob is gone.
-    starred: HashMap<u32, EntityRef>,
+    /// Name stand id to the starred mob under it and its box's size, kept
+    /// until the mob is gone.
+    starred: HashMap<u32, (EntityRef, [f64; 3])>,
     /// The cells of the room being stood in.
     room: Vec<rooms::Cell>,
     scanned: Option<(rooms::Cell, u32)>,
@@ -141,16 +142,21 @@ fn is_body(host: &dyn ClientHost, entity: EntityRef, dungeon: &Dungeon) -> bool 
     }
 }
 
-/// The body whose box meets the name tag's box moved one block down, nearest first.
-fn under<T>(tag: [[f64; 3]; 2], bodies: impl Iterator<Item = (T, [[f64; 3]; 2])>) -> Option<T> {
-    let [min, max] = tag;
+/// Whether a body's box meets the name tag's box moved one block down.
+fn meets([min, max]: [[f64; 3]; 2], body: [[f64; 3]; 2]) -> bool {
     let low = [min[0] - 0.3, min[1] - 1.0, min[2] - 0.3];
     let high = [max[0] + 0.3, max[1] - 1.0, max[2] + 0.3];
+    (0..3).all(|i| body[0][i] < high[i] && body[1][i] > low[i])
+}
+
+/// The body that meets the name tag, nearest first.
+fn under<T>(tag: [[f64; 3]; 2], bodies: impl Iterator<Item = (T, [[f64; 3]; 2])>) -> Option<T> {
+    let [min, max] = tag;
     let off = |b: &[[f64; 3]; 2]| {
         [0, 2].map(|i| ((b[0][i] + b[1][i]) - (min[i] + max[i])).powi(2)).iter().sum::<f64>()
     };
     bodies
-        .filter(|(_, b)| (0..3).all(|i| b[0][i] < high[i] && b[1][i] > low[i]))
+        .filter(|(_, b)| meets(tag, *b))
         .min_by(|a, b| off(&a.1).total_cmp(&off(&b.1)))
         .map(|(mob, _)| mob)
 }
@@ -282,13 +288,22 @@ impl World {
         }
         // A pair lives as long as its mob does, however the name tag moves.
         self.starred
-            .retain(|_, mob| mob.is_alive(host) != Some(false) && mob.position(host).is_some());
+            .retain(|_, (mob, _)| mob.is_alive(host) != Some(false) && mob.position(host).is_some());
         if !self.config.mobs {
             self.starred.clear();
         }
         let mut stands = Vec::new();
-        self.plain_tags.clear();
+        let plain = std::mem::take(&mut self.plain_tags);
         for &entity in &nearby {
+            // Names already dealt with are not read again.
+            let id = entity.id();
+            if self.starred.contains_key(&id) {
+                continue;
+            }
+            if self.config.plain_names && plain.contains(&id) {
+                self.plain_tags.insert(id);
+                continue;
+            }
             let Some(name) = entity.custom_name(host).ok().flatten() else { continue };
             let name = strip_codes(&crate::text::raw(&name));
             if self.config.doors && (name == "Wither Key" || name == "Blood Key") {
@@ -302,27 +317,30 @@ impl World {
                 }
             } else if self.config.plain_names && plain_name(&name) && entity.is_invisible(host) == Some(true) {
                 self.plain_tags.insert(entity.id());
-            } else if self.config.mobs && !self.starred.contains_key(&entity.id()) && starred_name(&name) {
+            } else if self.config.mobs && starred_name(&name) {
                 stands.push(entity);
             }
         }
         if stands.is_empty() {
             return;
         }
+        let tags: Vec<(u32, [[f64; 3]; 2])> =
+            stands.into_iter().filter_map(|s| Some((s.id(), s.bounding_box(host)?))).collect();
         let own = player.entity().id();
+        // The box is asked first: it rules out nearly everything.
         let bodies: Vec<(EntityRef, [[f64; 3]; 2])> = nearby
             .iter()
-            .filter(|e| e.id() != own && is_body(host, **e, dungeon))
+            .filter(|e| e.id() != own)
             .filter_map(|&e| Some((e, e.bounding_box(host)?)))
             // Arrows, orbs and the like are too short to be a listed mob.
-            .filter(|(_, b)| b[1][1] - b[0][1] >= 0.8)
+            .filter(|(_, b)| b[1][1] - b[0][1] >= 0.8 && tags.iter().any(|(_, tag)| meets(*tag, *b)))
+            .filter(|(e, _)| is_body(host, *e, dungeon))
             .collect();
-        for stand in stands {
-            let Some(tag) = stand.bounding_box(host) else { continue };
-            let taken = |id: u32| self.starred.values().any(|m| m.id() == id);
+        for (stand, tag) in tags {
+            let taken = |id: u32| self.starred.values().any(|(m, _)| m.id() == id);
             let free = bodies.iter().filter(|(e, _)| !taken(e.id()));
-            if let Some(mob) = under(tag, free.map(|(e, b)| (*e, *b))) {
-                self.starred.insert(stand.id(), mob);
+            if let Some((mob, [min, max])) = under(tag, free.map(|&(e, b)| ((e, b), b))) {
+                self.starred.insert(stand, (mob, std::array::from_fn(|i| max[i] - min[i])));
             }
         }
     }
@@ -332,14 +350,10 @@ impl World {
         if !self.config.mobs {
             return;
         }
-        for mob in self.starred.values() {
-            let (Some([x, y, z]), Some([min, max])) =
-                (mob.position_at(host, partial), mob.bounding_box(host))
-            else {
-                continue;
-            };
-            let (half_x, half_z) = ((max[0] - min[0]) / 2.0, (max[2] - min[2]) / 2.0);
-            let top = y + (max[1] - min[1]);
+        for &(mob, [wide, tall, deep]) in self.starred.values() {
+            let Some([x, y, z]) = mob.position_at(host, partial) else { continue };
+            let (half_x, half_z) = (wide / 2.0, deep / 2.0);
+            let top = y + tall;
             edges([x - half_x, y, z - half_z], [x + half_x, top, z + half_z], 0xFFFFFF55, lines);
         }
     }
