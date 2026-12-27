@@ -14,19 +14,21 @@ pub enum Tab {
     Solve,
     Waypoints,
     Times,
+    More,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Hud, "HUD"),
     (Tab::Dungeon, "Dungeon"),
     (Tab::World, "World"),
     (Tab::Solve, "Solve"),
     (Tab::Waypoints, "Points"),
     (Tab::Times, "Times"),
+    (Tab::More, "More"),
 ];
 
 /// Widget name and menu label.
-pub const HUD: [(&str, &str); 13] = [
+pub const HUD: [(&str, &str); 15] = [
     ("area", "Area"),
     ("zone", "Zone"),
     ("floor", "Floor"),
@@ -40,9 +42,11 @@ pub const HUD: [(&str, &str); 13] = [
     ("spring", "Spring boots"),
     ("splits", "Splits"),
     ("alert", "Alerts"),
+    ("warp", "Warp cooldown"),
+    ("gyrocd", "Gyro cooldown"),
 ];
 
-pub const DUNGEON: [(&str, &str); 9] = [
+pub const DUNGEON: [(&str, &str); 10] = [
     ("score", "Score"),
     ("room", "Room secrets"),
     ("puzzles", "Puzzles"),
@@ -52,6 +56,7 @@ pub const DUNGEON: [(&str, &str); 9] = [
     ("ticks", "Boss timers"),
     ("map", "Dungeon map"),
     ("breaker", "Breaker charges"),
+    ("chests", "Chests"),
 ];
 
 /// World flag name and menu label.
@@ -74,6 +79,8 @@ pub enum Action {
     Widget(&'static str),
     World(&'static str),
     Solver(&'static str),
+    Extra(&'static str),
+    NextRange,
     NextBox,
     Paul,
     SaveSpot,
@@ -86,6 +93,11 @@ pub enum Action {
     Hide,
     Reset,
     Done,
+    /// The terminal simulator: open it, start a type, tap a slot, go back.
+    Sim,
+    SimStart(usize),
+    SimSlot(usize),
+    SimBack,
 }
 
 #[derive(Debug)]
@@ -96,6 +108,8 @@ pub struct Button {
     pub on: Option<bool>,
     /// `None` is a plain text row.
     pub action: Option<Action>,
+    /// A coloured square instead of the usual button.
+    pub fill: Option<u32>,
 }
 
 /// One entry of the open tab.
@@ -118,7 +132,7 @@ pub struct Menu {
 }
 
 fn button(rect: [f32; 4], label: impl Into<String>, action: Action) -> Button {
-    Button { rect, label: label.into(), on: None, action: Some(action) }
+    Button { rect, label: label.into(), on: None, action: Some(action), fill: None }
 }
 
 impl Menu {
@@ -170,7 +184,7 @@ impl Menu {
                 cell - 2.0,
                 18.0,
             ];
-            out.push(Button { rect, label: row.label, on: row.on, action: row.action });
+            out.push(Button { rect, label: row.label, on: row.on, action: row.action, fill: None });
         }
         let bottom = y + h - 20.0;
         out.push(button([x + 4.0, bottom, 56.0, 16.0], "Edit HUD", Action::EditHud));
@@ -182,7 +196,7 @@ impl Menu {
             let right = x + w - 48.0;
             out.push(button([right - 58.0, bottom, 16.0, 16.0], "<", Action::Page(-1)));
             let label = format!("{}/{}", self.page + 1, self.pages);
-            out.push(Button { rect: [right - 40.0, bottom, 22.0, 16.0], label, on: None, action: None });
+            out.push(Button { rect: [right - 40.0, bottom, 22.0, 16.0], label, on: None, action: None, fill: None });
             out.push(button([right - 16.0, bottom, 16.0, 16.0], ">", Action::Page(1)));
         }
         self.buttons = out;
@@ -196,7 +210,7 @@ impl Menu {
         let y = if low_box { 2.0 } else { screen_h - h - 2.0 };
         self.panel = [x, y, w, h];
         let title = selected.map_or_else(|| "Tap a box to move it".into(), |n| format!("Moving: {n}"));
-        let mut out = vec![Button { rect: [x, y + 1.0, w, 12.0], label: title, on: None, action: None }];
+        let mut out = vec![Button { rect: [x, y + 1.0, w, 12.0], label: title, on: None, action: None, fill: None }];
         let reset = if self.confirm_reset { "Sure?" } else { "Reset" };
         let keys = [
             ("←", Action::Nudge(-4.0, 0.0), 18.0),
@@ -216,6 +230,12 @@ impl Menu {
             left += width + 2.0;
         }
         self.buttons = out;
+    }
+
+    /// A layout made elsewhere (the terminal simulator).
+    pub fn show(&mut self, panel: [f32; 4], buttons: Vec<Button>) {
+        self.panel = panel;
+        self.buttons = buttons;
     }
 
     /// Where the buttons are, for the widgets that receive their clicks.
@@ -246,7 +266,9 @@ impl Menu {
             let [bx, by, bw, bh] = b.rect;
             let hover = b.action.is_some() && contains(b.rect, mouse);
             let is_tab = matches!(b.action, Some(Action::Tab(_)));
-            if is_tab {
+            if let Some(fill) = b.fill {
+                square(draw, b, fill, hover);
+            } else if is_tab {
                 let back = if b.on.is_some() { ACCENT } else { 0xFF2A2A30 };
                 draw.fill(b.rect, back);
                 centered(draw, &b.label, b.rect, WHITE);
@@ -265,6 +287,21 @@ impl Menu {
             }
         }
     }
+}
+
+/// A coloured square with short text, shrunk to fit.
+fn square(draw: &mut dyn DrawContext, b: &Button, fill: u32, hover: bool) {
+    let [x, y, w, h] = b.rect;
+    if hover {
+        draw.fill([x - 1.0, y - 1.0, w + 2.0, h + 2.0], WHITE);
+    }
+    draw.fill(b.rect, fill);
+    let [_, r, g, bl] = fill.to_be_bytes().map(u32::from);
+    let light = r * 3 + g * 6 + bl > 1500;
+    let scale = ((w - 2.0) / draw.text_width(&b.label).max(1.0)).min(1.0);
+    let left = (x + (w - draw.text_width(&b.label) * scale) / 2.0).floor();
+    let color = if light { 0xFF101010 } else { WHITE };
+    draw.text_scaled(&b.label, [left, (y + (h - 8.0 * scale) / 2.0).floor()], scale, color, !light);
 }
 
 fn centered(draw: &mut dyn DrawContext, text: &str, [x, y, w, h]: [f32; 4], color: u32) {

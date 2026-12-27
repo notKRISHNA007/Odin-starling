@@ -2,6 +2,39 @@
 
 Newest first.
 
+## 0.9.4
+
+not yet play-tested. New, all display only:
+
+- Croesus menu: runs are tinted green (unopened), gold (a chest opened) or dark red (no more chests),
+  and a Chests box (Dungeon tab, off by default) counts unclaimed chests, with one alert above 55.
+- Croesus profit (More tab, off by default): in the chest preview the two best chests are highlighted
+  and each chest's profit is listed, from a price file you save yourself (/odin prices). Items with
+  no price are named as unknown.
+- Gyro Wand: a ring of radius 10 on the block you look at, red on cooldown, and a Gyro cooldown box.
+- Mage beam: a line along firework beams in dungeons, off by default. Its particles can be hidden too
+  (More tab).
+- New More tab, everything off by default: hide the action bar's health, mana and defense numbers;
+  hide dungeon teammates (all or within a distance); no front camera on F5; hide dying mobs,
+  explosion particles and the fire overlay; a custom name for yourself (/odin name) in chat, the
+  action bar and your name tag, on your screen only; your own player size (/odin size).
+- Terminal simulator: Panes, Rubix, Numbers, Starts with and Select all, with best times
+  (Dungeon tab > Terminal sim, or /odin sim [name]). In Rubix a tap only steps forward. No Melody.
+- Warp cooldown box after a party member enters a dungeon.
+- Party finder: an alert with the name and class of whoever joins.
+- A short summary of score, bits, EXP and your stats at the end of a run.
+
+Fixed:
+
+- A settings file that could not be read is no longer written over. Saving replaces the file in one
+  step and a `.bak` copy of the last good one is kept.
+- Sharp Shooter marks now clear when you complete the device, and when it resets.
+- `/odin secret add` no longer uses a block clicked in another room.
+- Terminal slots are read again only when they change.
+- Gyro Wand cooldown only counts still particles, as Odin does.
+- `/odin lag` says how much of the worst frame was spent in the mod, and whether a chest had just
+  opened. The chest freeze reported on 0.9.0 is not fixed: this is to find its cause.
+
 ## 0.9.3
 
 not yet play-tested. Spring Boots now draws a red box where you will land (World tab switch, or

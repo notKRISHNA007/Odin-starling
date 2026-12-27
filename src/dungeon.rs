@@ -241,7 +241,7 @@ fn teammate(line: &str) -> Option<Teammate> {
     })
 }
 
-fn roman(numeral: &str) -> u32 {
+pub fn roman(numeral: &str) -> u32 {
     let mut total = 0i32;
     let mut after = 0;
     for c in numeral.chars().rev() {
@@ -249,6 +249,7 @@ fn roman(numeral: &str) -> u32 {
             'I' => 1,
             'V' => 5,
             'X' => 10,
+            'L' => 50,
             _ => 0,
         };
         total += if value < after { -value } else { value };

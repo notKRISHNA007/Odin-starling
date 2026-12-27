@@ -9,6 +9,47 @@ pub struct Stack {
     pub glint: bool,
 }
 
+/// Slots already read, so names and tags are read only when a stack changes.
+/// `K` is the game's stack.
+pub struct Cache<K> {
+    title: String,
+    slots: Vec<(Option<K>, Stack)>,
+}
+
+impl<K> Default for Cache<K> {
+    fn default() -> Self {
+        Self { title: String::new(), slots: Vec::new() }
+    }
+}
+
+impl<K: PartialEq> Cache<K> {
+    pub fn clear(&mut self) {
+        self.slots.clear();
+    }
+
+    /// The window's slots, given what each holds now. `read` runs for a
+    /// slot whose stack differs from last time; another title starts over.
+    pub fn update(
+        &mut self,
+        title: &str,
+        now: impl ExactSizeIterator<Item = Option<K>>,
+        mut read: impl FnMut(&K) -> Stack,
+    ) -> Vec<Stack> {
+        if self.title != title {
+            self.title = title.into();
+            self.slots.clear();
+        }
+        self.slots.resize_with(now.len(), || (None, Stack::default()));
+        for (slot, key) in self.slots.iter_mut().zip(now) {
+            if slot.0 != key {
+                slot.1 = key.as_ref().map(&mut read).unwrap_or_default();
+                slot.0 = key;
+            }
+        }
+        self.slots.iter().map(|s| s.1.clone()).collect()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Panes,
@@ -150,6 +191,27 @@ pub fn solve(kind: &Kind, slots: &[Stack], goal: &mut Option<usize>) -> Vec<Mark
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_changed_slot_is_read_again() {
+        let mut cache = Cache::<u32>::default();
+        let reads = std::cell::RefCell::new(Vec::new());
+        let go = |cache: &mut Cache<u32>, title: &str, now: [Option<u32>; 3]| {
+            cache.update(title, now.into_iter(), |&k| {
+                reads.borrow_mut().push(k);
+                Stack { count: k, ..Default::default() }
+            })
+        };
+        go(&mut cache, "a", [Some(1), None, Some(3)]);
+        go(&mut cache, "a", [Some(1), None, Some(3)]);
+        assert_eq!(reads.take(), [1, 3]);
+        let got = go(&mut cache, "a", [Some(1), Some(2), Some(3)]);
+        assert_eq!(reads.take(), [2]);
+        assert_eq!(got.iter().map(|s| s.count).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(go(&mut cache, "a", [None, Some(2), Some(3)])[0].count, 0);
+        go(&mut cache, "b", [None, Some(2), Some(3)]);
+        assert_eq!(reads.take(), [2, 3]);
+    }
 
     fn s(id: &str, count: u32) -> Stack {
         Stack { id: id.into(), name: id.replace('_', " "), count, glint: false }

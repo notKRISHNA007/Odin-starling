@@ -1,9 +1,14 @@
 //! Odin Port: client-side Hypixel SkyBlock HUD for Starling 0.9.3.
+mod actionbar;
+mod beam;
 mod boss;
+mod croesus;
 mod data;
 mod draw;
 mod dungeon;
 mod etherwarp;
+mod extras;
+mod gyro;
 mod hits;
 mod hud;
 mod items;
@@ -13,13 +18,21 @@ mod location;
 mod map;
 mod marks;
 mod menu;
+mod name;
+mod players;
+mod profit;
 mod puzzles;
 mod quiz;
 mod solvers;
 mod terminals;
+mod termsim;
 mod rooms;
+mod runinfo;
 mod scan;
+mod save;
 mod secrets;
+mod sharp;
+mod size;
 mod splits;
 mod stats;
 mod text;
@@ -33,19 +46,22 @@ use menu::{Action, MOD_ID, Menu, Row, Tab};
 use mod_api::{
     Button, RegistrationContext, Registrar, ScreenInitPostEvent, ItemStack,
     ClientChatReceivedEvent, ClientHost, ClientTickPostEvent, Command, CommandArgumentValue, Flow,
-    Hand, Hooks, HudMode, LogicalSide, PlaySoundEvent, RegisterClientCommandsEvent, RenderFramePostEvent,
+    Hand, Hooks, HudMode, LogicalSide, PlaySoundEvent, RegisterClientCommandsEvent, RenderFramePostEvent, RenderPlayerPreEvent, RenderLivingPreEvent,
+    LivingModelPosedEvent, CameraTypeCycleEvent, ExtractBlockScreenEffectEvent, BlockScreenEffect,
+    RenderNameTagCanRenderEvent, LoopContext,
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
-    ClientParticleAddEvent, ClientTickPreEvent, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
+    ClientParticleAddEvent, ClientTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
 };
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use ui::{Ui, prefixed};
 
 const SAVE_FILE: &str = "odin_port.txt";
 /// The Solve tab: switch name and label. The first seven are the solvers' own.
-const SOLVE: [(&str, &str); 19] = [
+const SOLVE: [(&str, &str); 22] = [
     ("terminals", "Terminals"),
     ("simon", "Simon Says"),
     ("sharp", "Sharp Shooter"),
@@ -65,6 +81,9 @@ const SOLVE: [(&str, &str); 19] = [
     ("camp", "Blood Camp"),
     ("terms", "Terminal status"),
     ("waypoints", "Secret waypoints"),
+    ("croesus", "Croesus chests"),
+    ("gyro", "Gyro Wand area"),
+    ("beam", "Mage beam"),
 ];
 const POLL_TICKS: u32 = 10;
 
@@ -86,6 +105,22 @@ struct State {
     puzzles: puzzles::Puzzles,
     boss: boss::Boss,
     secrets: secrets::Secrets,
+    warp: runinfo::Warp,
+    extra: runinfo::Extra,
+    croesus: croesus::Croesus,
+    gyro: gyro::Gyro,
+    beams: beam::Beams,
+    extras: extras::Extras,
+    hidden: players::Hidden,
+    profit: profit::Profit,
+    term_cache: terminals::Cache<ItemStack>,
+    /// The settings file could not be read: never write over it.
+    read_only: bool,
+    /// Said in chat once the player is there.
+    warning: Option<String>,
+    /// The player's own name and network id, read on ticks.
+    own: Option<(String, u32)>,
+    sim: termsim::Sim,
     map: Option<map::View>,
     /// The player's block, for commands.
     here: Option<[i32; 3]>,
@@ -132,6 +167,9 @@ impl State {
             dungeon: &self.dungeon,
             saves: &self.saves,
             ticks: &self.ticks_boss,
+            warp: self.warp.left(Instant::now()),
+            gyro: self.gyro.left(Instant::now()),
+            chests: self.croesus.chests,
             room,
             alert: self.alert.as_ref(),
         };
@@ -163,6 +201,7 @@ impl State {
             Tab::Dungeon => {
                 let mut rows = widgets(&menu::DUNGEON);
                 rows.push(switch("Paul +10", self.dungeon.paul, Action::Paul));
+                rows.push(Row { label: "Terminal sim".into(), on: None, action: Some(Action::Sim) });
                 rows
             }
             Tab::World => {
@@ -204,6 +243,14 @@ impl State {
                 .iter()
                 .map(|(k, v)| plain(format!("{k}: {}", splits::time(*v))))
                 .collect(),
+            Tab::More => {
+                let mut rows: Vec<Row> = extras::SWITCHES
+                    .iter()
+                    .map(|&(name, label)| switch(label, self.extras.on(name), Action::Extra(name)))
+                    .collect();
+                rows.push(Row { label: self.extras.range_label(), on: None, action: Some(Action::NextRange) });
+                rows
+            }
         }
     }
 
@@ -216,6 +263,9 @@ impl State {
                 .and_then(|(_, rect)| rect)
                 .is_some_and(|[_, y, _, h]| y + h > size[1] - 40.0);
             self.menu.editor(size, selected.map(|(name, _)| name), low);
+        } else if self.sim.active {
+            let (panel, buttons) = self.sim.layout(size);
+            self.menu.show(panel, buttons);
         } else {
             let rows = self.rows();
             self.menu.layout(size, rows);
@@ -247,6 +297,14 @@ impl State {
                 }
             }
             Action::NextBox => self.ui.select_next(),
+            Action::Extra(name) => {
+                self.extras.toggle(name);
+                self.dirty = true;
+            }
+            Action::NextRange => {
+                self.extras.next_range();
+                self.dirty = true;
+            }
             Action::Paul => {
                 self.dungeon.paul = !self.dungeon.paul;
                 self.dirty = true;
@@ -263,7 +321,23 @@ impl State {
             Action::Scale(by) => self.ui.nudge(0.0, 0.0, by),
             Action::Hide => self.ui.hide_selected(),
             Action::Reset => self.ui.reset(),
-            Action::Close => return true,
+            Action::Sim => {
+                self.sim.open(None);
+            }
+            Action::SimStart(index) => self.sim.start(index),
+            Action::SimSlot(slot) => {
+                self.sim.click(slot, Instant::now());
+                self.dirty |= std::mem::take(&mut self.sim.dirty);
+            }
+            Action::SimBack => {
+                if !self.sim.back() {
+                    self.sim.close();
+                }
+            }
+            Action::Close => {
+                self.sim.close();
+                return true;
+            }
         }
         self.refresh_hud();
         false
@@ -284,6 +358,9 @@ impl State {
             "camp" => &mut b.camp,
             "terms" => &mut b.terms,
             "waypoints" => &mut self.secrets.on,
+            "croesus" => &mut self.croesus.on,
+            "gyro" => &mut self.gyro.on,
+            "beam" => &mut self.beams.on,
             _ => return self.solvers.config.flag(name),
         })
     }
@@ -303,6 +380,9 @@ impl State {
             "camp" => b.camp,
             "terms" => b.terms,
             "waypoints" => self.secrets.on,
+            "croesus" => self.croesus.on,
+            "gyro" => self.gyro.on,
+            "beam" => self.beams.on,
             _ => self.solvers.config.on(name),
         }
     }
@@ -387,7 +467,7 @@ impl State {
         };
         let text = match word {
             "add" => {
-                let (at, what) = match self.secrets.recent_click() {
+                let (at, what) = match self.secrets.recent_click(room, frame) {
                     Some(at) => (at, "the block you clicked"),
                     None => (here, "where you stand"),
                 };
@@ -409,18 +489,36 @@ impl State {
         if !(self.ui.dirty || self.dirty || self.world.dirty || self.solvers.dirty || self.secrets.dirty) {
             return;
         }
-        if let Some(path) = &self.save_path {
-            // A failed write keeps the settings for this session only.
+        if let Some(path) = self.save_path.as_ref().filter(|_| !self.read_only) {
+            // A failed write keeps the old file.
             let paul = format!("paul\t{}\n", self.dungeon.paul);
             let data = self.ui.serialize() + &self.splits.serialize() + &self.world.serialize() + &self.solvers.serialize() + &paul
-                + &self.flags() + &self.secrets.serialize();
-            let _ = std::fs::write(path, data);
+                + &self.flags() + &self.secrets.serialize()
+                + &self.sim.serialize()
+                + &self.extras.serialize();
+            let _ = save::write(path, &data);
         }
         self.ui.dirty = false;
         self.dirty = false;
         self.world.dirty = false;
         self.solvers.dirty = false;
         self.secrets.dirty = false;
+    }
+
+    /// Loads the settings file and remembers where to write them.
+    fn open(&mut self, path: PathBuf) {
+        match save::read(&path) {
+            save::Loaded::Data(data) => self.load(&data),
+            save::Loaded::New => {}
+            save::Loaded::Broken(error) => {
+                self.read_only = true;
+                self.warning = Some(format!(
+                    "Could not read {SAVE_FILE} ({error}). Settings are not saved until this is fixed; \
+                     {SAVE_FILE}.bak holds the last good copy."
+                ));
+            }
+        }
+        self.save_path = Some(path);
     }
 
     /// The switches this file saves, one per line.
@@ -440,6 +538,10 @@ impl State {
         self.puzzles.leave();
         self.boss.leave();
         self.secrets.leave();
+        self.extra = Default::default();
+        self.gyro.reset();
+        self.beams.clear();
+        self.hidden.ids.clear();
         self.map = None;
         self.saves = Default::default();
         self.ticks_boss = Default::default();
@@ -453,6 +555,8 @@ impl State {
         self.world.load(data);
         self.solvers.load(data);
         self.secrets.load(data);
+        self.sim.load(data);
+        self.extras.load(data);
         for line in data.lines() {
             if let Some((name, on)) = line.strip_prefix("flag\t").and_then(|l| l.split_once('\t')) {
                 if let Some(flag) = self.flag(name) {
@@ -471,6 +575,16 @@ impl State {
             self.leave_server();
         }
         self.server = Some(lobby);
+    }
+
+    /// The unclaimed chest count, from the tab list in a dungeon or its hub.
+    fn read_chests(&mut self) {
+        if !matches!(self.location.island, Island::Dungeon | Island::DungeonHub) {
+            return;
+        }
+        if self.croesus.tab(&self.snapshot.tab) && self.ui.enabled("chests") {
+            self.alert("Chest limit reached!");
+        }
     }
 
     /// Feeds the polled tab list and sidebar into the dungeon state.
@@ -496,6 +610,7 @@ impl State {
     /// A server chat line. Returns what to add to chat.
     fn chat(&mut self, message: &str) -> Vec<Text> {
         let now = Instant::now();
+        self.warp.chat(message, now);
         if message == "Starting in 1 second." {
             let run = matches!(self.location.island, Island::Dungeon | Island::Kuudra);
             if let Some(floor) = self.location.floor.clone().filter(|_| run) {
@@ -516,6 +631,7 @@ impl State {
             self.dungeon.chat(message);
             self.world.marks.chat(message);
             self.ticks_boss.chat(message, now);
+            lines.extend(self.extra.chat(message, now).iter().map(|line| prefixed(line, "gold")));
             if let Some(times) = self.terminals.chat(message, now) {
                 lines.push(prefixed(&times, "aqua"));
             }
@@ -537,16 +653,19 @@ impl State {
     fn run(&mut self, args: &str) -> Vec<Text> {
         match args.trim() {
             "" | "menu" => {
+                self.sim.close();
                 self.ui.stop_editing();
                 self.open_in = 2;
                 Vec::new()
             }
             "hud" => {
+                self.sim.close();
                 self.ui.start_editing();
                 self.open_in = 2;
                 Vec::new()
             }
             "way" => {
+                self.sim.close();
                 self.ui.stop_editing();
                 self.menu.switch(Tab::Waypoints);
                 self.open_in = 2;
@@ -555,6 +674,15 @@ impl State {
             "hud reset" => {
                 self.ui.reset();
                 vec![prefixed("Layout reset", "green")]
+            }
+            command if command.split_whitespace().next() == Some("sim") => {
+                let name = command.split_whitespace().nth(1);
+                if !self.sim.open(name) {
+                    return vec![prefixed("/odin sim [panes | rubix | numbers | starts | select]", "red")];
+                }
+                self.ui.stop_editing();
+                self.open_in = 2;
+                Vec::new()
             }
             command if command.split_whitespace().next() == Some("way") => self.world.command(command),
             command if command.split_whitespace().next() == Some("secret") => {
@@ -596,6 +724,36 @@ impl State {
                 }));
                 lines
             }
+            "prices" => {
+                let Some(folder) = self.save_path.as_ref().and_then(|p| p.parent()) else { return Vec::new() };
+                vec![prefixed(&self.profit.load(folder), "white")]
+            }
+            command if command == "name" || command.starts_with("name ") => {
+                let text = command[4..].trim().replace('&', "§");
+                self.dirty = true;
+                if text.is_empty() || text == "off" {
+                    if self.extras.on("own-name") {
+                        self.extras.toggle("own-name");
+                    }
+                    return vec![prefixed("Own name shown as it is. /odin name <text> to change it.", "gray")];
+                }
+                self.extras.name = text;
+                if !self.extras.on("own-name") {
+                    self.extras.toggle("own-name");
+                }
+                vec![prefixed(&format!("On your screen your name is now {}", self.extras.name), "green")]
+            }
+            command if command == "size" || command.starts_with("size ") => {
+                let Some(size) = extras::parse_size(&command[4..]) else {
+                    return vec![prefixed("/odin size <x> <y> <z>, each from -1 to 3", "red")];
+                };
+                self.extras.size = size;
+                if !self.extras.on("size") {
+                    self.extras.toggle("size");
+                }
+                self.dirty = true;
+                vec![prefixed("Player size set", "green")]
+            }
             "paul" => {
                 self.dungeon.paul = !self.dungeon.paul;
                 self.dirty = true;
@@ -614,7 +772,7 @@ impl State {
                     Some(name) => self.ui.toggle(name).map(|on| {
                         format!("{name} {}", if on { "on" } else { "off" })
                     }),
-                    None => Err("/odin | hud | hud reset | toggle <name> | way | pb | paul | where | doors | room | secret | lag | lag reset".into()),
+                    None => Err("/odin | hud | hud reset | toggle <name> | way | pb | paul | where | doors | room | secret | sim | prices | name | size | lag | lag reset".into()),
                 };
                 match reply {
                     Ok(reply) => vec![prefixed(&reply, "green")],
@@ -630,14 +788,24 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// No entity: network ids are positive.
+const NO_ID: u32 = 0;
+
 #[derive(Default)]
 struct OdinPort {
     /// `Arc` because command executors outlive the `&self` that registers them.
     state: Arc<Mutex<State>>,
     /// The flame particle, which marks a spawning M7 dragon.
     flame: OnceLock<ParticleKey>,
+    /// Witch particles show a Gyro Wand cast, fireworks a mage beam.
+    witch: OnceLock<ParticleKey>,
+    firework: OnceLock<ParticleKey>,
     /// Hook and frame times, behind a lock of their own.
     lag: Arc<lag::Lag>,
+    /// The own entity id while player size is on, else `NO_ID`. Kept outside
+    /// the lock: the model hook runs for every model drawn.
+    sized: AtomicU32,
+    explosion: OnceLock<[ParticleKey; 2]>,
 }
 
 /// The reply to the text after `/odin`. Lag needs only its own lock.
@@ -676,15 +844,16 @@ fn stack_info(host: &dyn ClientHost, stack: &ItemStack) -> terminals::Stack {
 
 fn mark_terminal(
     host: &dyn ClientHost,
+    title: &str,
     kind: &terminals::Kind,
+    cache: &mut terminals::Cache<ItemStack>,
     goal: &mut Option<usize>,
     draw: &mut dyn mod_api::DrawContext,
 ) {
     let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
     let Some(boxes) = menu.slot_boxes(host) else { return };
-    let slots: Vec<terminals::Stack> = (0..kind.size().min(boxes.len()))
-        .map(|i| menu.slot(host, i).flatten().map(|s| stack_info(host, &s)).unwrap_or_default())
-        .collect();
+    let now = (0..kind.size().min(boxes.len())).map(|i| menu.slot(host, i).flatten());
+    let slots = cache.update(title, now, |s| stack_info(host, s));
     for (slot, color, label) in terminals::solve(kind, &slots, goal) {
         let Some(Some([x, y, w, h])) = boxes.get(slot).copied() else { continue };
         draw.fill([x, y, w, h], color);
@@ -698,6 +867,11 @@ fn mark_terminal(
 impl Hooks for OdinPort {
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
         let _ = self.flame.set(registrar.particle_key("minecraft:flame"));
+        let _ = self.witch.set(registrar.particle_key("minecraft:witch"));
+        let _ = self.firework.set(registrar.particle_key("minecraft:firework"));
+        let _ = self.explosion.set(
+            ["minecraft:explosion", "minecraft:explosion_emitter"].map(|id| registrar.particle_key(id)),
+        );
         // Options > Mods > Config opens the menu. A refusal only loses that button.
         let _ = registrar.register_config_screen(Arc::new(|_: &dyn ClientHost| true));
     }
@@ -712,10 +886,12 @@ impl Hooks for OdinPort {
             [
                 "", "menu", "hud", "hud reset", "paul", "pb", "where", "doors", "room", "secret add",
                 "secret remove", "secret clear", "secret clear all", "secret import", "lag", "lag reset",
+                "sim", "prices", "name off",
             ]
             .map(String::from)
             .into();
         paths.extend(ui::names().map(|n| format!("toggle {n}")));
+        paths.extend(termsim::NAMES.iter().map(|(n, _)| format!("sim {n}")));
         for path in paths {
             let (state, lag) = (self.state.clone(), self.lag.clone());
             let usage = format!("odin {path}").trim_end().to_string();
@@ -739,13 +915,18 @@ impl Hooks for OdinPort {
         let _timer = self.lag.time(lag::Hook::TickPost);
         let mut s = lock(&self.state);
         if s.save_path.is_none() {
-            let path = host.config_dir().join(SAVE_FILE);
-            if let Ok(data) = std::fs::read_to_string(&path) {
-                s.load(&data);
-            }
-            s.save_path = Some(path);
+            s.open(host.config_dir().join(SAVE_FILE));
+            let _ = s.profit.load(&host.config_dir());
         }
         s.save();
+        if host.local_player().is_some() {
+            if let Some(warning) = s.warning.take() {
+                // Printing takes the chat path, which locks the state.
+                drop(s);
+                reply(host, vec![prefixed(&warning, "red")]);
+                s = lock(&self.state);
+            }
+        }
         s.ticks = s.ticks.wrapping_add(1);
         if s.open_in > 0 {
             s.open_in -= 1;
@@ -756,9 +937,21 @@ impl Hooks for OdinPort {
                 s = lock(&self.state);
             }
         }
-        if host.mod_screen() != Some(MOD_ID) && s.open_in == 0 && s.ui.editing {
-            s.ui.stop_editing();
+        if host.mod_screen() != Some(MOD_ID) && s.open_in == 0 {
+            if s.ui.editing {
+                s.ui.stop_editing();
+            }
+            s.sim.close();
         }
+        s.own = host.local_player().and_then(|p| {
+            let entity = p.entity();
+            Some((entity.name(host)?, entity.id()))
+        });
+        let sized = s.own.as_ref().filter(|_| s.location.in_skyblock && s.extras.on("size"));
+        self.sized.store(sized.map_or(NO_ID, |o| o.1), Ordering::Relaxed);
+        let State { hidden, extras, location, dungeon, .. } = &mut *s;
+        let active = location.island == Island::Dungeon && extras.on("hide-players");
+        hidden.tick(host, &dungeon.team, extras.range, active);
         // Every fourth tick is enough for gear and kinder to a phone.
         if s.ticks % 4 == 0 {
             let breaker = s.location.island == Island::Dungeon && s.ui.enabled("breaker");
@@ -766,6 +959,19 @@ impl Hooks for OdinPort {
         }
         let State { spring, gear, .. } = &mut *s;
         spring.tick(gear);
+        let State { gyro, location, dungeon, gear, .. } = &mut *s;
+        if location.in_skyblock {
+            gyro.tick(host, &gear.held.id, gear.sneaking);
+        } else {
+            gyro.target = None;
+        }
+        // The class is only known from a dungeon's team list.
+        if gear.held.id == gyro::WAND {
+            let own = host.local_player().and_then(|p| p.entity().name(host)).unwrap_or_default();
+            gyro.length = gyro::cooldown(&dungeon.team, &own);
+        }
+        let State { beams, ticks, .. } = &mut *s;
+        beams.expire(*ticks);
         let State { world, location, dungeon, gear, ticks, .. } = &mut *s;
         let had_mimic = dungeon.mimic;
         world.tick(host, location, dungeon, gear, *ticks);
@@ -780,6 +986,13 @@ impl Hooks for OdinPort {
         if let Some(message) = s.world.marks.alert.take() {
             s.alert(message);
         }
+        let extra = s.extra.tick(Instant::now());
+        if !extra.is_empty() {
+            // Printing takes the chat path, which locks the state.
+            drop(s);
+            reply(host, extra.iter().map(|line| prefixed(line, "gold")).collect());
+            s = lock(&self.state);
+        }
         if s.ticks % POLL_TICKS == 0 {
             s.snapshot = location::read(host);
             s.location = location::parse(&s.snapshot);
@@ -787,6 +1000,7 @@ impl Hooks for OdinPort {
             // Hypixel often reports 0 or 1 ms, which is not a real ping.
             s.performance.ping = host.client_session().client_latency().filter(|ms| *ms > 1);
             s.read_dungeon();
+            s.read_chests();
             if let Some([x, _, z]) = host.local_player().and_then(|p| p.entity().position_at(host, 1.0)) {
                 s.dungeon.update_boss(x, z);
             }
@@ -847,6 +1061,16 @@ impl Hooks for OdinPort {
         if !s.location.in_skyblock {
             return Flow::Continue;
         }
+        // Display only: our own reading below uses the line as it arrived.
+        if event.overlay && s.extras.on("bar-numbers") {
+            name::edit_literals(event.message, &|line| {
+                let cut = actionbar::strip(line);
+                (cut != line).then_some(cut)
+            });
+        }
+        if let Some((own, _)) = s.own.as_ref().filter(|_| s.extras.on("own-name")) {
+            name::edit_literals(event.message, &|line| name::replace(line, own, &s.extras.name));
+        }
         if event.overlay {
             s.stats.read(&message);
             if let Some((found, max)) = stats::room_secrets(&message) {
@@ -854,6 +1078,11 @@ impl Hooks for OdinPort {
             }
         } else {
             let own = host.local_player().and_then(|p| p.entity().name(host));
+            if let Some((name, info)) = runinfo::party_join(&message) {
+                if own.as_deref() != Some(name) {
+                    s.alert(&format!("{name} joined: {info}"));
+                }
+            }
             let added = s.world.chat(&message, own.as_deref());
             let mut lines = s.chat(&message);
             lines.extend(added.map(|m| prefixed(&m, "green")));
@@ -907,9 +1136,11 @@ impl Hooks for OdinPort {
                 }
             }
             s.solvers.draw(host, &mut *event.draw);
+            s.gyro.draw(&mut *event.draw);
             if s.location.island == Island::Dungeon {
                 let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
                 if let Some([x, y, z]) = feet {
+                    s.beams.draw(&mut *event.draw, [x, y, z]);
                     s.puzzles.draw(&mut *event.draw, [x, y + 1.62, z]);
                 }
                 if let Some((name, frame)) = s.room() {
@@ -948,6 +1179,7 @@ impl Hooks for OdinPort {
     fn client_packet(&self, _host: &mut dyn ClientHost, event: &mut ClientPacketEvent<'_>) {
         let _timer = self.lag.time(lag::Hook::Packet);
         match event.packet.id.to_string().as_str() {
+            "minecraft:open_screen" => self.lag.container(Instant::now()),
             "minecraft:player_position" => lock(&self.state).puzzles.teleport_packet(),
             "minecraft:set_time" => lock(&self.state).performance.tps.packet(Instant::now()),
             _ => {}
@@ -967,16 +1199,112 @@ impl Hooks for OdinPort {
     }
 
     fn client_particle_add(&self, event: &mut ClientParticleAddEvent<'_>) -> Flow {
-        if self.flame.get() == Some(&event.options.key()) {
+        let _timer = self.lag.time(lag::Hook::ParticleAdd);
+        let key = event.options.key();
+        if self.explosion.get().is_some_and(|keys| keys.contains(&key)) {
+            let s = lock(&self.state);
+            if s.location.in_skyblock && s.extras.on("explosions") {
+                return Flow::Cancel;
+            }
+        }
+        if self.flame.get() == Some(&key) {
             lock(&self.state).boss.flame(*event.pos);
+        } else if self.witch.get() == Some(&key) && *event.velocity == [0.0; 3] {
+            let mut s = lock(&self.state);
+            if s.gyro.on && s.gear.held.id == gyro::WAND {
+                s.gyro.particle(event.pos[1], Instant::now());
+            }
+        } else if self.firework.get() == Some(&key) {
+            let mut s = lock(&self.state);
+            if s.beams.on && s.location.island == Island::Dungeon {
+                let tick = s.ticks;
+                s.beams.add(*event.pos, tick);
+                // As Odin: every firework spark in a dungeon, since a beam
+                // is only known after its first particles.
+                if s.extras.on("beam-particles") {
+                    return Flow::Cancel;
+                }
+            }
         }
         Flow::Continue
     }
 
+    fn render_player_pre(&self, _host: &dyn ClientHost, event: &mut RenderPlayerPreEvent<'_>) -> Flow {
+        let _timer = self.lag.time(lag::Hook::PlayerPre);
+        if !event.who.local && lock(&self.state).hidden.ids.contains(&event.player.id) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    fn render_living_pre(&self, _host: &dyn ClientHost, event: &mut RenderLivingPreEvent<'_>) -> Flow {
+        let _timer = self.lag.time(lag::Hook::LivingPre);
+        if event.entity.death_time > 0 {
+            let s = lock(&self.state);
+            if s.location.in_skyblock && s.extras.on("death-anim") {
+                return Flow::Cancel;
+            }
+        }
+        Flow::Continue
+    }
+
+    fn living_model_posed(&self, _context: &dyn LoopContext, event: &mut LivingModelPosedEvent<'_>) {
+        let own = self.sized.load(Ordering::Relaxed);
+        if own == NO_ID || event.entity.id != own || !event.layer.starts_with("minecraft:player") {
+            return;
+        }
+        let _timer = self.lag.time(lag::Hook::ModelPosed);
+        let scale = lock(&self.state).extras.size;
+        let root = event.model.root();
+        let (index, pose) = (root.index, root.pose());
+        let _ = event.model.set_pose(index, size::scaled(pose, scale));
+    }
+
+    fn camera_type_cycle(&self, _host: &mut dyn ClientHost, event: &mut CameraTypeCycleEvent<'_>) {
+        let _timer = self.lag.time(lag::Hook::CameraCycle);
+        if *event.next == CameraType::ThirdPersonFront && lock(&self.state).extras.on("no-front-cam") {
+            *event.next = CameraType::FirstPerson;
+        }
+    }
+
+    fn extract_block_screen_effect(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut ExtractBlockScreenEffectEvent<'_>,
+    ) -> Flow {
+        let _timer = self.lag.time(lag::Hook::ScreenEffect);
+        if event.effect == BlockScreenEffect::Fire {
+            let s = lock(&self.state);
+            if s.location.in_skyblock && s.extras.on("fire-overlay") {
+                return Flow::Cancel;
+            }
+        }
+        Flow::Continue
+    }
+
+    fn render_name_tag_can_render(&self, _host: &dyn ClientHost, event: &mut RenderNameTagCanRenderEvent<'_>) {
+        let _timer = self.lag.time(lag::Hook::NameTag);
+        if event.kind != "minecraft:player" {
+            return;
+        }
+        let s = lock(&self.state);
+        let Some((name, id)) = s.own.as_ref().filter(|_| s.extras.on("own-name")) else { return };
+        // The own model's tag is told as entity 0.
+        if event.entity_id == 0 || event.entity_id == *id {
+            let new = name::replace(event.text.as_deref().unwrap_or(name), name, &s.extras.name);
+            if new.is_some() {
+                *event.text = new;
+            }
+        }
+    }
+
     fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelUnloadEvent<'_>) {
+        let _timer = self.lag.time(lag::Hook::LevelUnload);
         let mut s = lock(&self.state);
         s.world.leave();
         s.performance.tps = Default::default();
+        s.gyro.reset();
+        s.beams.clear();
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
@@ -1007,7 +1335,8 @@ impl Hooks for OdinPort {
     }
 
     fn render_frame_post(&self, _host: &mut dyn ClientHost, event: &mut RenderFramePostEvent) {
-        self.lag.record(lag::Hook::Frame, event.elapsed, Instant::now());
+        self.lag.frame(event.elapsed, Instant::now());
+        let _timer = self.lag.time(lag::Hook::FramePost);
         lock(&self.state).performance.frame(event.elapsed);
     }
 
@@ -1028,7 +1357,11 @@ impl Hooks for OdinPort {
         if event.screen.mod_screen == Some(MOD_ID) {
             lock(&self.state).mounted.clear();
         }
-        lock(&self.state).solvers.rubix = None;
+        {
+            let mut s = lock(&self.state);
+            s.solvers.rubix = None;
+            s.term_cache.clear();
+        }
         if matches!(event.screen.id, "pause" | "paused") {
             event.widgets.add_button(Button::new([4.0, 4.0, 60.0, 20.0], Text::literal("Odin"), |_, host| {
                 host.mod_screen_open_child(MOD_ID);
@@ -1040,10 +1373,23 @@ impl Hooks for OdinPort {
         let _timer = self.lag.time(lag::Hook::ScreenRender);
         if let Some(title) = event.screen.title {
             let title = text::strip_codes(&text::raw(title));
+            if croesus::is_menu(&title) {
+                let mut s = lock(&self.state);
+                if s.location.in_skyblock && s.croesus.on {
+                    s.croesus.mark(host, &mut *event.draw);
+                }
+            }
+            if profit::is_preview(&title) {
+                let mut s = lock(&self.state);
+                if s.location.in_skyblock && s.extras.on("profit") {
+                    s.profit.draw(host, &mut *event.draw);
+                }
+            }
             if let Some(kind) = terminals::kind(&title) {
                 let mut s = lock(&self.state);
                 if s.location.island == Island::Dungeon && s.solvers.config.terminals {
-                    mark_terminal(host, &kind, &mut s.solvers.rubix, &mut *event.draw);
+                    let State { solvers, term_cache, .. } = &mut *s;
+                    mark_terminal(host, &title, &kind, term_cache, &mut solvers.rubix, &mut *event.draw);
                 }
             }
         }
@@ -1082,6 +1428,7 @@ mod tests {
         s.load(old);
         assert!(s.world.config.spring_box && !s.world.config.mobs);
         assert!(!s.ui.enabled("breaker"));
+        assert!(s.ui.enabled("warp"));
         let spring = ui::names().position(|n| n == "spring").unwrap();
         assert_eq!(s.ui.widgets[spring].x, 0.3);
         assert_eq!(s.world.toggle("spring-box"), Some(false));
@@ -1093,9 +1440,69 @@ mod tests {
     }
 
     #[test]
+    fn a_093_save_keeps_the_new_defaults_and_round_trips() {
+        let old = "paul\ttrue\nflag\tboulder\tfalse\nworld5\tfalse\nwarp false 0.1 0.1 1\n";
+        let mut s = State::default();
+        s.load(old);
+        assert!(s.croesus.on && s.gyro.on && !s.beams.on);
+        assert!(!s.ui.enabled("chests") && s.ui.enabled("gyrocd") && !s.ui.enabled("warp"));
+        s.sim.load("sim\trubix\t2.5\n");
+        s.croesus.on = false;
+        s.beams.on = true;
+        let mut other = State::default();
+        other.load(&(s.ui.serialize() + &s.flags() + &s.sim.serialize()));
+        assert!(!other.croesus.on && other.beams.on && !other.puzzles.config.boulder);
+        assert_eq!(other.sim.serialize(), "sim\trubix\t2.5\n");
+        assert_eq!(other.ui.widgets, s.ui.widgets);
+    }
+
+    #[test]
+    fn the_settings_file_is_never_lost() {
+        let folder = save::test_folder("settings");
+        let path = folder.join(SAVE_FILE);
+        let mut new = State::default();
+        new.open(path.clone());
+        new.dungeon.paul = true;
+        new.dirty = true;
+        new.save();
+        let mut back = State::default();
+        back.open(path.clone());
+        assert!(back.dungeon.paul && !back.read_only && back.warning.is_none());
+        // Not UTF-8: left exactly as it is.
+        std::fs::write(&path, [b'p', 0xFF, 0xFE]).unwrap();
+        let mut broken = State::default();
+        broken.open(path.clone());
+        broken.dirty = true;
+        broken.save();
+        assert!(broken.read_only && broken.warning.is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), [b'p', 0xFF, 0xFE]);
+        assert!(std::fs::read_to_string(folder.join("odin_port.txt.bak")).unwrap().contains("paul\ttrue"));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn more_tab_starts_off_and_is_saved() {
+        let mut s = State::default();
+        s.load("paul\ttrue\nflag\tbeam\ttrue\n");
+        assert_eq!(s.extras, extras::Extras::default());
+        s.menu.switch(Tab::More);
+        let rows = s.rows();
+        assert_eq!(rows.len(), extras::SWITCHES.len() + 1);
+        assert!(rows.iter().all(|r| r.on != Some(true)));
+        assert_eq!(s.run("name &6Boss")[0], prefixed("On your screen your name is now §6Boss", "green"));
+        s.run("size 1 0.5 1");
+        let mut other = State::default();
+        other.load(&s.extras.serialize());
+        assert_eq!(other.extras, s.extras);
+        assert!(other.extras.on("own-name") && other.extras.on("size"));
+        s.run("name off");
+        assert!(!s.extras.on("own-name"));
+    }
+
+    #[test]
     fn menu_rows_match_their_switches_and_paul_is_saved() {
         let mut s = State::default();
-        for tab in [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times] {
+        for tab in [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More] {
             s.menu.switch(tab);
             for row in s.rows() {
                 if let (Some(on), Some(Action::World(name))) = (row.on, row.action) {
@@ -1114,12 +1521,14 @@ mod tests {
             assert_eq!(SOLVE[i].0, name);
         }
         for (name, _) in SOLVE {
-            assert!(s.solver_on(name), "{name}");
-            *s.flag(name).unwrap() = false;
-            assert!(!s.solver_on(name), "{name}");
+            // Only the mage beam starts off: its particles stay.
+            let was = s.solver_on(name);
+            assert_eq!(was, name != "beam", "{name}");
+            *s.flag(name).unwrap() = !was;
+            assert_eq!(s.solver_on(name), !was, "{name}");
             let mut other = State::default();
             other.load(&(s.solvers.serialize() + &s.flags()));
-            assert!(!other.solver_on(name), "{name}");
+            assert_eq!(other.solver_on(name), !was, "{name}");
         }
     }
 }

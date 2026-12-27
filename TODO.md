@@ -3,12 +3,24 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.3
+Current build: 0.9.4
 
-## Next: test 0.9.3 on the phone
+## Next: test 0.9.4 on the phone
 0.9.0 was partly played: it starts, Three Weirdos and quiz questions 2 and 3 worked, and beams drew.
 0.9.1 fixes what was found but has not been played yet. If something is wrong, stand in that
 room, type `/odin room` and send the reply.
+- [ ] Terminal sim (Dungeon tab): each type can be finished by touch, squares are big enough, best time stays after a restart
+- [ ] Croesus: green, gold and dark red runs, items still recognisable
+- [ ] Chests box: the count matches the tab list
+- [ ] Gyro Wand: ring where you look, red with a countdown after a cast (also as Mage)
+- [ ] Mage beam: turn it on (Solve tab), a line follows your left click beam in a dungeon
+- [ ] Warp box, party finder join alert, end-of-run summary
+- [ ] Chest freeze: open a chest, run `/odin lag` right after the freeze and send the output
+- [ ] More tab: each switch does what it says, and nothing changes while all are off
+- [ ] Hide bar numbers: health, mana and defense go; secrets and skill XP stay; our boxes still update
+- [ ] Croesus profit: with `odin_prices.json` saved, the two best chests are highlighted
+- [ ] Own size: feet stay on the ground, held items and armour follow
+- [ ] Sharp Shooter: marks stay while shooting, go on completion and after stepping off
 - [x] It compiles in Starling and the game starts (0.9.0)
 - [ ] Spring Boots: a red box shows where you land while charging, and goes after the jump (0.9.3)
 - [ ] TPS: close to 20.0 next to FPS, and back again after changing server (0.9.3)
@@ -52,7 +64,7 @@ room, type `/odin room` and send the reply.
 - [x] Ragnarock alert
 - [x] Splits and personal bests
 - [x] Tap-to-toggle chat menu (`/odin`, replaced by the 0.7.0 touch menu)
-- [ ] Hide the action bar's own numbers (waits: changing the message needs a `Flow` variant we don't know)
+- [x] Hide the action bar's own numbers (0.9.4, needs testing)
 - [x] Spring Boots landing box (0.9.3, needs testing)
 - [x] TPS (0.9.3, needs testing)
 - [x] **Test:** values match the game, boxes don't cover touch buttons
@@ -105,14 +117,27 @@ room, type `/odin room` and send the reply.
 
 ## Phase 6: Extras
 - [x] Tap-to-toggle menu screen (0.7.0, tested)
-- [ ] Party finder info, dungeon queue, Croesus helper
+- [x] Party finder join alert (0.9.4, needs testing)
+- [ ] Party finder stats (waits: needs web access)
+- [x] Dungeon queue: warp cooldown (0.9.4, needs testing)
+- [ ] Dungeon queue: auto requeue and kick (parked: ban risk)
+- [x] Croesus: chest states and unclaimed count (0.9.4, needs testing)
+- [x] Croesus: profit from a saved price file (0.9.4, needs testing)
 - [x] Breaker display (0.9.3, needs testing)
 - [ ] Room clear alert (waits: needs map checkmarks, which Starling cannot read)
-- [ ] Extra end-of-run stats
-- [ ] Gyro Wand area and cooldown, mage beam look
-- [ ] Camera, hide players, player size, render optimizer
-- [ ] Custom name replacer
-- [ ] Terminal simulator
+- [x] Extra end-of-run stats (0.9.4, needs testing)
+- [x] Gyro Wand area and cooldown (0.9.4, needs testing)
+- [x] Mage beam line (0.9.4, needs testing)
+- [x] Mage beam: hide the particles (0.9.4, needs testing)
+- [x] Camera, hide teammates, own player size (0.9.4, needs testing)
+- [x] Render optimizer: dying mobs, explosion particles, fire overlay (0.9.4, needs testing)
+- [ ] Hide other players (waits: client mods cannot read an entity's UUID, so NPCs would go too)
+- [ ] Render optimizer: falling blocks, lightning, XP orbs, dying armor stands, bone meal, fairy,
+  weaver and tentacle heads (no client hook for them)
+- [x] Custom own name in chat, action bar and name tag (0.9.4, needs testing)
+- [ ] Custom name in the tab list, sidebar and menus (no client hook)
+- [x] Terminal simulator (0.9.4, needs testing)
+- [ ] Terminal simulator: Melody (left out: needs a timed row)
 - [ ] **Test:** nothing breaks earlier phases
 
 ## Phase 7: Kuudra (last) (only splits exist so far)
@@ -128,5 +153,6 @@ These send inputs, chat or clicks for you, or change how you click.
 - Command, pet, wardrobe and loadout keybinds, slot binds
 - Chat commands and auto messages (melody message)
 - Custom terminal GUI, leap menu
+- Dungeon queue auto requeue and kick
 - No Cursor Reset
 - Note: the mimic party message (0.6.0) is already built and sends chat for you. Off by default.

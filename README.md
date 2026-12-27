@@ -15,7 +15,9 @@ The solvers only **show** you the answer. The clicking is still your job.
 | 🛡️ **Vitals** | Health, defense, mana, FPS, TPS, ping, quiver, Spring Boots height, Breaker charges |
 | ⏱️ **Time** | Dungeon and Kuudra splits, best times, terminal times, run summary |
 | 🗺️ **Dungeons** | Map box, room names, score, secrets, crypts, blessings, mimic detection |
+| 🎒 **Extras** | Croesus chest states and count, Gyro Wand area and cooldown, mage beam, Croesus profit, warp cooldown, party finder join alert, terminal simulator |
 | 📍 **Markers** | Waypoints, secret waypoints per room, door and key boxes, starred mobs, etherwarp preview, Spring Boots landing box |
+| 👁️ **More tab** | Hide bar numbers, teammates, dying mobs, explosions, fire; no front camera; own name and size (all off at first) |
 | 🧩 **Puzzles** | Quiz, Blaze, Boulder, Ice Fill, Creeper Beams, Water Board, Teleport Maze, Three Weirdos |
 | ⚔️ **Bosses** | Terminals, Simon Says, Arrow Align, Livid, Spirit Bear, Wither Dragons, King Relics, Blood Camp |
 
@@ -35,6 +37,10 @@ The solvers only **show** you the answer. The clicking is still your job.
 | `/odin way` | Party and saved waypoints |
 | `/odin secret add [label]` | Mark a secret (also `remove`, `clear`, `clear all`) |
 | `/odin secret import [file name]` | Load Odin waypoint packs from the mod's config folder |
+| `/odin sim [name]` | Practice terminals: `panes`, `rubix`, `numbers`, `starts`, `select` |
+| `/odin prices` | Reload the chest price file and show its age |
+| `/odin name <text>` / `/odin name off` | Your name on your own screen (`&` colour codes) |
+| `/odin size <x> <y> <z>` | Your own player's drawn size, -1 to 3 |
 | `/odin pb` | Your best times |
 | `/odin paul` | Add Paul's +10 to the score |
 | `/odin where` / `/odin room` / `/odin doors` | What the mod thinks it sees, handy for bug reports |
@@ -47,19 +53,27 @@ Put your Odin pack files in the folder that holds `odin_port.txt`. `/odin secret
 a saved export string both work. Route (etherwarp) steps are skipped for now.
 `/odin secret clear all` removes every saved point, including your own.
 
+## Chest prices
+
+The mod does no networking. Save <https://lb.odtheking.com/averages/7day> as `odin_prices.json` in the
+folder that holds `odin_port.txt`, then `/odin prices`, and turn on Croesus profit (More tab).
+
 ## Where the saga stands
 
-**Version 0.9.3.** Most features up to 0.8.1 have been tested on a phone.
+**Version 0.9.4.** Most features up to 0.8.1 have been tested on a phone.
 A first play test of 0.9.0 found that the map showed the whole dungeon without its doors, the first
 quiz question was not solved and shot Creeper Beams seemed to stay. The 0.9.1 fixes for these, and
-the rest of the 0.9.0, 0.9.2 and 0.9.3 additions, are **not yet play-tested**.
+the rest of the 0.9.0, 0.9.2, 0.9.3 and 0.9.4 additions, are **not yet play-tested**.
 If something looks wrong, stand in that room, type `/odin room` and send the reply.
 
 See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md). Kuudra helpers are saved for last.
 
 ## Play fair
 
-Hypixel decides which mods are allowed, so use this at your own risk.
+Hypixel's [Allowed Modifications](https://support.hypixel.net/hc/en-us/articles/6472550754962) page says
+all use of mods is at your own risk, that anything outside its allowed categories should be assumed
+disallowed, and names mini-maps as not permitted. This mod has a dungeon map box and solvers: read the
+page and decide for yourself what to turn on.
 The optional `mimic-party` message sends chat for you and is off by default.
 
 ## Credits

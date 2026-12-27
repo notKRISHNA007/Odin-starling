@@ -18,6 +18,12 @@ pub struct Data<'a> {
     pub dungeon: &'a Dungeon,
     pub saves: &'a Invincibility,
     pub ticks: &'a BossTimers,
+    /// Seconds until the party's warp cooldown ends.
+    pub warp: Option<u32>,
+    /// Seconds of Gyro Wand cooldown left.
+    pub gyro: Option<u32>,
+    /// Unclaimed Croesus chests.
+    pub chests: Option<u64>,
     /// Secrets found and total in this room.
     pub room: Option<(u64, u64)>,
     pub alert: Option<&'a (String, Instant)>,
@@ -58,6 +64,8 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
             }
             lines
         }
+        "warp" => d.warp.map_or(Vec::new(), |secs| vec![vec![("Warp: ".into(), ACCENT), (format!("{secs}s"), WHITE)]]),
+        "gyrocd" => d.gyro.map_or(Vec::new(), |secs| vec![vec![("Gyro: ".into(), 0xFFAA00AA), (format!("{secs}s"), WHITE)]]),
         "alert" => d
             .alert
             .filter(|(_, until)| *until > Instant::now())
@@ -75,6 +83,9 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
             _ => Vec::new(),
         },
         "lobby" => optional("Lobby", &loc.lobby),
+        "chests" if matches!(loc.island, Island::Dungeon | Island::DungeonHub) => d.chests.map_or(Vec::new(), |n| {
+            vec![vec![("Chests: ".into(), 0xFFFFAA00), (n.to_string(), 0xFF55FF55)]]
+        }),
         "saves" => d
             .saves
             .rows(Instant::now())

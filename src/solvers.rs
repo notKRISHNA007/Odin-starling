@@ -53,8 +53,7 @@ pub struct Solvers {
     pub config: Config,
     pub dirty: bool,
     pub simon: Simon,
-    marked: Vec<Pos>,
-    target: Option<Pos>,
+    sharp: crate::sharp::Sharp,
     livid: Option<&'static str>,
     livid_body: Option<EntityRef>,
     /// Three Weirdos chests and whether each holds the reward.
@@ -266,13 +265,9 @@ impl Solvers {
         let [x, y, z] = pos;
         if z == 50 && [64, 66, 68].contains(&x) && [126, 128, 130].contains(&y) {
             if old == "emerald_block" && new == "blue_terracotta" {
-                self.marked.push(pos);
-                if self.target == Some(pos) {
-                    self.target = None;
-                }
+                self.sharp.went_out(pos, Instant::now());
             } else if old == "blue_terracotta" && new == "emerald_block" {
-                self.marked.retain(|&p| p != pos);
-                self.target = Some(pos);
+                self.sharp.lit(pos, Instant::now());
             }
         }
         if (110..=111).contains(&x) && (120..=123).contains(&y) && (91..=95).contains(&z) {
@@ -287,6 +282,7 @@ impl Solvers {
     /// `clearing` is the dungeon before the boss; `floor` is "F7", "M5" and so on.
     pub fn tick(&mut self, host: &dyn ClientHost, clearing: bool, floor: &str, ticks: u32) {
         let Some((at, level)) = here(host) else { return };
+        self.sharp.expire(Instant::now());
         // A first round that has gone quiet with the buttons out is over.
         if !self.simon.later && !self.simon.order.is_empty() {
             self.simon.idle += 1;
@@ -329,6 +325,12 @@ impl Solvers {
 
     /// Returns an alert naming the quiz answer.
     pub fn chat(&mut self, host: &dyn ClientHost, message: &str) -> Option<String> {
+        if message.contains(" completed a device! (") {
+            let own = host.local_player().and_then(|p| p.entity().name(host));
+            if let (Some(own), Some((at, _))) = (own, here(host)) {
+                self.sharp.chat(message, &own, at);
+            }
+        }
         if let Some((npc, right)) = weirdo(message) {
             let Some((at, level)) = here(host) else { return None };
             let Some(stand) = around(host, level, at, 16.0).into_iter().find(|e| e.1 == npc) else { return None };
@@ -505,8 +507,8 @@ impl Solvers {
             outline(min, min.map(|v| v + 1.0), color, &mut lines);
         };
         if c.sharp {
-            self.marked.iter().for_each(|&p| cube(p, 0xFFFF5555));
-            self.target.into_iter().for_each(|p| cube(p, 0xFF55FF55));
+            self.sharp.marked.iter().for_each(|&p| cube(p, 0xFFFF5555));
+            self.sharp.target.into_iter().for_each(|p| cube(p, 0xFF55FF55));
         }
         if c.weirdos {
             self.chests.iter().for_each(|&(p, right)| cube(p, if right { 0xFF55FF55 } else { 0xFFFF5555 }));

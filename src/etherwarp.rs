@@ -57,19 +57,35 @@ pub fn cells(start: [f64; 3], dir: [f64; 3], length: f64) -> impl Iterator<Item 
     })
 }
 
-pub fn target(host: &dyn ClientHost, gear: &Gear) -> Option<Target> {
-    let held = &gear.held;
-    let conduit = held.id == "ETHERWARP_CONDUIT";
-    if !(conduit || held.ethermerge && gear.sneaking) {
-        return None;
-    }
+/// The eye position and look direction, and the level they are in.
+fn sight(host: &dyn ClientHost, sneaking: bool) -> Option<(LevelRef, [f64; 3], [f64; 3])> {
     let entity = host.local_player()?.entity();
     let [x, y, z] = entity.position_at(host, 1.0)?;
     let level = entity.level(host)?;
     let camera = host.camera()?;
     let (yaw, pitch) = (f64::from(camera.yaw).to_radians(), f64::from(camera.pitch).to_radians());
     let dir = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
-    let eye = [x, y + if gear.sneaking { 1.27 } else { 1.62 }, z];
+    Some((level, [x, y + if sneaking { 1.27 } else { 1.62 }, z], dir))
+}
+
+/// The first block in the way within `range`.
+pub fn looked_at(host: &dyn ClientHost, range: f64, sneaking: bool) -> Option<[i32; 3]> {
+    let (level, eye, dir) = sight(host, sneaking)?;
+    for at in cells(eye, dir, range) {
+        if !passable(host, level, at)? {
+            return Some(at);
+        }
+    }
+    None
+}
+
+pub fn target(host: &dyn ClientHost, gear: &Gear) -> Option<Target> {
+    let held = &gear.held;
+    let conduit = held.id == "ETHERWARP_CONDUIT";
+    if !(conduit || held.ethermerge && gear.sneaking) {
+        return None;
+    }
+    let (level, eye, dir) = sight(host, gear.sneaking)?;
     for at in cells(eye, dir, 57.0 + f64::from(held.tuned)) {
         if passable(host, level, at)? {
             continue;

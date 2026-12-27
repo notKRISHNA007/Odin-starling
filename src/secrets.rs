@@ -51,7 +51,8 @@ pub struct Secrets {
     rooms: BTreeMap<String, Vec<Point>>,
     /// Secrets taken this run, as room and room position.
     done: Vec<(String, Pos)>,
-    last_click: Option<(Pos, Instant)>,
+    /// The clicked block, when, and the room it was in.
+    last_click: Option<(Pos, Instant, Option<(String, [i32; 2])>)>,
     pub dirty: bool,
 }
 
@@ -72,8 +73,13 @@ impl Secrets {
     }
 
     /// The block right-clicked in the last ten seconds, for "add".
-    pub fn recent_click(&mut self) -> Option<Pos> {
-        self.last_click.take().filter(|c| c.1.elapsed().as_secs() < 10).map(|c| c.0)
+    /// Only one clicked in the room `add` is for.
+    pub fn recent_click(&mut self, room: &str, frame: Frame) -> Option<Pos> {
+        let here = |r: &(String, [i32; 2])| r.0 == room && r.1 == frame.clay;
+        self.last_click
+            .take()
+            .filter(|c| c.1.elapsed().as_secs() < 10 && c.2.as_ref().is_some_and(here))
+            .map(|c| c.0)
     }
 
     pub fn add(&mut self, room: &str, frame: Frame, world: Pos, label: &str) -> usize {
@@ -116,7 +122,8 @@ impl Secrets {
 
     /// A right-clicked block takes the secret on it.
     pub fn clicked(&mut self, room: Option<(&str, Frame)>, world: Pos) {
-        self.last_click = Some((world, Instant::now()));
+        let at = room.map(|(name, frame)| (name.to_string(), frame.clay));
+        self.last_click = Some((world, Instant::now(), at));
         if let Some((room, frame)) = room {
             self.take(room, |p| frame.real(p) == world);
         }
@@ -281,8 +288,14 @@ mod tests {
         s.clicked(Some(("Altar", a)), a.real([1, 2, 3]));
         assert_eq!(s.done.len(), 1);
         assert!(s.import("[1]").is_err());
-        assert_eq!(s.recent_click(), Some(a.real([1, 2, 3])));
-        assert_eq!(s.recent_click(), None);
+        assert_eq!(s.recent_click("Altar", a), Some(a.real([1, 2, 3])));
+        assert_eq!(s.recent_click("Altar", a), None);
+        // A click from another room, or from none known, is not saved here.
+        let b = Frame { rotation: Rotation::South, clay: [-168, -200] };
+        s.clicked(Some(("Altar", a)), [1, 2, 3]);
+        assert_eq!(s.recent_click("Spikes", b), None);
+        s.clicked(None, [1, 2, 3]);
+        assert_eq!(s.recent_click("Altar", a), None);
     }
 
     #[test]
