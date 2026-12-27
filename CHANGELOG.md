@@ -2,6 +2,13 @@
 
 Newest first.
 
+## 0.9.2
+
+not yet play-tested. /odin secret import now reads every .json file with "waypoint" in its name in the
+config folder, so packs need no renaming, or one file by name (/odin secret import my pack.json). It
+also reads Odin's export string saved to a file. The reply counts what each file gave. Etherwarp steps
+of route packs are skipped for now. New: /odin secret clear all removes the saved points of all rooms.
+
 ## 0.9.1
 
 fixes from the first 0.9.0 play test, not yet play-tested themselves. The map shows only rooms you

@@ -25,6 +25,7 @@ mod stats;
 mod text;
 mod timers;
 mod ui;
+mod unpack;
 mod world;
 
 use location::{Island, Location, Snapshot};
@@ -43,8 +44,6 @@ use std::time::{Duration, Instant};
 use ui::{Ui, prefixed};
 
 const SAVE_FILE: &str = "odin_port.txt";
-/// An Odin waypoint pack to import, next to the save file.
-const PACK_FILE: &str = "odin_waypoints.json";
 /// The Solve tab: switch name and label. The first seven are the solvers' own.
 const SOLVE: [(&str, &str); 19] = [
     ("terminals", "Terminals"),
@@ -376,14 +375,12 @@ impl State {
         let (word, label) = args.split_once(' ').unwrap_or((args, ""));
         if word == "import" {
             let Some(folder) = self.save_path.as_ref().and_then(|p| p.parent()) else { return Vec::new() };
-            let path = folder.join(PACK_FILE);
-            let result = std::fs::read_to_string(&path)
-                .map_err(|e| format!("{}: {e}", path.display()))
-                .and_then(|json| self.secrets.import(&json));
-            return vec![match result {
-                Ok(n) => prefixed(&format!("Imported {n} waypoints"), "green"),
-                Err(e) => prefixed(&e, "red"),
-            }];
+            let lines = self.secrets.import_files(folder, label.trim());
+            return lines.iter().map(|(ok, line)| prefixed(line, if *ok { "green" } else { "red" })).collect();
+        }
+        if args == "clear all" {
+            self.secrets.clear_all();
+            return vec![prefixed("Cleared every room", "green")];
         }
         let (Some((room, frame)), Some(here)) = (self.room(), self.here) else {
             return vec![prefixed("This room is not recognised yet.", "red")];
@@ -399,11 +396,11 @@ impl State {
             }
             "remove" if self.secrets.remove(room, frame, here) => format!("Removed the nearest point in {room}"),
             "remove" => format!("No points in {room}"),
-            "clear" => {
+            "clear" if label.is_empty() => {
                 self.secrets.clear(room);
                 format!("Cleared {room}")
             }
-            _ => "/odin secret add [label] | remove | clear | import".into(),
+            _ => "/odin secret add [label] | remove | clear [all] | import [file name]".into(),
         };
         vec![prefixed(&text, "green")]
     }
@@ -713,7 +710,7 @@ impl Hooks for OdinPort {
         let mut paths: Vec<String> =
             [
                 "", "menu", "hud", "hud reset", "paul", "pb", "where", "doors", "room", "secret add",
-                "secret remove", "secret clear", "secret import", "lag", "lag reset",
+                "secret remove", "secret clear", "secret clear all", "secret import", "lag", "lag reset",
             ]
             .map(String::from)
             .into();

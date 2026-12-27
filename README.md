@@ -33,18 +33,26 @@ The solvers only **show** you the answer. The clicking is still your job.
 | `/odin hud` / `/odin hud reset` | Move your boxes / put them back |
 | `/odin toggle <name>` | Turn a box on or off |
 | `/odin way` | Party and saved waypoints |
-| `/odin secret add [label]` | Mark a secret (also `remove`, `clear`, `import`) |
+| `/odin secret add [label]` | Mark a secret (also `remove`, `clear`, `clear all`) |
+| `/odin secret import [file name]` | Load Odin waypoint packs from the mod's config folder |
 | `/odin pb` | Your best times |
 | `/odin paul` | Add Paul's +10 to the score |
 | `/odin where` / `/odin room` / `/odin doors` | What the mod thinks it sees, handy for bug reports |
 | `/odin lag` / `/odin lag reset` | Worst frame and slowest mod hooks, to tell whether a freeze is the mod |
 
+## Waypoint packs
+
+Put your Odin pack files in the folder that holds `odin_port.txt`. `/odin secret import` reads every
+`.json` file there with "waypoint" in its name; add a file name to load just that one. Pack JSON and
+a saved export string both work. Route (etherwarp) steps are skipped for now.
+`/odin secret clear all` removes every saved point, including your own.
+
 ## Where the saga stands
 
-**Version 0.9.1.** Most features up to 0.8.1 have been tested on a phone.
+**Version 0.9.2.** Most features up to 0.8.1 have been tested on a phone.
 A first play test of 0.9.0 found that the map showed the whole dungeon without its doors, the first
 quiz question was not solved and shot Creeper Beams seemed to stay. The 0.9.1 fixes for these, and
-the rest of the 0.9.0 additions, are **not yet play-tested**.
+the rest of the 0.9.0 and 0.9.2 additions, are **not yet play-tested**.
 If something looks wrong, stand in that room, type `/odin room` and send the reply.
 
 See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md). Kuudra helpers are saved for last.

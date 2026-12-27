@@ -3,7 +3,7 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.1
+Current build: 0.9.2
 
 ## Next: test 0.9.1 on the phone
 0.9.0 was partly played: it starts, Three Weirdos and quiz questions 2 and 3 worked, and beams drew.
@@ -14,6 +14,7 @@ room, type `/odin room` and send the reply.
 - [ ] Map doors: normal, wither and blood doors in the right gaps; a wither door turns normal once opened
 - [ ] Quiz, first question: it is solved, or the question and options are printed in chat (send that line)
 - [ ] Creeper Beams: a shot pair goes at once, and nothing is left after the chest appears
+- [ ] `/odin secret import` with your pack files: the counts look right and secrets show in their rooms (0.9.2)
 - [ ] `/odin lag` after a freeze (for example opening a chest): send the reply
 - [ ] **Quiz**: the right button gets a green box and beam, and an alert names the answer
 - [ ] `/odin room` names the room you are in (try several rooms, and big ones)
@@ -95,7 +96,8 @@ room, type `/odin room` and send the reply.
 - [x] Dungeon map box (rooms you have been near; Starling cannot read the map item, so no checkmarks,
   teammates or far rooms)
 - [x] Secret waypoints per room (`/odin secret add [label] | remove | clear`)
-- [x] Import an Odin waypoint pack (`/odin secret import`, file `odin_waypoints.json`)
+- [x] Import Odin waypoint packs and export strings (`/odin secret import [file name]`)
+- [ ] Route support: show the etherwarp steps of route packs (skipped on import now)
 - [ ] **Test:** every room facing, map accuracy
 
 ## Phase 6: Extras
