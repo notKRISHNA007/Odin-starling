@@ -1540,7 +1540,7 @@ impl State {
                     Some(name) => self.ui.toggle(name).map(|on| {
                         format!("{name} {}", if on { "on" } else { "off" })
                     }),
-                    None => Err("/odin | hud | hud reset | toggle <name> | way | coords | stop | pb | paul | where | doors | room | secret | sim | prices | name | size".into()),
+                    None => Err("/odin | hud | hud reset | toggle <name> | way | coords | stop | pb | paul | where | doors | room | secret | sim | prices | name | item | players".into()),
                 };
                 match reply {
                     Ok(reply) => vec![prefixed(&reply, "green")],

@@ -16,6 +16,7 @@ Nothing in 0.9.5 or 0.9.6 has been tried on a phone yet.
 - [ ] Wrong terminal taps are blocked, on the normal window and on the custom screen (0.9.6, needs testing)
 - [ ] Arrow Align and Simon Says, with and without sneaking (0.9.6, needs testing)
 - [ ] Tic Tac Toe and Ice Path (0.9.6, needs testing)
+- [ ] M7 dragons: the line to the dragon and the best times (needs testing)
 - [ ] Three Weirdos, Quiz, the blaze room and F5 Livid (0.9.6, needs testing)
 
 ## Next: test 0.9.5 on the phone
