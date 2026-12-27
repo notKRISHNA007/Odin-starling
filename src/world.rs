@@ -275,8 +275,9 @@ impl World {
         let mut nearby = Vec::new();
         let _ = level.visit_entities_in(
             host,
-            [x - 40.0, y - 24.0, z - 40.0],
-            [x + 40.0, y + 24.0, z + 40.0],
+            // Rooms are never above one another: take their full height.
+            [x - 40.0, y - 100.0, z - 40.0],
+            [x + 40.0, y + 100.0, z + 40.0],
             &mut |entity| {
                 nearby.push(entity);
                 ControlFlow::Continue(())

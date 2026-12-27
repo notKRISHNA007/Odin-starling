@@ -381,8 +381,8 @@ fn long() -> (Scanner, Map) {
     (s, Map::default())
 }
 
-/// Near all three cells of the long room.
-const MIDDLE: [f64; 3] = [-153.0, 70.0, -185.0];
+/// Through all three cells of the long room.
+const WALK: [[f64; 3]; 3] = [[-185.0, 70.0, -185.0], [-153.0, 70.0, -185.0], [-121.0, 70.0, -185.0]];
 
 #[test]
 fn a_big_room_is_not_yours_until_all_of_it_was_seen() {
@@ -395,9 +395,15 @@ fn a_big_room_is_not_yours_until_all_of_it_was_seen() {
     rise(&mut map, &mut s, 0, Some(0), &[None], &[]);
     rise(&mut map, &mut s, 100, None, &[None], &[]);
     assert_eq!(marks(&map, &s), [None, None]);
-    // Walking up to the far end settles it.
-    map.update(&mut s, &Facts { percent: 20, at: MIDDLE, ..facts(200, Some(0), &[], &[]) });
-    map.update(&mut s, &Facts { percent: 20, at: MIDDLE, ..facts(200 + ARRIVED, Some(0), &[], &[]) });
+    // From the middle, mobs at both far ends can still be out of reach.
+    for ticks in [200, 200 + ARRIVED] {
+        map.update(&mut s, &Facts { percent: 20, at: WALK[1], ..facts(ticks, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
+    // Walking through all of it settles it.
+    for (i, at) in WALK.into_iter().enumerate() {
+        map.update(&mut s, &Facts { percent: 20, at, ..facts(300 + 20 * i as u32, Some(0), &[], &[]) });
+    }
     assert_eq!(marks(&map, &s), [WHITE, None]);
     // Once its mobs were seen, it is yours without the walk.
     let (mut s, mut map) = long();
@@ -408,29 +414,31 @@ fn a_big_room_is_not_yours_until_all_of_it_was_seen() {
 
 #[test]
 fn a_room_cleared_before_you_came_gets_its_check() {
-    let stay = |name: &str, cells: &[[i32; 2]], at, until, starred: &[usize]| {
+    let stay = |name: &str, cells: &[[i32; 2]], walk: &[[f64; 3]], until, starred: &[usize]| {
         let mut s = scanner(&[(name, cells, true)]);
         let mut map = Map::default();
-        map.update(&mut s, &Facts { at, ..facts(0, Some(0), &[], starred) });
-        map.update(&mut s, &Facts { at, ..facts(until, Some(0), &[], &[]) });
+        for &at in walk {
+            map.update(&mut s, &Facts { at, ..facts(0, Some(0), &[], starred) });
+        }
+        map.update(&mut s, &Facts { at: walk[0], ..facts(until, Some(0), &[], &[]) });
         marks(&map, &s)[0]
     };
     let rare = ROOMS.iter().find(|r| r.kind == "RARE" && r.shape == "1x1" && r.secrets > 0).unwrap().name;
     for name in [normal(0), rare] {
-        assert_eq!(stay(name, &[[0, 0]], PLAYER, BEFORE, &[]), WHITE, "{name}");
+        assert_eq!(stay(name, &[[0, 0]], &[PLAYER], BEFORE, &[]), WHITE, "{name}");
     }
-    assert_eq!(stay(normal(0), &[[0, 0]], PLAYER, BEFORE - 1, &[]), None);
+    assert_eq!(stay(normal(0), &[[0, 0]], &[PLAYER], BEFORE - 1, &[]), None);
     // A star was there.
-    assert_eq!(stay(normal(0), &[[0, 0]], PLAYER, BEFORE, &[0]), None);
+    assert_eq!(stay(normal(0), &[[0, 0]], &[PLAYER], BEFORE, &[0]), None);
     let champion = ROOMS.iter().find(|r| r.kind == "CHAMPION" && r.shape == "1x1").unwrap().name;
     for name in [champion, "Old Trap", "Fairy", "Blood", "Quiz"] {
-        assert_eq!(stay(name, &[[0, 0]], PLAYER, BEFORE, &[]), None, "{name}");
+        assert_eq!(stay(name, &[[0, 0]], &[PLAYER], BEFORE, &[]), None, "{name}");
     }
     let cells = [[0, 0], [1, 0], [2, 0]];
-    assert_eq!(stay(shaped("1x3"), &cells, PLAYER, BEFORE, &[]), None);
-    assert_eq!(stay(shaped("1x3"), &cells, MIDDLE, BEFORE, &[]), WHITE);
+    assert_eq!(stay(shaped("1x3"), &cells, &WALK[..2], BEFORE, &[]), None);
+    assert_eq!(stay(shaped("1x3"), &cells, &WALK, BEFORE, &[]), WHITE);
     // Part of it has not been read yet.
-    assert_eq!(stay(shaped("1x3"), &cells[..2], MIDDLE, BEFORE, &[]), None);
+    assert_eq!(stay(shaped("1x3"), &cells[..2], &WALK, BEFORE, &[]), None);
 }
 
 #[test]

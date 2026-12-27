@@ -54,8 +54,9 @@ const EXPLAINS: u32 = 60;
 const INSIDE: u32 = 20;
 /// This long in a room with no star means it was done before you came.
 const BEFORE: u32 = 60;
-/// A cell this near (to its middle) has surely loaded its mobs.
-const SIGHT: f64 = 40.0;
+/// A cell with its middle this near, each way, lies wholly inside the 40
+/// blocks `World` looks for mobs in, with some to spare for moving fast.
+const SIGHT: f64 = 20.0;
 /// Ticks in a room before the action bar's count is surely its own.
 const ARRIVED: u32 = 40;
 
@@ -306,7 +307,7 @@ impl Map {
         if let Some(i) = facts.here {
             for &cell in &scan.rooms[i].cells {
                 let [x, z] = cell.map(|c| f64::from(crate::rooms::center(c)));
-                if (x - facts.at[0]).hypot(z - facts.at[2]) <= SIGHT {
+                if (x - facts.at[0]).abs().max((z - facts.at[2]).abs()) <= SIGHT {
                     self.seen |= 1 << bit(cell);
                 }
             }
