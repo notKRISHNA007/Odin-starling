@@ -8,9 +8,8 @@
 //! when nothing else can explain it.
 use crate::dungeon::{Puzzle, Teammate};
 use crate::scan::{DoorKind, Room, Scanner};
-use mod_api::{ClientHost, EntityRef, LevelRef};
+use mod_api::{ClientHost, EntityRef};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::ops::ControlFlow;
 use std::sync::Arc;
 
 const CELL: f32 = 12.0;
@@ -54,8 +53,6 @@ const EXPLAINS: u32 = 60;
 const INSIDE: u32 = 20;
 /// Ticks in a room before the action bar's count is surely its own.
 const ARRIVED: u32 = 40;
-/// Players stand between these, on every floor.
-const AREA: [[f64; 3]; 2] = [[-201.0, 0.0, -201.0], [-9.0, 256.0, -9.0]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub enum Mark {
@@ -229,21 +226,14 @@ impl Map {
         *self = Self { secrets: self.secrets, names: self.names, ..Default::default() };
     }
 
-    /// Looks for the teammates among the players the client knows.
-    pub fn find(&mut self, host: &dyn ClientHost, level: LevelRef, team: &[Teammate], own: &str) {
-        let wanted = team.iter().filter(|t| !t.dead && t.name != own).count();
+    /// Picks the teammates out of the real players, hidden ones too.
+    pub fn find(&mut self, host: &dyn ClientHost, players: Vec<EntityRef>, team: &[Teammate], own: &str) {
         self.bodies.clear();
-        if wanted == 0 {
-            return;
-        }
-        let _ = level.visit_entities_in(host, AREA[0], AREA[1], &mut |e| {
-            if e.kind(host).and_then(|k| k.id(host)).is_some_and(|id| id == "minecraft:player") {
-                if let Some(name) = e.name(host).filter(|n| n != own && team.iter().any(|t| t.name == *n)) {
-                    self.bodies.push((name, e));
-                }
+        for e in players {
+            if let Some(name) = e.name(host).filter(|n| n != own && team.iter().any(|t| t.name == *n)) {
+                self.bodies.push((name, e));
             }
-            if self.bodies.len() < wanted { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
-        });
+        }
     }
 
     /// The living teammates, where the last search can still see them.
@@ -358,7 +348,8 @@ impl Map {
 
     /// The "2/4" under a room, when there is something left to say.
     fn count(&self, i: usize, room: &Room) -> Option<String> {
-        let found = self.known.get(i)?.found.filter(|_| self.secrets)?;
+        // Not under the arrow: the line below the map says it for your own room.
+        let found = self.known.get(i)?.found.filter(|_| self.secrets && self.here.0 != Some(i))?;
         (self.mark_of(i, room) != Some(Mark::Green)).then(|| format!("{found}/{}", room.def.secrets))
     }
 

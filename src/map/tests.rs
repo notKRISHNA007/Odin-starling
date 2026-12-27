@@ -122,6 +122,9 @@ fn all_secrets_turn_the_white_check_green() {
     read(&mut map, &mut s, ARRIVED, Some(0), 1, max);
     rise(&mut map, &mut s, ARRIVED + 4, Some(0), &[], &[]);
     assert_eq!(marks(&map, &s), [WHITE]);
+    // Not in the room you stand in: the arrow would cover it.
+    assert!(view(&mut map, &s).base.1.is_empty());
+    read(&mut map, &mut s, 400, None, 0, 0);
     assert_eq!(view(&mut map, &s).base.1[0].1, format!("1/{max}"));
     map.secrets = false;
     assert!(view(&mut map, &s).base.1.is_empty());

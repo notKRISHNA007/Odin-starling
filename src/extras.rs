@@ -3,7 +3,7 @@
 use crate::helditem;
 
 /// Name, menu label.
-pub const SWITCHES: [(&str, &str); 14] = [
+pub const SWITCHES: [(&str, &str); 13] = [
     ("bar-numbers", "Hide bar numbers"),
     ("beam-particles", "Hide beam particles"),
     ("hide-players", "Hide players"),
@@ -12,7 +12,6 @@ pub const SWITCHES: [(&str, &str); 14] = [
     ("explosions", "Hide explosions"),
     ("fire-overlay", "Hide fire overlay"),
     ("own-name", "Custom own name"),
-    ("size", "Own player size"),
     ("profit", "Croesus profit"),
     ("hide-hearts", "Hide hearts"),
     ("hide-armor", "Hide armor bar"),
@@ -33,8 +32,8 @@ pub fn hides(mask: u8, layer: &str) -> bool {
     LAYERS.iter().position(|l| l.1 == layer).is_some_and(|i| mask & (1 << i) != 0)
 }
 
-/// Hide-teammates distances in blocks; 0 is every teammate.
-pub const RANGES: [u8; 7] = [1, 2, 3, 5, 8, 16, 0];
+/// Hide-players distances in blocks; 0 is every player.
+pub const RANGES: [u8; 7] = [0, 1, 2, 3, 5, 8, 16];
 
 #[derive(Debug, PartialEq)]
 pub struct Extras {
@@ -42,22 +41,14 @@ pub struct Extras {
     pub range: u8,
     /// Replacement for the player's own name, `§` codes allowed.
     pub name: String,
-    pub size: [f32; 3],
     /// How big the item in your own hand looks, in percent.
     pub item_size: u16,
 }
 
 impl Default for Extras {
     fn default() -> Self {
-        Self { on: [false; SWITCHES.len()], range: 3, name: String::new(), size: [1.0; 3], item_size: 100 }
+        Self { on: [false; SWITCHES.len()], range: 0, name: String::new(), item_size: 100 }
     }
-}
-
-/// "x y z", each from -1 to 3 as in Odin.
-pub fn parse_size(text: &str) -> Option<[f32; 3]> {
-    let mut parts = text.split_whitespace().map(|p| p.parse::<f32>().ok().filter(|v| (-1.0..=3.0).contains(v)));
-    let size = [parts.next()??, parts.next()??, parts.next()??];
-    parts.next().is_none().then_some(size)
 }
 
 impl Extras {
@@ -106,9 +97,7 @@ impl Extras {
     pub fn serialize(&self) -> String {
         let mut out: String =
             SWITCHES.iter().zip(self.on).map(|((n, _), on)| format!("extra\t{n}\t{on}\n")).collect();
-        let [x, y, z] = self.size;
-        out += &format!("extra\trange\t{}\n", self.range);
-        out += &format!("extra\tsize-xyz\t{x} {y} {z}\n");
+        out += &format!("extra\thide-range\t{}\n", self.range);
         out += &format!("extra\tname-text\t{}\n", self.name);
         out += &format!("extra\titem-size\t{}\n", self.item_size);
         out
@@ -120,8 +109,7 @@ impl Extras {
                 continue;
             };
             match name {
-                "range" => self.range = value.parse().ok().filter(|r| RANGES.contains(r)).unwrap_or(self.range),
-                "size-xyz" => self.size = parse_size(value).unwrap_or(self.size),
+                "hide-range" => self.range = value.parse().ok().filter(|r| RANGES.contains(r)).unwrap_or(self.range),
                 "name-text" => self.name = value.into(),
                 "item-size" => {
                     self.item_size = value
@@ -148,23 +136,22 @@ mod tests {
     fn all_start_off_and_settings_round_trip() {
         let mut e = Extras::default();
         assert!(SWITCHES.iter().all(|(n, _)| !e.on(n)));
-        assert_eq!(e.toggle("size"), Some(true));
+        assert_eq!(e.toggle("own-name"), Some(true));
         assert_eq!(e.toggle("nope"), None);
         e.step_range(true);
-        e.size = [1.5, -1.0, 0.5];
         e.name = "§6Big Name".into();
         e.item_size = 64;
         let mut other = Extras::default();
         other.load(&("paul\ttrue\n".to_string() + &e.serialize()));
         assert_eq!(other, e);
-        assert_eq!(other.range, 5);
+        assert_eq!(other.range, 1);
     }
 
     #[test]
     fn item_size_round_trips_and_old_saves_load() {
         let mut e = Extras::default();
         assert_eq!(e.item_size, 100);
-        e.load("extra\tsize-xyz\t1 1 1\n");
+        e.load("extra\thide-range\t0\n");
         assert_eq!(e.item_size, 100);
         for bad in ["extra\titem-size\t29\n", "extra\titem-size\t151\n", "extra\titem-size\tbig\n"] {
             e.load(bad);
@@ -198,22 +185,15 @@ mod tests {
     }
 
     #[test]
-    fn size_and_range_are_checked() {
-        assert_eq!(parse_size("1 2 -1"), Some([1.0, 2.0, -1.0]));
-        for bad in ["1 2", "1 2 3 4", "1 2 4", "a b c", "nan 1 1"] {
-            assert_eq!(parse_size(bad), None, "{bad}");
-        }
+    fn range_is_checked() {
         let mut e = Extras::default();
-        e.load("extra\trange\t200\n");
-        assert_eq!(e.range, 3);
+        // All first, and the old default of 3 blocks is not carried over.
+        e.load("extra\trange\t3\nextra\thide-range\t200\n");
+        assert_eq!((e.range, e.next_range(false), e.range_label()), (0, None, "all".into()));
         for _ in RANGES {
             e.step_range(true);
         }
-        assert_eq!((e.range, e.next_range(true), e.range_label()), (0, None, "all".into()));
-        for _ in RANGES {
-            e.step_range(false);
-        }
-        assert_eq!((e.range, e.next_range(false)), (1, None));
+        assert_eq!((e.range, e.next_range(true)), (16, None));
     }
 
     #[test]
