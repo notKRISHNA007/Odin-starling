@@ -12,10 +12,10 @@ The solvers only **show** you the answer. The clicking is still your job.
 
 | | |
 |---|---|
-| 🛡️ **Vitals** | Health, defense, mana, FPS, ping, quiver, Spring Boots height |
+| 🛡️ **Vitals** | Health, defense, mana, FPS, TPS, ping, quiver, Spring Boots height, Breaker charges |
 | ⏱️ **Time** | Dungeon and Kuudra splits, best times, terminal times, run summary |
 | 🗺️ **Dungeons** | Map box, room names, score, secrets, crypts, blessings, mimic detection |
-| 📍 **Markers** | Waypoints, secret waypoints per room, door and key boxes, starred mobs, etherwarp preview |
+| 📍 **Markers** | Waypoints, secret waypoints per room, door and key boxes, starred mobs, etherwarp preview, Spring Boots landing box |
 | 🧩 **Puzzles** | Quiz, Blaze, Boulder, Ice Fill, Creeper Beams, Water Board, Teleport Maze, Three Weirdos |
 | ⚔️ **Bosses** | Terminals, Simon Says, Arrow Align, Livid, Spirit Bear, Wither Dragons, King Relics, Blood Camp |
 
@@ -49,10 +49,10 @@ a saved export string both work. Route (etherwarp) steps are skipped for now.
 
 ## Where the saga stands
 
-**Version 0.9.2.** Most features up to 0.8.1 have been tested on a phone.
+**Version 0.9.3.** Most features up to 0.8.1 have been tested on a phone.
 A first play test of 0.9.0 found that the map showed the whole dungeon without its doors, the first
 quiz question was not solved and shot Creeper Beams seemed to stay. The 0.9.1 fixes for these, and
-the rest of the 0.9.0 and 0.9.2 additions, are **not yet play-tested**.
+the rest of the 0.9.0, 0.9.2 and 0.9.3 additions, are **not yet play-tested**.
 If something looks wrong, stand in that room, type `/odin room` and send the reply.
 
 See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md). Kuudra helpers are saved for last.

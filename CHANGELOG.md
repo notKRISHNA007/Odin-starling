@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 0.9.3
+
+not yet play-tested. Spring Boots now draws a red box where you will land (World tab switch, or
+/odin way toggle spring-box). The performance box shows the server's TPS. New Breaker charges box
+for the Dungeon Breaker in your hotbar (Dungeon tab, off by default), hidden when full.
+
 ## 0.9.2
 
 not yet play-tested. /odin secret import now reads every .json file with "waypoint" in its name in the

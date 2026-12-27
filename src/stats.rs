@@ -1,6 +1,6 @@
 //! Port of Odin's `ActionBarListener`/`PlayerDisplay` and the FPS/ping HUD.
 use crate::text::{number, strip_codes};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Each stat's icon: Hypixel's custom glyph, then the older symbol.
 const HEALTH: [char; 2] = ['\u{E010}', '❤'];
@@ -51,6 +51,7 @@ pub struct Performance {
     time: Duration,
     pub fps: u32,
     pub ping: Option<u32>,
+    pub tps: Tps,
 }
 
 impl Performance {
@@ -65,9 +66,64 @@ impl Performance {
     }
 }
 
+/// Server tick rate, from the time packet it sends every 20 ticks.
+#[derive(Debug, Default)]
+pub struct Tps {
+    last: Option<Instant>,
+    /// The latest gaps between packets, oldest overwritten first.
+    gaps: [Duration; 5],
+    count: usize,
+    next: usize,
+}
+
+impl Tps {
+    pub fn packet(&mut self, now: Instant) {
+        if let Some(last) = self.last.replace(now) {
+            self.gaps[self.next] = now.saturating_duration_since(last);
+            self.next = (self.next + 1) % self.gaps.len();
+            self.count = (self.count + 1).min(self.gaps.len());
+        }
+    }
+
+    /// None before the second packet, and once they stop coming. The gaps are
+    /// averaged rather than the rates, so bunched packets even out.
+    pub fn read(&self, now: Instant) -> Option<f32> {
+        let last = self.last?;
+        if self.count == 0 || now.saturating_duration_since(last) > Duration::from_secs(5) {
+            return None;
+        }
+        let total: Duration = self.gaps[..self.count].iter().sum();
+        Some((20.0 * self.count as f32 / total.as_secs_f32()).clamp(0.0, 20.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tps() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut t = Tps::default();
+        t.packet(at(0));
+        assert_eq!(t.read(at(0)), None);
+        t.packet(at(2000));
+        assert_eq!(t.read(at(2000)), Some(10.0));
+        // A late packet with the next one right behind it is a normal rate.
+        t.packet(at(2000));
+        assert_eq!(t.read(at(2000)), Some(20.0));
+        assert_eq!(t.read(at(8000)), None);
+        for i in 1..=5 {
+            t.packet(at(2000 + i * 1250));
+        }
+        assert_eq!(t.read(at(8250)), Some(16.0));
+        // Faster than the game's own rate still reads 20.
+        let mut t = Tps::default();
+        t.packet(at(0));
+        t.packet(at(0));
+        assert_eq!(t.read(at(0)), Some(20.0));
+    }
 
     #[test]
     fn action_bar() {

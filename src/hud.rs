@@ -50,6 +50,9 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
         // FPS and alerts are useful everywhere.
         "perf" => {
             let mut lines = pair("FPS", d.performance.fps);
+            if let Some(tps) = d.performance.tps.read(Instant::now()) {
+                lines[0].extend([("  TPS ".into(), ACCENT), (format!("{tps:.1}"), WHITE)]);
+            }
             if let Some(ping) = d.performance.ping {
                 lines[0].extend([("  Ping ".into(), ACCENT), (format!("{ping}ms"), WHITE)]);
             }
@@ -80,7 +83,7 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
                 vec![(format!("{name} "), color), (format!("{left:.1}s"), WHITE)]
             })
             .collect(),
-        "score" | "room" | "puzzles" | "blessings" | "team" | "ticks" => dungeon_lines(name, d),
+        "score" | "room" | "puzzles" | "blessings" | "team" | "ticks" | "breaker" => dungeon_lines(name, d),
         "health" => bar("Health", d.stats.health, 0xFFFF5555),
         "mana" => bar("Mana", d.stats.mana, 0xFF55FFFF),
         "defense" => d.stats.defense.map_or(Vec::new(), |v| {
@@ -140,6 +143,15 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
                 vec![(format!("{mimic}P{} Bats {}", mark(dg.prince), dg.bats), GRAY)],
             ]
         }
+        "breaker" => d.gear.breaker.filter(|(left, most)| left != most).map_or(Vec::new(), |(left, most)| {
+            let yellow = 0xFFFFFF55;
+            vec![vec![
+                (left.to_string(), yellow),
+                ("/".into(), GRAY),
+                (most.to_string(), yellow),
+                ("⸕".into(), 0xFFFF5555),
+            ]]
+        }),
         "room" if !dg.in_boss => d.room.map_or(Vec::new(), |(found, max)| {
             pair("Room secrets", format!("{found}/{max}"))
         }),

@@ -23,12 +23,16 @@ pub struct Gear {
     pub ninth: Item,
     pub sneaking: bool,
     pub quiver: Option<(String, u64)>,
+    /// Dungeon Breaker charges left and most, while it is in the hotbar.
+    pub breaker: Option<(u64, u64)>,
+    /// Hotbar stacks last looked at, with the charges each one had.
+    bar: [(Option<ItemStack>, Option<(u64, u64)>); 9],
     /// The stacks last converted, so unchanged ones are not read again.
     seen: [Option<ItemStack>; 5],
 }
 
-fn convert(host: &dyn ClientHost, stack: &ItemStack) -> Item {
-    let id = stack
+fn item_id(stack: &ItemStack) -> String {
+    stack
         .components()
         .and_then(|c| match c.as_nbt().get(&"minecraft:custom_data".into()) {
             Some(Tag::Compound(data)) => match data.get(&"id".into()) {
@@ -37,7 +41,15 @@ fn convert(host: &dyn ClientHost, stack: &ItemStack) -> Item {
             },
             _ => None,
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn lore(host: &dyn ClientHost, stack: &ItemStack) -> Vec<String> {
+    stack.lore(host).unwrap_or_default().iter().map(|t| strip_codes(&raw(t))).collect()
+}
+
+fn convert(host: &dyn ClientHost, stack: &ItemStack) -> Item {
+    let id = item_id(stack);
     let number = |key: &str| {
         let components = stack.components()?;
         let Some(Tag::Compound(data)) = components.as_nbt().get(&"minecraft:custom_data".into()) else {
@@ -57,25 +69,33 @@ fn convert(host: &dyn ClientHost, stack: &ItemStack) -> Item {
         .flatten()
         .map(|t| strip_codes(&raw(&t)))
         .unwrap_or_default();
-    let lore = stack
-        .lore(host)
-        .unwrap_or_default()
-        .iter()
-        .map(|t| strip_codes(&raw(t)))
-        .collect();
-    Item { id, name, lore, ethermerge, tuned }
+    Item { id, name, lore: lore(host, stack), ethermerge, tuned }
 }
 
-pub fn read(host: &dyn ClientHost, gear: &mut Gear) {
+/// `hotbar` also looks for the Dungeon Breaker.
+pub fn read(host: &dyn ClientHost, gear: &mut Gear, hotbar: bool) {
     let Some(player) = host.local_player() else { return };
     let selected = player.selected_slot(host).unwrap_or(0) as u32;
     gear.sneaking = player.entity().is_shift_key_down(host).unwrap_or(false);
     // Copy the stacks out first: converting needs the host again.
     let stacks = player.with_inventory(host, |inv| {
         // 36 is feet, 39 head; 8 and 9 are where Hypixel shows the arrows.
-        [selected, 36, 39, 8, 9].map(|slot| inv.get(slot).and_then(|v| v.project()))
+        let stack = |slot| inv.get(slot).and_then(|v| v.project());
+        let bar: [u32; 9] = std::array::from_fn(|i| i as u32);
+        ([selected, 36, 39, 8, 9].map(stack), hotbar.then(|| bar.map(stack)))
     });
-    let Some(stacks) = stacks else { return };
+    let Some((stacks, bar)) = stacks else { return };
+    if let Some(bar) = bar {
+        for (seen, stack) in gear.bar.iter_mut().zip(bar) {
+            if seen.0 != stack {
+                let breaker = stack.as_ref().filter(|s| item_id(s) == "DUNGEONBREAKER");
+                *seen = (stack.clone(), breaker.and_then(|s| charges(&lore(host, s))));
+            }
+        }
+        gear.breaker = gear.bar.iter().find_map(|seen| seen.1);
+    } else {
+        gear.breaker = None;
+    }
     for (i, stack) in stacks.into_iter().enumerate() {
         if gear.seen[i] == stack {
             continue;
@@ -97,6 +117,16 @@ pub fn read(host: &dyn ClientHost, gear: &mut Gear) {
             }
         }
     }
+}
+
+/// Odin's `Charges: (\d+)/(\d+)⸕` lore line.
+fn charges(lore: &[String]) -> Option<(u64, u64)> {
+    lore.iter().find_map(|line| {
+        let (_, rest) = line.split_once("Charges: ")?;
+        let (left, rest) = rest.split_once('/')?;
+        let (most, _) = rest.split_once('⸕')?;
+        Some((left.parse().ok()?, most.parse().ok()?))
+    })
 }
 
 fn arrows(item: &Item) -> Option<(String, u64)> {
@@ -168,6 +198,16 @@ pub fn rag_cancelled(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn breaker_charges() {
+        let lore = |line: &str| charges(&["Dungeon Breaker".into(), line.into()]);
+        assert_eq!(lore("Charges: 17/20⸕"), Some((17, 20)));
+        assert_eq!(lore(&strip_codes("§7Charges: §e0§7/§e20§c⸕")), Some((0, 20)));
+        assert_eq!(lore("Charges: 17/20"), None);
+        assert_eq!(lore("Charges: /20⸕"), None);
+        assert_eq!(charges(&[]), None);
+    }
 
     #[test]
     fn spring_height() {

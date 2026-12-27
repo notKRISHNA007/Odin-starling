@@ -32,11 +32,13 @@ pub struct Config {
     pub mimic: bool,
     /// Also tell the party. Off unless switched on: it sends chat for the player.
     pub mimic_party: bool,
+    /// Box where Spring Boots will land you.
+    pub spring_box: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { party: true, mobs: true, secrets: true, doors: true, all_doors: false, ether: true, terracotta: true, mimic: true, mimic_party: false }
+        Self { party: true, mobs: true, secrets: true, doors: true, all_doors: false, ether: true, terracotta: true, mimic: true, mimic_party: false, spring_box: true }
     }
 }
 
@@ -443,6 +445,7 @@ impl World {
             "terracotta" => &mut c.terracotta,
             "mimic" => &mut c.mimic,
             "mimic-party" => &mut c.mimic_party,
+            "spring-box" => &mut c.spring_box,
             _ => return None,
         })
     }
@@ -535,6 +538,7 @@ impl World {
         out += &format!("world2\t{}\t{}\t{}\t{}\n", c.doors, c.ether, c.terracotta, c.mimic);
         out += &format!("world3\t{}\n", c.mimic_party);
         out += &format!("world4\t{}\n", c.all_doors);
+        out += &format!("world5\t{}\n", c.spring_box);
         for w in &self.saved {
             let [x, y, z] = w.at;
             out += &format!("wp\t{}\t{x}\t{y}\t{z}\n", w.island);
@@ -565,6 +569,11 @@ impl World {
                 ["world4", a] => {
                     if let Ok(all_doors) = a.parse() {
                         self.config.all_doors = all_doors;
+                    }
+                }
+                ["world5", a] => {
+                    if let Ok(spring_box) = a.parse() {
+                        self.config.spring_box = spring_box;
                     }
                 }
                 ["wp", island, x, y, z] => {

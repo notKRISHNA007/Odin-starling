@@ -3,13 +3,16 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.2
+Current build: 0.9.3
 
-## Next: test 0.9.1 on the phone
+## Next: test 0.9.3 on the phone
 0.9.0 was partly played: it starts, Three Weirdos and quiz questions 2 and 3 worked, and beams drew.
 0.9.1 fixes what was found but has not been played yet. If something is wrong, stand in that
 room, type `/odin room` and send the reply.
 - [x] It compiles in Starling and the game starts (0.9.0)
+- [ ] Spring Boots: a red box shows where you land while charging, and goes after the jump (0.9.3)
+- [ ] TPS: close to 20.0 next to FPS, and back again after changing server (0.9.3)
+- [ ] Breaker charges: turn the box on (Dungeon tab), it counts down in a dungeon and hides when full (0.9.3)
 - [ ] Map unlocking: only rooms you walked into show, with a grey square behind their doors
 - [ ] Map doors: normal, wither and blood doors in the right gaps; a wither door turns normal once opened
 - [ ] Quiz, first question: it is solved, or the question and options are printed in chat (send that line)
@@ -49,9 +52,9 @@ room, type `/odin room` and send the reply.
 - [x] Ragnarock alert
 - [x] Splits and personal bests
 - [x] Tap-to-toggle chat menu (`/odin`, replaced by the 0.7.0 touch menu)
-- [ ] Hide the action bar's own numbers
-- [ ] Spring Boots landing box
-- [ ] TPS
+- [ ] Hide the action bar's own numbers (waits: changing the message needs a `Flow` variant we don't know)
+- [x] Spring Boots landing box (0.9.3, needs testing)
+- [x] TPS (0.9.3, needs testing)
 - [x] **Test:** values match the game, boxes don't cover touch buttons
 
 ## Phase 2: Dungeon basics (built in 0.3.0, tested)
@@ -103,7 +106,9 @@ room, type `/odin room` and send the reply.
 ## Phase 6: Extras
 - [x] Tap-to-toggle menu screen (0.7.0, tested)
 - [ ] Party finder info, dungeon queue, Croesus helper
-- [ ] Breaker display, room clear alert, extra end-of-run stats
+- [x] Breaker display (0.9.3, needs testing)
+- [ ] Room clear alert (waits: needs map checkmarks, which Starling cannot read)
+- [ ] Extra end-of-run stats
 - [ ] Gyro Wand area and cooldown, mage beam look
 - [ ] Camera, hide players, player size, render optimizer
 - [ ] Custom name replacer

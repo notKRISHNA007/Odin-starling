@@ -169,7 +169,7 @@ impl State {
                 let c = self.world.config;
                 let on = [
                     c.mobs, c.doors, c.all_doors, c.secrets, c.ether, c.party, c.terracotta, c.mimic,
-                    c.mimic_party,
+                    c.mimic_party, c.spring_box,
                 ];
                 menu::WORLD
                     .iter()
@@ -432,6 +432,7 @@ impl State {
     fn leave_server(&mut self) {
         self.splits.clear();
         self.spring = Default::default();
+        self.performance.tps = Default::default();
         self.dungeon.reset();
         self.world.leave();
         self.solvers.leave();
@@ -760,7 +761,8 @@ impl Hooks for OdinPort {
         }
         // Every fourth tick is enough for gear and kinder to a phone.
         if s.ticks % 4 == 0 {
-            items::read(host, &mut s.gear);
+            let breaker = s.location.island == Island::Dungeon && s.ui.enabled("breaker");
+            items::read(host, &mut s.gear, breaker);
         }
         let State { spring, gear, .. } = &mut *s;
         spring.tick(gear);
@@ -894,6 +896,16 @@ impl Hooks for OdinPort {
         let s = lock(&self.state);
         if s.location.in_skyblock {
             s.world.draw(host, event.view.partial_tick, &mut *event.draw);
+            let height = f64::from(s.spring.blocks());
+            if s.world.config.spring_box && height > 0.0 {
+                let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
+                if let Some([x, y, z]) = feet {
+                    let mut lines = Vec::new();
+                    let min = [x, y + height, z];
+                    draw::outline(min, min.map(|v| v + 1.0), draw::RED, &mut lines);
+                    let _ = event.draw.lines(&lines);
+                }
+            }
             s.solvers.draw(host, &mut *event.draw);
             if s.location.island == Island::Dungeon {
                 let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
@@ -932,10 +944,13 @@ impl Hooks for OdinPort {
     }
 
     /// Teleport pads are followed from the moment the server moves the player.
+    /// The server's time packets give its tick rate.
     fn client_packet(&self, _host: &mut dyn ClientHost, event: &mut ClientPacketEvent<'_>) {
         let _timer = self.lag.time(lag::Hook::Packet);
-        if event.packet.id.to_string() == "minecraft:player_position" {
-            lock(&self.state).puzzles.teleport_packet();
+        match event.packet.id.to_string().as_str() {
+            "minecraft:player_position" => lock(&self.state).puzzles.teleport_packet(),
+            "minecraft:set_time" => lock(&self.state).performance.tps.packet(Instant::now()),
+            _ => {}
         }
     }
 
@@ -959,7 +974,9 @@ impl Hooks for OdinPort {
     }
 
     fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelUnloadEvent<'_>) {
-        lock(&self.state).world.leave();
+        let mut s = lock(&self.state);
+        s.world.leave();
+        s.performance.tps = Default::default();
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
@@ -1055,6 +1072,24 @@ mod tests {
         see(&mut s, None);
         see(&mut s, Some("m2"));
         assert!(!s.dungeon.mimic);
+    }
+
+    #[test]
+    fn old_saves_load_and_new_settings_survive() {
+        // A 0.9.2 file: no spring box line and no breaker box.
+        let old = "spring true 0.3 0.4 1.5\nworld\ttrue\tfalse\ttrue\nworld4\ttrue\n";
+        let mut s = State::default();
+        s.load(old);
+        assert!(s.world.config.spring_box && !s.world.config.mobs);
+        assert!(!s.ui.enabled("breaker"));
+        let spring = ui::names().position(|n| n == "spring").unwrap();
+        assert_eq!(s.ui.widgets[spring].x, 0.3);
+        assert_eq!(s.world.toggle("spring-box"), Some(false));
+        assert_eq!(s.ui.toggle("breaker"), Ok(true));
+        let mut other = State::default();
+        other.load(&(s.ui.serialize() + &s.world.serialize()));
+        assert!(!other.world.config.spring_box && other.ui.enabled("breaker"));
+        assert_eq!(other.ui.widgets, s.ui.widgets);
     }
 
     #[test]

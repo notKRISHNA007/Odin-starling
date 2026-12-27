@@ -35,14 +35,14 @@ pub const HUD: [(&str, &str); 13] = [
     ("health", "Health"),
     ("mana", "Mana"),
     ("defense", "Defense"),
-    ("perf", "FPS / ping"),
+    ("perf", "FPS/TPS/ping"),
     ("quiver", "Quiver"),
     ("spring", "Spring boots"),
     ("splits", "Splits"),
     ("alert", "Alerts"),
 ];
 
-pub const DUNGEON: [(&str, &str); 8] = [
+pub const DUNGEON: [(&str, &str); 9] = [
     ("score", "Score"),
     ("room", "Room secrets"),
     ("puzzles", "Puzzles"),
@@ -51,10 +51,11 @@ pub const DUNGEON: [(&str, &str); 8] = [
     ("saves", "Mask timers"),
     ("ticks", "Boss timers"),
     ("map", "Dungeon map"),
+    ("breaker", "Breaker charges"),
 ];
 
 /// World flag name and menu label.
-pub const WORLD: [(&str, &str); 9] = [
+pub const WORLD: [(&str, &str); 10] = [
     ("mobs", "Starred mobs"),
     ("doors", "Doors and keys"),
     ("all-doors", "All doors"),
@@ -64,6 +65,7 @@ pub const WORLD: [(&str, &str); 9] = [
     ("terracotta", "Terracotta"),
     ("mimic", "Mimic alert"),
     ("mimic-party", "Mimic party msg"),
+    ("spring-box", "Spring boots box"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
