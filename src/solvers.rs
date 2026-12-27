@@ -262,13 +262,29 @@ pub fn blaze_health(name: &str) -> Option<u64> {
     hp.split_once('/')?.1.replace(',', "").parse().ok()
 }
 
-fn around(host: &dyn ClientHost, level: LevelRef, at: [f64; 3], reach: f64) -> Vec<(EntityRef, String)> {
+/// How far to read name tags for the quiz answers and the blazes, if at all.
+/// An unknown room may be either.
+fn tag_reach(room: Option<&str>, quiz: bool, blaze: bool) -> Option<f64> {
+    match room {
+        None => (quiz || blaze).then_some(24.0),
+        Some("Quiz") => quiz.then_some(24.0),
+        // The blaze room is tall.
+        Some(r) if r.ends_with(" Blaze") => blaze.then_some(64.0),
+        Some(_) => None,
+    }
+}
+
+/// Named entities nearby; with `stands`, only armour stands are asked.
+fn around(host: &dyn ClientHost, level: LevelRef, at: [f64; 3], reach: f64, stands: bool) -> Vec<(EntityRef, String)> {
     let mut out = Vec::new();
     let _ = level.visit_entities_in(
         host,
         at.map(|v| v - reach),
         at.map(|v| v + reach),
         &mut |e| {
+            if stands && !e.kind(host).and_then(|k| k.id(host)).is_some_and(|id| &*id == "minecraft:armor_stand") {
+                return ControlFlow::Continue(());
+            }
             let name = e.custom_name(host).ok().flatten().map(|n| raw(&n)).or_else(|| e.name(host));
             if let Some(name) = name {
                 out.push((e, strip_codes(&name)));
@@ -351,10 +367,10 @@ impl Solvers {
         self.blazes.clear();
         self.livid_body = None;
         if clearing {
-            if !self.answers.is_empty() || self.config.blaze || self.count_blazes {
-                // The blaze room is tall.
-                let reach = if self.room.is_some_and(|r| r.0.ends_with(" Blaze")) { 64.0 } else { 24.0 };
-                for (entity, name) in around(host, level, at, reach) {
+            let room = self.room.map(|r| r.0);
+            let blaze = self.config.blaze || self.count_blazes;
+            if let Some(reach) = tag_reach(room, !self.answers.is_empty(), blaze) {
+                for (entity, name) in around(host, level, at, reach, true) {
                     if option(&name).is_some_and(|(_, text)| self.right(text)) {
                         self.quiz_marks.extend(entity.position(host));
                     }
@@ -367,7 +383,8 @@ impl Solvers {
         } else if matches!(floor, "F5" | "M5") {
             if let Some(livid) = self.livid {
                 let wanted = format!("{livid} Livid");
-                self.livid_body = around(host, level, at, 40.0).into_iter().find(|e| e.1 == wanted).map(|e| e.0);
+                // Livid is a player, not an armour stand.
+                self.livid_body = around(host, level, at, 40.0, false).into_iter().find(|e| e.1 == wanted).map(|e| e.0);
             }
         }
     }
@@ -422,9 +439,10 @@ impl Solvers {
                 self.sharp.chat(message, &own, at);
             }
         }
-        if let Some((npc, right)) = weirdo(message) {
+        let weirdos = self.room.is_none_or(|r| r.0 == "Three Weirdos");
+        if let Some((npc, right)) = weirdo(message).filter(|_| weirdos) {
             let Some((at, level)) = here(host) else { return None };
-            let Some(stand) = around(host, level, at, 16.0).into_iter().find(|e| e.1 == npc) else { return None };
+            let Some(stand) = around(host, level, at, 16.0, true).into_iter().find(|e| e.1 == npc) else { return None };
             let Some(p) = stand.0.position(host) else { return None };
             let [x, z] = [p[0].floor() as i32, p[2].floor() as i32];
             for [dx, dz] in [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]] {
@@ -695,6 +713,21 @@ pub const LIST: [(&str, &str); 7] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_tags_are_read_only_where_they_are_needed() {
+        assert_eq!(tag_reach(Some("Quiz"), true, true), Some(24.0));
+        assert_eq!(tag_reach(Some("Quiz"), false, true), None);
+        for room in ["Higher Blaze", "Lower Blaze"] {
+            assert_eq!(tag_reach(Some(room), false, true), Some(64.0));
+            assert_eq!(tag_reach(Some(room), true, false), None);
+        }
+        assert_eq!(tag_reach(Some("Altar"), true, true), None);
+        // A room not recognised keeps the old reading.
+        assert_eq!(tag_reach(None, true, false), Some(24.0));
+        assert_eq!(tag_reach(None, false, true), Some(24.0));
+        assert_eq!(tag_reach(None, false, false), None);
+    }
 
     #[test]
     fn simon_presses_that_are_let_through() {
