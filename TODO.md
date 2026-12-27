@@ -3,15 +3,27 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.5
+Current build: 0.9.5 (released on GitHub; all tests pass, builds against the real SDK).
+Nothing in 0.9.5 has been tried on a phone yet.
 
 ## Next: test 0.9.5 on the phone
-- [ ] Kuudra found by size and its health (0.9.5, needs testing)
-- [ ] "Pick Up!" beacons on the supply spots (0.9.5, needs testing)
+- [ ] Builds and starts in Starling (0.9.5, needs testing)
+- [ ] HUD and menu readable, easy to tap, in a good place (0.9.5, needs testing)
+- [ ] Chest freeze: type `/odin lag` right after it happens and note what it shows (0.9.5, needs testing)
+- [ ] Kuudra found by size, its health, and "Pick Up!" beacons on the supply spots (0.9.5, needs testing)
+- [ ] Party tab: `!ping` gets a reply with Send party messages on (0.9.5, needs testing)
+- [ ] Party tab: `!warp` as leader works with Party actions on (0.9.5, needs testing)
+- [ ] Held item size buttons (0.9.5, needs testing)
+- [ ] Hide players: real players near you go, NPCs stay (0.9.5, needs testing)
+- [ ] Low-risk mode turns the risky switches off and gives them back (0.9.5, needs testing)
+- [ ] `/odin secret import` again, for route points (0.9.5, needs testing)
+- [ ] A setting changed right before quitting is kept (0.9.5, needs testing)
+- [ ] Auto kick (0.9.5, needs testing)
+- [ ] Downtime: `!dt` (0.9.5, needs testing)
 - [ ] Reward chest profit and claim (0.9.5, needs testing)
 - [ ] HUD layout on the phone: columns, snapping, Undo, three alerts (0.9.5, needs testing)
 - [ ] Hide bars: hearts, armour, food and XP go, and the bars still show (0.9.5, needs testing)
-- [ ] Map arrow shows the direction you face (0.9.5, needs testing)
+- [ ] Map direction arrow shows the direction you face, and room secrets (0.9.5, needs testing)
 - [ ] Blaze solved message in party chat (0.9.5, needs testing)
 - [ ] "SS n/4" in party chat during Simon Says (0.9.5, needs testing)
 - [ ] `/p list` and leader: the leader's commands work, and a non-leader's do not (0.9.5, needs testing)
@@ -21,7 +33,7 @@ Current build: 0.9.5
 - Not possible in Sunrise: map checkmarks, room clear, party finder stats from the web, custom name in
   the tab list.
 
-## Still to test: 0.9.4
+## Still to test from older versions
 0.9.0 was partly played: it starts, Three Weirdos and quiz questions 2 and 3 worked, and beams drew.
 0.9.1 fixes what was found but has not been played yet. If something is wrong, stand in that
 room, type `/odin room` and send the reply.
@@ -31,7 +43,6 @@ room, type `/odin room` and send the reply.
 - [ ] Gyro Wand: ring where you look, red with a countdown after a cast (also as Mage)
 - [ ] Mage beam: turn it on (Solve tab), a line follows your left click beam in a dungeon
 - [ ] Warp box, party finder join alert, end-of-run summary
-- [ ] Chest freeze: open a chest, run `/odin lag` right after the freeze and send the output
 - [ ] More tab: each switch does what it says, and nothing changes while all are off
 - [ ] Hide bar numbers: health, mana and defense go; secrets and skill XP stay; our boxes still update
 - [ ] Croesus profit: with `odin_prices.json` saved, the two best chests are highlighted
@@ -46,11 +57,9 @@ room, type `/odin room` and send the reply.
 - [ ] Quiz, first question: it is solved, or the question and options are printed in chat (send that line)
 - [ ] Creeper Beams: a shot pair goes at once, and nothing is left after the chest appears
 - [ ] `/odin secret import` with your pack files: the counts look right and secrets show in their rooms (0.9.2)
-- [ ] `/odin lag` after a freeze (for example opening a chest): send the reply
 - [ ] **Quiz**: the right button gets a green box and beam, and an alert names the answer
 - [ ] `/odin room` names the room you are in (try several rooms, and big ones)
 - [ ] Map box: rooms and your dot are in the right place
-- [ ] Map direction arrow and room secrets (0.9.5, needs testing)
 - [ ] Boulder: numbered boxes, the green one first; a box goes away when its button is clicked
 - [ ] Ice Fill: green path on all three floors
 - [ ] Creeper Beams: coloured pairs on the right lanterns
@@ -63,6 +72,28 @@ room, type `/odin room` and send the reply.
 - [ ] M7: dragon spawn alert, timer and health; relic cauldron beam
 - [ ] Blood Camp: boxes where mobs stop, "Kill Mobs" alert, no boxes on pets
 - [ ] Secret waypoints: click a secret, `/odin secret add chest`, and check it is there next run
+
+## Known problems
+- [ ] 1 to 2 second freeze when opening chests; cause not found, waiting for `/odin lag` from the phone
+- [ ] First quiz question not confirmed: the mod prints an unmatched question in chat
+- [ ] Kuudra tracker box can overlap the middle boxes
+- [ ] On very small screens the dungeon column covers the end of the hotbar, and the Party tab has many pages
+- [ ] Three long alerts briefly cover the top left box
+- [ ] Party leader is unknown when the game starts mid-party, until `/p list` is typed
+- [ ] Players with a nick may not be recognised as leader
+
+## Not built yet
+- [ ] Hide the name tags of build piles, terminals and devices
+- [ ] Text on the ballista
+- [ ] Kuudra profit options "Use Salvaged" and bonus sliders
+- [ ] Dragon best times
+- [ ] Odin's own extra stats summary (only the command is sent)
+- [ ] Chat emotes
+
+## Left out on purpose
+- Custom fonts (dropped)
+- `!racism` (could get the user muted)
+- Auto kick by best time, secrets or magical power (mods have no web access)
 
 ## Phase 0: Foundation
 - [x] Project files, `.smod` package
@@ -152,7 +183,7 @@ room, type `/odin room` and send the reply.
 - [x] Render optimizer: dying mobs, explosion particles, fire overlay (0.9.4, needs testing)
 - [x] Trapped chests, secret chime, server lag lost (0.9.5, needs testing)
 - [x] Leap helper, hide mob names (0.9.5, needs testing)
-- [ ] Hide other players (waits: client mods cannot read an entity's UUID, so NPCs would go too)
+- [x] Hide other players near you, but not NPCs (0.9.5, needs testing)
 - [ ] Render optimizer: falling blocks, lightning, XP orbs, dying armor stands, bone meal, fairy,
   weaver and tentacle heads (no client hook for them)
 - [x] Custom own name in chat, action bar and name tag (0.9.4, needs testing)
@@ -187,5 +218,6 @@ room, type `/odin room` and send the reply.
 These send inputs, chat or clicks for you, or change how you click.
 - Auto Sprint
 - Command, pet, wardrobe and loadout keybinds, slot binds
-- Custom terminal GUI, leap menu
+- Custom terminal GUI, custom leap menu (the leap helper itself is built)
 - No Cursor Reset
+- Arrow Align click blocking
