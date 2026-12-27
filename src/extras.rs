@@ -5,7 +5,7 @@
 pub const SWITCHES: [(&str, &str); 10] = [
     ("bar-numbers", "Hide bar numbers"),
     ("beam-particles", "Hide beam particles"),
-    ("hide-players", "Hide teammates"),
+    ("hide-players", "Hide players"),
     ("no-front-cam", "No front camera"),
     ("death-anim", "Hide dying mobs"),
     ("explosions", "Hide explosions"),

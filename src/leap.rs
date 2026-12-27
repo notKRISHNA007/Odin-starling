@@ -1,0 +1,83 @@
+//! Odin's `LeapMenu` as marks on the game's own menu: each teammate's head
+//! gets their class colour and letter, with a name strip large enough to read
+//! on a phone. Taps still go to the game's slots. Display only.
+use crate::dungeon::Teammate;
+use mod_api::DrawContext;
+
+const WHITE: u32 = 0xFFFFFFFF;
+const BLACK: u32 = 0xFF101010;
+const RED: u32 = 0xFFCC2222;
+
+pub fn is_menu(title: &str) -> bool {
+    matches!(title, "Spirit Leap" | "Teleport to Player")
+}
+
+/// Odin's class colours.
+fn color(class: &str) -> u32 {
+    match class {
+        "Archer" => 0xFFFFAA00,
+        "Berserk" => 0xFFAA0000,
+        "Healer" => 0xFFFF55FF,
+        "Mage" => 0xFF55FFFF,
+        "Tank" => 0xFF00AA00,
+        _ => 0xFF777777,
+    }
+}
+
+fn ink(back: u32) -> u32 {
+    let [_, r, g, b] = back.to_be_bytes().map(u32::from);
+    if r * 3 + g * 6 + b > 1500 { BLACK } else { WHITE }
+}
+
+/// The teammate a head item is named after: "Name" or "[RANK] Name".
+pub fn teammate<'a>(team: &'a [Teammate], item: &str) -> Option<&'a Teammate> {
+    let name = item.split_whitespace().last()?;
+    team.iter().find(|t| t.name == name)
+}
+
+/// The top of the `n`th name strip. Heads sit side by side, so the strips take
+/// turns above and below them and then one line further out.
+fn strip_top(n: usize, [_, y, _, h]: [f32; 4]) -> f32 {
+    let further = (n / 2) as f32 * 12.0;
+    if n % 2 == 0 { y - 12.0 - further } else { y + h + 1.0 + further }
+}
+
+/// Marks the `n`th teammate found, whose head is in `slot`.
+pub fn mark(draw: &mut dyn DrawContext, n: usize, slot: [f32; 4], mate: &Teammate) {
+    let [x, y, w, h] = slot;
+    let back = if mate.dead { RED } else { color(&mate.class) };
+    draw.fill(slot, back & 0x00FF_FFFF | 0xD000_0000);
+    // A teammate first seen dead has no class to show.
+    let letter = mate.class.get(..1).filter(|_| mate.class != "DEAD").unwrap_or("X");
+    let left = x + (w - draw.text_width(letter) * 1.8) / 2.0;
+    draw.text_scaled(letter, [left.floor(), (y + (h - 14.0) / 2.0).floor()], 1.8, ink(back), false);
+    let name = if mate.dead { format!("DEAD {}", mate.name) } else { mate.name.clone() };
+    let width = draw.text_width(&name) + 4.0;
+    let [screen, _] = draw.size();
+    let left = (x + (w - width) / 2.0).clamp(0.0, (screen - width).max(0.0)).floor();
+    let top = strip_top(n, slot);
+    draw.fill([left, top, width, 11.0], back);
+    draw.text(&name, [left + 2.0, top + 2.0], ink(back), false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heads_are_matched_by_the_last_word_and_strips_do_not_overlap() {
+        let mate = Teammate { name: "Steve".into(), class: "Mage".into(), level: "L".into(), dead: false };
+        let team = [mate];
+        for item in ["Steve", "[MVP+] Steve"] {
+            assert!(teammate(&team, item).is_some(), "{item}");
+        }
+        assert!(teammate(&team, "Stevens").is_none());
+        assert!(teammate(&team, " ").is_none());
+        let slot = [50.0, 60.0, 16.0, 16.0];
+        let mut tops: Vec<f32> = (0..4).map(|n| strip_top(n, slot)).collect();
+        tops.sort_by(f32::total_cmp);
+        assert!(tops.windows(2).all(|p| p[1] - p[0] >= 11.0), "{tops:?}");
+        assert!(tops.iter().all(|t| t + 11.0 <= slot[1] || *t >= slot[1] + slot[3]));
+        assert!(is_menu("Spirit Leap") && !is_menu("Chest"));
+    }
+}

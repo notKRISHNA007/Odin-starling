@@ -174,7 +174,8 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
                     '✖' => 0xFFFF5555,
                     _ => 0xFFFFAA00,
                 };
-                vec![(format!("{} ", p.name), WHITE), (p.mark.to_string(), color)]
+                let by = if p.by.is_empty() { String::new() } else { format!(" {}", p.by) };
+                vec![(format!("{} ", p.name), WHITE), (p.mark.to_string(), color), (by, GRAY)]
             }));
             let unknown = dg.puzzle_count.saturating_sub(dg.puzzles.len() as u64);
             lines.extend((0..unknown.min(6)).map(|_| vec![("???".into(), GRAY)]));

@@ -1,16 +1,17 @@
 //! Port of Odin's terminal simulator, drawn on the mod's own screen. Answers are
 //! judged on a copy of the terminal's window, the same shape `terminals::solve`
-//! reads. Nothing here touches a real terminal. Melody is not included.
+//! reads. Nothing here touches a real terminal. Melody moves on the game's ticks.
 use crate::menu::{Action, Button};
 use crate::terminals::{Kind, Stack};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-pub const NAMES: [(&str, &str); 5] = [
+pub const NAMES: [(&str, &str); 6] = [
     ("panes", "Panes"),
     ("rubix", "Rubix"),
     ("numbers", "Numbers"),
     ("starts", "Starts with"),
     ("select", "Select all"),
+    ("melody", "Melody"),
 ];
 const BLACK: &str = "black_stained_glass_pane";
 const RED: &str = "red_stained_glass_pane";
@@ -77,7 +78,18 @@ impl Rng {
     }
 }
 
+/// Melody: the lane to hit, the moving pane's lane and way, the row in play.
+#[derive(Default)]
+struct Melody {
+    target: usize,
+    at: usize,
+    left: bool,
+    row: usize,
+    ticks: u32,
+}
+
 struct Game {
+    melody: Melody,
     index: usize,
     kind: Kind,
     /// The whole terminal window, row by row.
@@ -91,7 +103,7 @@ struct Game {
 
 /// The rows and columns in play: first row, first column, rows, columns.
 fn area(index: usize) -> [usize; 4] {
-    [[1, 2, 3, 5], [1, 3, 3, 3], [1, 2, 2, 5], [1, 1, 3, 7], [1, 1, 4, 7]][index]
+    [[1, 2, 3, 5], [1, 3, 3, 3], [1, 2, 2, 5], [1, 1, 3, 7], [1, 1, 4, 7], [0, 1, 5, 7]][index]
 }
 
 fn cells(index: usize) -> impl Iterator<Item = usize> {
@@ -110,10 +122,12 @@ impl Game {
             1 => Kind::Rubix,
             2 => Kind::Numbers,
             3 => Kind::Starts(rng.pick(&WORDS).0),
+            5 => Kind::Melody,
             _ => Kind::Select(rng.pick(&DYES).0.to_ascii_lowercase()),
         };
         let size = kind.size();
         let mut game = Self {
+            melody: Melody { target: 1, at: 1, row: 1, ..Default::default() },
             index,
             kind,
             slots: vec![stack(BLACK, "", 1); size],
@@ -142,6 +156,11 @@ impl Game {
 
     fn fill(&mut self, rng: &mut Rng) {
         let play: Vec<usize> = cells(self.index).collect();
+        if matches!(self.kind, Kind::Melody) {
+            self.melody.target = 1 + rng.below(5);
+            self.play_melody();
+            return;
+        }
         // One square that is surely part of the answer.
         let sure = *rng.pick(&play);
         match self.kind.clone() {
@@ -209,8 +228,44 @@ impl Game {
         }
     }
 
+    /// Melody's whole board, as Odin lays it out.
+    fn play_melody(&mut self) {
+        let m = &self.melody;
+        let (target, at, row) = (m.target, m.at, m.row);
+        for i in cells(self.index) {
+            let (r, c) = (i / 9, i % 9);
+            let (id, color) = match c {
+                _ if c == target && (r == 0 || r == 4) => ("magenta_stained_glass_pane", 0xFFC74EBD),
+                _ if c == at && r == row => (LIME, 0xFF3CBE28),
+                1..=5 if r == row => (RED, 0xFFC83232),
+                7 if r == row => ("lime_terracotta", 0xFF677535),
+                7 if (1..=3).contains(&r) => ("red_terracotta", 0xFF8E3C2E),
+                1..=5 if (1..=3).contains(&r) => ("white_stained_glass_pane", 0xFFDDDDDD),
+                _ => (BLACK, 0xFF202024),
+            };
+            self.set(i, stack(id, "", 1), color, "");
+        }
+    }
+
+    /// Every client tick: the pane moves each half second.
+    fn tick(&mut self) {
+        if !matches!(self.kind, Kind::Melody) || self.done.is_some() {
+            return;
+        }
+        self.melody.ticks += 1;
+        if self.melody.ticks % 10 != 0 {
+            return;
+        }
+        let m = &mut self.melody;
+        m.at = if m.left { m.at - 1 } else { m.at + 1 };
+        if m.at == 1 || m.at == 5 {
+            m.left = !m.left;
+        }
+        self.play_melody();
+    }
+
     /// One tap on a slot. A wrong one is ignored, as Odin does.
-    fn click(&mut self, i: usize) {
+    fn click(&mut self, i: usize, rng: &mut Rng) {
         if self.done.is_some() || self.slots.get(i).is_none_or(|s| s.id == BLACK) {
             return;
         }
@@ -245,7 +300,15 @@ impl Game {
                     s.glint = true;
                 }
             }
-            Kind::Melody => {}
+            // Only the current row's button, while the panes line up.
+            Kind::Melody => {
+                let m = &mut self.melody;
+                if i == m.row * 9 + 7 && m.at == m.target {
+                    m.row += 1;
+                    m.target = 1 + rng.below(4);
+                    self.play_melody();
+                }
+            }
         }
     }
 
@@ -258,7 +321,7 @@ impl Game {
             Kind::Select(color) => cells(self.index).all(|i| {
                 self.slots[i].glint || !DYES.iter().any(|d| d.0.eq_ignore_ascii_case(color) && d.1 == self.looks[i].0)
             }),
-            Kind::Melody => false,
+            Kind::Melody => self.melody.row > 3,
         }
     }
 
@@ -269,7 +332,7 @@ impl Game {
             Kind::Numbers => "Click in order!".into(),
             Kind::Starts(letter) => format!("What starts with: '{letter}'?"),
             Kind::Select(color) => format!("Select all the {} items!", color.to_ascii_uppercase()),
-            Kind::Melody => String::new(),
+            Kind::Melody => "Click the button on time!".into(),
         }
     }
 }
@@ -281,7 +344,7 @@ pub struct Sim {
     /// Set when a new best time needs saving.
     pub dirty: bool,
     game: Option<Game>,
-    best: [Option<f32>; 5],
+    best: [Option<f32>; 6],
     rng: Option<Rng>,
 }
 
@@ -317,9 +380,16 @@ impl Sim {
         self.game.take().is_some()
     }
 
+    /// Every client tick while the simulator shows.
+    pub fn tick(&mut self) {
+        if let Some(game) = &mut self.game {
+            game.tick();
+        }
+    }
+
     pub fn click(&mut self, slot: usize, now: Instant) {
         let Some(game) = self.game.as_mut().filter(|g| g.done.is_none()) else { return };
-        game.click(slot);
+        game.click(slot, self.rng.get_or_insert_with(Rng::clock));
         if game.solved() {
             let time = now.saturating_duration_since(game.started).as_secs_f32();
             game.done = Some(time);
@@ -350,7 +420,7 @@ impl Sim {
             None => {
                 out.push(text([x, y + 18.0, w, 12.0], "Terminal practice (best time)".into()));
                 let cell = ((w - 12.0) / 2.0).floor().min(160.0);
-                let tall = ((h - 56.0) / 3.0).floor().min(36.0);
+                let tall = ((h - 56.0) / 4.0).floor().min(36.0);
                 for i in 0..=NAMES.len() {
                     let at = [
                         middle - cell - 2.0 + (i % 2) as f32 * (cell + 4.0),
@@ -430,7 +500,7 @@ mod tests {
 
     #[test]
     fn every_type_is_solved_by_following_the_solver() {
-        for index in 0..NAMES.len() {
+        for index in 0..NAMES.len() - 1 {
             for seed in 1..200u64 {
                 let now = Instant::now();
                 let mut sim = Sim { rng: Some(Rng(seed * 7919)), ..Default::default() };
@@ -453,6 +523,41 @@ mod tests {
     }
 
     #[test]
+    fn melody_is_playable_to_the_end() {
+        for seed in 1..100u64 {
+            let mut sim = Sim { rng: Some(Rng(seed * 7919)), ..Default::default() };
+            sim.start(5);
+            let now = Instant::now();
+            let mut hits = 0;
+            for _ in 0..1000 {
+                let g = sim.game.as_ref().unwrap();
+                if g.done.is_some() {
+                    break;
+                }
+                // The solver marks the button while the panes line up.
+                let button = solve(&g.kind, &g.slots, &mut None).into_iter().find(|m| m.0 % 9 == 7);
+                let row = g.melody.row;
+                match button {
+                    Some((slot, ..)) => {
+                        // Another row's button does nothing.
+                        sim.click(if slot == 34 { 16 } else { slot + 9 }, now);
+                        assert_eq!(sim.game.as_ref().unwrap().melody.row, row);
+                        sim.click(slot, now);
+                        hits += 1;
+                    }
+                    None => {
+                        sim.click(row * 9 + 7, now);
+                        assert_eq!(sim.game.as_ref().unwrap().melody.row, row);
+                        sim.tick();
+                    }
+                }
+            }
+            assert!(sim.game.as_ref().unwrap().done.is_some(), "seed {seed}");
+            assert_eq!(hits, 3);
+        }
+    }
+
+    #[test]
     fn wrong_taps_are_ignored() {
         let mut sim = Sim::default();
         assert!(sim.open(Some("numbers")));
@@ -462,21 +567,21 @@ mod tests {
         sim.click(0, Instant::now());
         sim.click(999, Instant::now());
         assert_eq!(sim.game.as_ref().unwrap().slots[second].id, RED);
-        assert!(!sim.open(Some("melody")));
+        assert!(!sim.open(Some("nope")));
         assert!(sim.back() && !sim.back());
     }
 
     #[test]
     fn squares_fit_the_screen_and_best_times_save() {
-        let mut sim = Sim { best: [Some(2.5), None, None, None, Some(4.0)], ..Default::default() };
+        let mut sim = Sim { best: [Some(2.5), None, None, None, Some(4.0), Some(9.0)], ..Default::default() };
         for screen in [[320.0, 180.0], [480.0, 220.0], [240.0, 160.0]] {
-            for name in [None, Some("panes"), Some("rubix"), Some("numbers"), Some("starts"), Some("select")] {
+            for name in [None, Some("panes"), Some("rubix"), Some("numbers"), Some("starts"), Some("select"), Some("melody")] {
                 sim.open(name);
                 for b in sim.layout(screen).1 {
                     let [x, y, w, h] = b.rect;
                     assert!(x >= 0.0 && y >= 0.0 && x + w <= screen[0] && y + h <= screen[1], "{screen:?} {b:?}");
                     if b.fill.is_some() {
-                        assert!(w >= 22.0, "{screen:?} {b:?}");
+                        assert!(w >= if name == Some("melody") { 18.0 } else { 22.0 }, "{screen:?} {b:?}");
                     }
                 }
             }

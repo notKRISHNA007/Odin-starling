@@ -155,7 +155,11 @@ impl Splits {
     }
 
     fn best(&mut self, name: &str, seconds: f32, news: &mut Vec<String>) {
-        let key = format!("{} {name}", self.floor);
+        self.record(format!("{} {name}", self.floor), seconds, news);
+    }
+
+    /// Keeps a best time, saved and listed with the splits.
+    pub fn record(&mut self, key: String, seconds: f32, news: &mut Vec<String>) {
         if self.bests.get(&key).is_none_or(|old| seconds < *old) {
             news.push(format!("New best {key}: {}", time(seconds)));
             self.bests.insert(key, seconds);

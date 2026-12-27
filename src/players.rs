@@ -1,10 +1,16 @@
-//! Port of Odin's `HidePlayers`, for dungeon teammates only: a client mod
-//! cannot read an entity's UUID, so it cannot tell other players from NPCs.
+//! Port of Odin's `HidePlayers`. Odin's test for a real player is a version 4
+//! UUID (Hypixel NPCs have version 2). The client's player ticks give it, so
+//! nobody is hidden before one has ticked. Teammates are also known by name.
 //! Entity ids are gathered on ticks, because the draw hook only knows the id.
 use crate::dungeon::Teammate;
 use mod_api::ClientHost;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
+
+/// A real account's UUID is random (version 4).
+pub fn real(uuid: u128) -> bool {
+    (uuid >> 76) & 0xF == 4
+}
 
 /// Within `range` blocks; 0 is any distance.
 pub fn in_range(a: [f64; 3], b: [f64; 3], range: u8) -> bool {
@@ -17,9 +23,11 @@ pub struct Hidden {
 }
 
 impl Hidden {
-    pub fn tick(&mut self, host: &dyn ClientHost, team: &[Teammate], range: u8, active: bool) {
+    /// A full scan is costly with range "all", so call this every few ticks;
+    /// the ids are kept in between.
+    pub fn tick(&mut self, host: &dyn ClientHost, team: &[Teammate], real: &HashSet<u32>, range: u8, active: bool) {
         self.ids.clear();
-        if !active || team.is_empty() {
+        if !active || (team.is_empty() && real.is_empty()) {
             return;
         }
         let Some(own) = host.local_player().map(|p| p.entity()) else { return };
@@ -30,7 +38,7 @@ impl Hidden {
             if e.id() != own.id()
                 && e.kind(host).and_then(|k| k.id(host)).is_some_and(|id| id == "minecraft:player")
                 && e.position_at(host, 1.0).is_some_and(|p| in_range(at, p, range))
-                && e.name(host).is_some_and(|name| team.iter().any(|t| t.name == name))
+                && (real.contains(&e.id()) || e.name(host).is_some_and(|name| team.iter().any(|t| t.name == name)))
             {
                 self.ids.insert(e.id());
             }
@@ -42,6 +50,15 @@ impl Hidden {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_random_uuids_are_real_players() {
+        assert!(real(0x1234_5678_9abc_4def_8123_4567_89ab_cdef));
+        // Hypixel NPCs are version 2; offline-style names are version 3.
+        for other in [0x1234_5678_9abc_2def_8123_4567_89ab_cdef_u128, 0x1234_5678_9abc_3def_8123_4567_89ab_cdef, 0] {
+            assert!(!real(other));
+        }
+    }
 
     #[test]
     fn measures_range() {

@@ -14,6 +14,7 @@ mod hud;
 mod items;
 mod json;
 mod lag;
+mod leap;
 mod location;
 mod map;
 mod marks;
@@ -52,7 +53,7 @@ use mod_api::{
     RenderNameTagCanRenderEvent, LoopContext,
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
-    ClientParticleAddEvent, ClientTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
+    ClientParticleAddEvent, ClientTickPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -62,7 +63,7 @@ use ui::{Ui, prefixed};
 
 const SAVE_FILE: &str = "odin_port.txt";
 /// The Solve tab: switch name and label. The first seven are the solvers' own.
-const SOLVE: [(&str, &str); 22] = [
+const SOLVE: [(&str, &str); 28] = [
     ("terminals", "Terminals"),
     ("simon", "Simon Says"),
     ("sharp", "Sharp Shooter"),
@@ -85,12 +86,29 @@ const SOLVE: [(&str, &str); 22] = [
     ("croesus", "Croesus chests"),
     ("gyro", "Gyro Wand area"),
     ("beam", "Mage beam"),
+    ("route", "Route points"),
+    ("trapped", "Trapped chests"),
+    ("chime", "Secret chime"),
+    ("leap", "Leap helper"),
+    ("lag-lost", "Server lag lost"),
+    ("plain-names", "Hide mob names"),
 ];
 const POLL_TICKS: u32 = 10;
+
+/// A switch that starts on.
+struct On(bool);
+
+impl Default for On {
+    fn default() -> Self {
+        Self(true)
+    }
+}
 
 #[derive(Default)]
 struct State {
     ui: Ui,
+    /// "Leap helper".
+    leap: On,
     location: Location,
     /// Kept for `/odin where`.
     snapshot: Snapshot,
@@ -127,6 +145,14 @@ struct State {
     here: Option<[i32; 3]>,
     /// Play the alert sound on the next tick.
     chime: bool,
+    /// Chat lines for the next tick.
+    notes: Vec<String>,
+    /// When "Starting in 1 second." came, for the 300 score time.
+    started: Option<Instant>,
+    /// Show the time the server has lost.
+    lag_line: bool,
+    /// Play the secret click sound on the next tick.
+    secret_chime: bool,
     /// The hit areas mounted on the menu screen.
     mounted: Vec<[f32; 4]>,
     saves: timers::Invincibility,
@@ -180,6 +206,10 @@ impl State {
         if self.location.island == Island::Dungeon && self.ui.enabled("ticks") {
             if let Some(i) = ui::names().position(|n| n == "ticks") {
                 self.lines[i].extend(self.boss.lines());
+                let lost = self.performance.tps.lost();
+                if self.lag_line && lost >= 0.1 {
+                    self.lines[i].extend(ui::pair("Server lag", format!("{lost:.1}s")));
+                }
             }
         }
     }
@@ -247,7 +277,11 @@ impl State {
             Tab::More => {
                 let mut rows: Vec<Row> = extras::SWITCHES
                     .iter()
-                    .map(|&(name, label)| switch(label, self.extras.on(name), Action::Extra(name)))
+                    .map(|&(name, label)| {
+                        let unnamed = name == "own-name" && self.extras.name.is_empty();
+                        let label = if unnamed { "Name: /odin name" } else { label };
+                        switch(label, self.extras.on(name), Action::Extra(name))
+                    })
                     .collect();
                 rows.push(Row { label: self.extras.range_label(), on: None, action: Some(Action::NextRange) });
                 rows
@@ -362,6 +396,12 @@ impl State {
             "croesus" => &mut self.croesus.on,
             "gyro" => &mut self.gyro.on,
             "beam" => &mut self.beams.on,
+            "route" => &mut self.secrets.route,
+            "trapped" => &mut self.secrets.trapped_on,
+            "chime" => &mut self.world.config.chime,
+            "leap" => &mut self.leap.0,
+            "lag-lost" => &mut self.lag_line,
+            "plain-names" => &mut self.world.config.plain_names,
             _ => return self.solvers.config.flag(name),
         })
     }
@@ -384,6 +424,12 @@ impl State {
             "croesus" => self.croesus.on,
             "gyro" => self.gyro.on,
             "beam" => self.beams.on,
+            "route" => self.secrets.route,
+            "trapped" => self.secrets.trapped_on,
+            "chime" => self.world.config.chime,
+            "leap" => self.leap.0,
+            "lag-lost" => self.lag_line,
+            "plain-names" => self.world.config.plain_names,
             _ => self.solvers.config.on(name),
         }
     }
@@ -412,8 +458,15 @@ impl State {
         if let Some(turn) = entity.rotation(host) {
             self.puzzles.follow(at, turn);
         }
+        self.secrets.follow(at);
         if let Some((name, frame)) = room {
             self.secrets.near(name, frame, at);
+        }
+        if self.ticks % 10 == 0 {
+            let mimic = !self.dungeon.mimic && matches!(self.dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7");
+            self.secrets.find_trapped(room.filter(|_| mimic), |pos| {
+                level.block_state(host, pos).and_then(|s| s.block().id(host)) == Some("minecraft:trapped_chest")
+            });
         }
         let now = boss::Now {
             at,
@@ -548,6 +601,8 @@ impl State {
         self.ticks_boss = Default::default();
         self.terminals = Default::default();
         self.room = None;
+        self.started = None;
+        self.notes.clear();
     }
 
     fn load(&mut self, data: &str) {
@@ -605,6 +660,10 @@ impl State {
         self.dungeon.footer(&text::strip_codes(&self.snapshot.footer));
         if let Some(mark) = self.dungeon.score_alert() {
             self.alert(&format!("{mark} Score!"));
+            if let Some(started) = self.started.filter(|_| mark == 300 && self.ui.enabled("score")) {
+                let secs = started.elapsed().as_secs();
+                self.notes.push(format!("300 score reached in {}:{:02}", secs / 60, secs % 60));
+            }
         }
     }
 
@@ -613,6 +672,7 @@ impl State {
         let now = Instant::now();
         self.warp.chat(message, now);
         if message == "Starting in 1 second." {
+            self.started = Some(now);
             let run = matches!(self.location.island, Island::Dungeon | Island::Kuudra);
             if let Some(floor) = self.location.floor.clone().filter(|_| run) {
                 self.splits.start(&floor);
@@ -679,7 +739,7 @@ impl State {
             command if command.split_whitespace().next() == Some("sim") => {
                 let name = command.split_whitespace().nth(1);
                 if !self.sim.open(name) {
-                    return vec![prefixed("/odin sim [panes | rubix | numbers | starts | select]", "red")];
+                    return vec![prefixed("/odin sim [panes | rubix | numbers | starts | select | melody]", "red")];
                 }
                 self.ui.stop_editing();
                 self.open_in = 2;
@@ -808,6 +868,12 @@ struct OdinPort {
     firework: OnceLock<ParticleKey>,
     /// Hook and frame times, behind a lock of their own.
     lag: Arc<lag::Lag>,
+    /// Entity ids of real players, from their ticks, behind a lock of their own.
+    real: Mutex<std::collections::HashSet<u32>>,
+    /// Some mob names are to be hidden.
+    hiding_names: std::sync::atomic::AtomicBool,
+    /// "Hide players" is on, so that player ticks cost nothing otherwise.
+    hiding: std::sync::atomic::AtomicBool,
     /// The own entity id while player size is on, else `NO_ID`. Kept outside
     /// the lock: the model hook runs for every model drawn.
     sized: AtomicU32,
@@ -846,6 +912,22 @@ fn stack_info(host: &dyn ClientHost, stack: &ItemStack) -> terminals::Stack {
             .any(|key| nbt.get(&(*key).into()).is_some())
     });
     terminals::Stack { id, name, count: stack.count(), glint }
+}
+
+/// Marks the teammates' heads in the leap menu.
+fn mark_leap(host: &dyn ClientHost, team: &[dungeon::Teammate], draw: &mut dyn mod_api::DrawContext) {
+    let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
+    let Some(boxes) = menu.slot_boxes(host) else { return };
+    let mut found = 0;
+    // A leap menu is a small chest; its slots come before the inventory's.
+    for (i, slot) in boxes.iter().take(27).enumerate() {
+        let (Some(slot), Some(stack)) = (slot, menu.slot(host, i).flatten()) else { continue };
+        let Some(name) = stack.custom_name(host).ok().flatten() else { continue };
+        if let Some(mate) = leap::teammate(team, &text::strip_codes(&text::raw(&name))) {
+            leap::mark(draw, found, *slot, mate);
+            found += 1;
+        }
+    }
 }
 
 fn mark_terminal(
@@ -954,15 +1036,22 @@ impl Hooks for OdinPort {
             }
             s.sim.close();
         }
+        s.sim.tick();
         s.own = host.local_player().and_then(|p| {
             let entity = p.entity();
             Some((entity.name(host)?, entity.id()))
         });
         let sized = s.own.as_ref().filter(|_| s.location.in_skyblock && s.extras.on("size"));
         self.sized.store(sized.map_or(NO_ID, |o| o.1), Ordering::Relaxed);
-        let State { hidden, extras, location, dungeon, .. } = &mut *s;
-        let active = location.island == Island::Dungeon && extras.on("hide-players");
-        hidden.tick(host, &dungeon.team, extras.range, active);
+        let hide = s.location.in_skyblock && s.extras.on("hide-players");
+        self.hiding.store(hide, Ordering::Relaxed);
+        if !hide {
+            s.hidden.ids.clear();
+        } else if s.ticks % 4 == 0 {
+            let State { hidden, extras, dungeon, .. } = &mut *s;
+            let real = self.real.lock().unwrap_or_else(|e| e.into_inner());
+            hidden.tick(host, &dungeon.team, &real, extras.range, true);
+        }
         // Every fourth tick is enough for gear and kinder to a phone.
         if s.ticks % 4 == 0 {
             let breaker = s.location.island == Island::Dungeon && s.ui.enabled("breaker");
@@ -986,6 +1075,7 @@ impl Hooks for OdinPort {
         let State { world, location, dungeon, gear, ticks, .. } = &mut *s;
         let had_mimic = dungeon.mimic;
         world.tick(host, location, dungeon, gear, *ticks);
+        self.hiding_names.store(!world.plain_tags.is_empty(), Ordering::Relaxed);
         let found = dungeon.mimic && !had_mimic;
         if found && s.world.config.mimic {
             s.alert("Mimic killed!");
@@ -1032,6 +1122,20 @@ impl Hooks for OdinPort {
             // Our own sound hook takes the lock, so let go of it first.
             drop(s);
             let _ = host.play_local_sound(&SoundPlay::ui("minecraft:block.note_block.pling"), 0);
+            s = lock(&self.state);
+        }
+        let State { boss, notes, .. } = &mut *s;
+        notes.append(&mut boss.notes);
+        if !s.notes.is_empty() {
+            let notes = std::mem::take(&mut s.notes);
+            // Printing takes the chat path, which locks the state.
+            drop(s);
+            reply(host, notes.iter().map(|line| prefixed(line, "gold")).collect());
+            s = lock(&self.state);
+        }
+        if std::mem::take(&mut s.secret_chime) {
+            drop(s);
+            let _ = host.play_local_sound(&SoundPlay::ui("minecraft:entity.blaze.hurt"), 0);
             s = lock(&self.state);
         }
         if s.ticks % 2 == 0 {
@@ -1165,7 +1269,10 @@ impl Hooks for OdinPort {
     fn client_packet_send(&self, _host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
         let _timer = self.lag.time(lag::Hook::PacketSend);
         if event.packet.id.to_string() == "minecraft:use_item_on" {
-            lock(&self.state).world.clicked();
+            let mut s = lock(&self.state);
+            if s.world.clicked() {
+                s.secret_chime = true;
+            }
         }
         Flow::Continue
     }
@@ -1179,6 +1286,13 @@ impl Hooks for OdinPort {
             if s.location.island == Island::Dungeon {
                 let room = s.room();
                 s.puzzles.clicked(click.pos);
+                if let Some((relic, secs)) = s.boss.place(click.pos, Instant::now()) {
+                    s.notes.push(format!("{relic} relic placed in {secs:.2}s"));
+                    let State { splits, notes, dirty, .. } = &mut *s;
+                    let before = notes.len();
+                    splits.record(format!("Relic {relic}"), secs, notes);
+                    *dirty |= notes.len() != before;
+                }
                 s.secrets.clicked(room, click.pos);
             }
         }
@@ -1191,7 +1305,11 @@ impl Hooks for OdinPort {
         let _timer = self.lag.time(lag::Hook::Packet);
         match event.packet.id.to_string().as_str() {
             "minecraft:open_screen" => self.lag.container(Instant::now()),
-            "minecraft:player_position" => lock(&self.state).puzzles.teleport_packet(),
+            "minecraft:player_position" => {
+                let mut s = lock(&self.state);
+                s.puzzles.teleport_packet();
+                s.secrets.teleport_packet();
+            }
             "minecraft:set_time" => lock(&self.state).performance.tps.packet(Instant::now()),
             _ => {}
         }
@@ -1206,6 +1324,7 @@ impl Hooks for OdinPort {
         let Some(player) = host.local_player() else { return };
         if let (Some(at), Some(turn)) = (player.entity().position_at(host, 1.0), player.entity().rotation(host)) {
             s.puzzles.follow(at, turn);
+            s.secrets.follow(at);
         }
     }
 
@@ -1238,6 +1357,20 @@ impl Hooks for OdinPort {
             }
         }
         Flow::Continue
+    }
+
+    /// The only place a client mod is told another player's UUID.
+    fn player_tick_pre(&self, _host: HostSide<'_>, event: &mut PlayerTickPreEvent) {
+        if !self.hiding.load(Ordering::Relaxed) {
+            return;
+        }
+        let id = event.player.entity().id();
+        let mut real = self.real.lock().unwrap_or_else(|e| e.into_inner());
+        if players::real(event.player.uuid()) {
+            real.insert(id);
+        } else {
+            real.remove(&id);
+        }
     }
 
     fn render_player_pre(&self, _host: &dyn ClientHost, event: &mut RenderPlayerPreEvent<'_>) -> Flow {
@@ -1295,6 +1428,12 @@ impl Hooks for OdinPort {
 
     fn render_name_tag_can_render(&self, _host: &dyn ClientHost, event: &mut RenderNameTagCanRenderEvent<'_>) {
         let _timer = self.lag.time(lag::Hook::NameTag);
+        if event.kind == "minecraft:armor_stand" && self.hiding_names.load(Ordering::Relaxed) {
+            if lock(&self.state).world.plain_tags.contains(&event.entity_id) {
+                event.visible = false;
+            }
+            return;
+        }
         if event.kind != "minecraft:player" {
             return;
         }
@@ -1316,6 +1455,9 @@ impl Hooks for OdinPort {
         s.performance.tps = Default::default();
         s.gyro.reset();
         s.beams.clear();
+        // Entity ids start again in the next level.
+        s.hidden.ids.clear();
+        self.real.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
@@ -1394,6 +1536,12 @@ impl Hooks for OdinPort {
                 let mut s = lock(&self.state);
                 if s.location.in_skyblock && s.extras.on("profit") {
                     s.profit.draw(host, &mut *event.draw);
+                }
+            }
+            if leap::is_menu(&title) {
+                let s = lock(&self.state);
+                if s.location.island == Island::Dungeon && s.leap.0 {
+                    mark_leap(host, &s.dungeon.team, &mut *event.draw);
                 }
             }
             if let Some(kind) = terminals::kind(&title) {
@@ -1532,9 +1680,10 @@ mod tests {
             assert_eq!(SOLVE[i].0, name);
         }
         for (name, _) in SOLVE {
-            // Only the mage beam starts off: its particles stay.
+            // The mage beam starts off, as its particles stay, and so do
+            // the lag line and hidden names.
             let was = s.solver_on(name);
-            assert_eq!(was, name != "beam", "{name}");
+            assert_eq!(was, !matches!(name, "beam" | "lag-lost" | "plain-names"), "{name}");
             *s.flag(name).unwrap() = !was;
             assert_eq!(s.solver_on(name), !was, "{name}");
             let mut other = State::default();
