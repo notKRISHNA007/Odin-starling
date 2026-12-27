@@ -8,33 +8,58 @@ pub const WHITE: u32 = 0xFFFFFFFF;
 pub const GRAY: u32 = 0xFFAAAAAA;
 
 /// Name, on by default, default position as screen fractions, edit-mode sample.
-/// Positions keep clear of the chat's first lines and common touch buttons.
+/// The boxes that are on do not overlap at phone sizes, full or as samples,
+/// and in the editor none starts out under its control bar.
 const WIDGETS: [(&str, bool, f32, f32, &str); 25] = [
-    ("area", true, 0.01, 0.16, "Area: Hub"),
-    ("zone", true, 0.01, 0.23, "Zone: Village"),
-    ("floor", true, 0.01, 0.30, "Floor: F7"),
-    ("slayer", true, 0.01, 0.37, "Revenant Horror IV"),
-    ("lobby", false, 0.01, 0.44, "Lobby: m12AB"),
-    ("health", true, 0.20, 0.16, "Health 1,000/1,000"),
-    ("mana", true, 0.20, 0.23, "Mana 500/500"),
-    ("defense", true, 0.20, 0.30, "Defense 300"),
-    ("perf", true, 0.20, 0.01, "FPS 60  Ping 80ms"),
-    ("quiver", true, 0.20, 0.37, "Flint Arrow x640"),
-    ("spring", true, 0.45, 0.62, "Spring 13.5"),
-    ("splits", true, 0.01, 0.52, "Splits"),
-    ("alert", true, 0.40, 0.28, "Alert text"),
-    ("warp", true, 0.01, 0.60, "Warp: 30s"),
-    ("gyrocd", true, 0.45, 0.56, "Gyro: 30s"),
-    ("score", true, 0.40, 0.09, "Score 300"),
-    ("room", true, 0.40, 0.56, "Room 2/4"),
-    ("puzzles", true, 0.60, 0.09, "Puzzles (2)"),
-    ("blessings", true, 0.20, 0.44, "Power 19"),
+    ("area", true, 0.01, 0.08, "Area: Hub"),
+    ("zone", true, 0.01, 0.145, "Zone: Village"),
+    ("floor", true, 0.01, 0.21, "Floor: F7"),
+    ("slayer", true, 0.01, 0.275, "Revenant Horror IV"),
+    ("lobby", false, 0.25, 0.21, "Lobby: m12AB"),
+    ("health", true, 0.01, 0.34, "Health 1,000/1,000"),
+    ("mana", true, 0.01, 0.405, "Mana 500/500"),
+    ("defense", true, 0.01, 0.47, "Defense 300"),
+    ("perf", true, 0.01, 0.01, "FPS 60  Ping 80ms"),
+    ("quiver", true, 0.62, 0.01, "Flint Arrow x640"),
+    ("spring", true, 0.53, 0.71, "Spring 13.5"),
+    ("splits", true, 0.01, 0.54, "Splits"),
+    ("alert", true, 0.43, 0.07, "Alert text"),
+    ("warp", true, 0.53, 0.78, "Warp: 30s"),
+    ("gyrocd", true, 0.73, 0.53, "Gyro: 30s"),
+    ("score", true, 0.73, 0.59, "Score 300"),
+    ("room", true, 0.83, 0.925, "Room 2/4"),
+    ("puzzles", true, 0.43, 0.15, "Puzzles (2)"),
+    ("blessings", true, 0.36, 0.71, "Power 19"),
     ("team", false, 0.40, 0.76, "Team"),
-    ("saves", true, 0.20, 0.62, "Bonzo 180s"),
-    ("ticks", true, 0.40, 0.40, "Goldor 2.5s"),
+    ("saves", true, 0.83, 0.78, "Bonzo 180s"),
+    ("ticks", true, 0.42, 0.43, "Goldor 2.5s"),
     ("map", true, 0.80, 0.14, "Map"),
     ("breaker", false, 0.45, 0.70, "17/20⸕"),
     ("chests", false, 0.60, 0.44, "Chests: 12"),
+];
+/// Defaults up to 0.9.4. A saved box still exactly there moves to the new one.
+const OLD_DEFAULTS: [(&str, f32, f32); 21] = [
+    ("area", 0.01, 0.16),
+    ("zone", 0.01, 0.23),
+    ("floor", 0.01, 0.30),
+    ("slayer", 0.01, 0.37),
+    ("lobby", 0.01, 0.44),
+    ("health", 0.20, 0.16),
+    ("mana", 0.20, 0.23),
+    ("defense", 0.20, 0.30),
+    ("perf", 0.20, 0.01),
+    ("quiver", 0.20, 0.37),
+    ("spring", 0.45, 0.62),
+    ("splits", 0.01, 0.52),
+    ("alert", 0.40, 0.28),
+    ("warp", 0.01, 0.60),
+    ("gyrocd", 0.45, 0.56),
+    ("score", 0.40, 0.09),
+    ("room", 0.40, 0.56),
+    ("puzzles", 0.60, 0.09),
+    ("blessings", 0.20, 0.44),
+    ("saves", 0.20, 0.62),
+    ("ticks", 0.40, 0.40),
 ];
 pub const COUNT: usize = WIDGETS.len();
 
@@ -197,6 +222,10 @@ impl Ui {
             ) else {
                 continue;
             };
+            let (mut x, mut y) = (x, y);
+            if OLD_DEFAULTS.contains(&(name, x, y)) {
+                (x, y) = (WIDGETS[i].2, WIDGETS[i].3);
+            }
             if x.is_finite() && y.is_finite() && scale.is_finite() {
                 self.widgets[i] = Widget {
                     enabled,
@@ -307,11 +336,19 @@ impl Ui {
         self.drag.is_some()
     }
 
+    /// A finger is holding a box: the screen's widgets must stay mounted.
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub fn drag(&mut self, delta: [f32; 2]) -> bool {
         let Some(i) = self.drag else { return false };
+        let [screen_w, screen_h] = self.screen;
+        let [_, _, width, height] = self.rects[i].unwrap_or_default();
         let w = &mut self.widgets[i];
-        w.x = (w.x + delta[0] / self.screen[0]).clamp(0.0, 1.0);
-        w.y = (w.y + delta[1] / self.screen[1]).clamp(0.0, 1.0);
+        // Stop where the box stops being drawn, so it follows the finger back.
+        w.x = (w.x + delta[0] / screen_w).clamp(0.0, ((screen_w - width) / screen_w).max(0.0));
+        w.y = (w.y + delta[1] / screen_h).clamp(0.0, ((screen_h - height) / screen_h).max(0.0));
         true
     }
 
@@ -323,7 +360,7 @@ impl Ui {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -355,5 +392,110 @@ mod tests {
         assert!((ui.widgets[0].x - 0.135).abs() < 1e-5);
         ui.hide_selected();
         assert!(!ui.widgets[0].enabled);
+    }
+
+    /// Text is 6 pixels a character, close to the game's font.
+    pub struct Fake(pub [f32; 2]);
+    impl DrawContext for Fake {
+        fn size(&self) -> [f32; 2] {
+            self.0
+        }
+        fn fill(&mut self, _: [f32; 4], _: u32) {}
+        fn text_scaled(&mut self, _: &str, _: [f32; 2], _: f32, _: u32, _: bool) {}
+        fn text_width(&self, text: &str) -> f32 {
+            text.chars().count() as f32 * 6.0
+        }
+        fn with_scissor(&mut self, _: [f32; 4], _: &mut dyn FnMut(&mut dyn DrawContext)) -> Result<(), mod_api::GuiClipRefusal> {
+            Ok(())
+        }
+    }
+
+    /// The longest text each box realistically shows, per place: dungeon
+    /// clearing, boss fight and everywhere else.
+    fn full(place: usize, name: &str) -> Vec<Line> {
+        let line = |n: usize| vec![("x".repeat(n), WHITE)];
+        let (rows, chars) = match (name, place) {
+            ("area", 2) => (1, 27),
+            ("area", _) => (1, 14),
+            ("zone", _) => (1, 23),
+            ("floor", 0 | 1) => (1, 8),
+            ("slayer", 2) => (1, 25),
+            ("health", _) => (1, 22),
+            ("mana", _) => (1, 18),
+            ("defense", _) => (1, 14),
+            ("perf", _) => (1, 29),
+            ("quiver", _) => (1, 23),
+            ("spring", _) => (1, 11),
+            ("splits", 0) => (4, 21),
+            ("splits", 1) => (10, 21),
+            ("splits", _) => (6, 21),
+            ("alert", _) => (1, 33),
+            ("warp" | "gyrocd", _) => (1, 9),
+            ("score", 0) => (4, 18),
+            ("room", 0) => (1, 18),
+            ("puzzles", 0) => (6, 17),
+            ("blessings", 0 | 1) => (5, 9),
+            ("saves", 0 | 1) => (3, 13),
+            ("ticks", 0) => (1, 17),
+            ("ticks", 1) => (6, 20),
+            _ => (0, 0),
+        };
+        (0..rows).map(|_| line(chars)).collect()
+    }
+
+    #[test]
+    fn default_boxes_do_not_overlap() {
+        let map = map::View { fills: Vec::new(), title: "Room".into() };
+        for screen in [[427.0, 240.0], [480.0, 270.0], [640.0, 360.0]] {
+            // Place 3 is the editor with nothing live: every box as its sample.
+            for place in 0..4 {
+                let mut ui = Ui::default();
+                ui.editing = place == 3;
+                let content: Vec<Vec<Line>> = names().map(|n| full(place, n)).collect();
+                ui.render(&mut Fake(screen), &content, (place == 0).then_some(&map));
+                let shown: Vec<(&str, [f32; 4])> = names().zip(ui.rects).filter_map(|(n, r)| Some((n, r?))).collect();
+                assert!(shown.len() > 8);
+                if ui.editing {
+                    let width = crate::menu::ONE_ROW;
+                    let left = ((screen[0] - width) / 2.0).floor();
+                    let top = screen[1] - crate::menu::bar_height(screen[0]) - 2.0;
+                    for (n, [x, y, w, h]) in &shown {
+                        let clear = x + w <= left || *x >= left + width || y + h <= top;
+                        assert!(clear, "{screen:?}: {n} is under the editor bar");
+                    }
+                }
+                for (i, (a, [x, y, w, h])) in shown.iter().enumerate() {
+                    for (b, [x2, y2, w2, h2]) in &shown[i + 1..] {
+                        let apart = x + w <= *x2 || x2 + w2 <= *x || y + h <= *y2 || y2 + h2 <= *y;
+                        assert!(apart, "{screen:?} place {place}: {a} covers {b}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn untouched_old_positions_move_and_moved_boxes_stay() {
+        let mut ui = Ui::default();
+        ui.load("warp true 0.01 0.6 2\ngyrocd true 0.45 0.57 1\nmap true 0.8 0.14 1\n");
+        let at = |name| ui.widgets[index(name).unwrap()];
+        assert_eq!((at("warp").x, at("warp").y, at("warp").scale), (0.53, 0.78, 2.0));
+        assert_eq!((at("gyrocd").x, at("gyrocd").y), (0.45, 0.57));
+        assert_eq!(at("map"), Ui::default().widgets[index("map").unwrap()]);
+    }
+
+    #[test]
+    fn a_drag_stops_at_the_drawn_edge() {
+        let mut ui = Ui::default();
+        ui.screen = [400.0, 200.0];
+        ui.rects[0] = Some([10.0, 10.0, 100.0, 20.0]);
+        ui.start_editing();
+        assert!(ui.press([12.0, 12.0]) && ui.dragging());
+        ui.drag([900.0, 900.0]);
+        assert_eq!((ui.widgets[0].x, ui.widgets[0].y), (0.75, 0.9));
+        ui.drag([-4.0, -2.0]);
+        assert!((ui.widgets[0].x - 0.74).abs() < 1e-5 && (ui.widgets[0].y - 0.89).abs() < 1e-5);
+        ui.release();
+        assert!(!ui.dragging());
     }
 }

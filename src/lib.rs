@@ -9,6 +9,7 @@ mod dungeon;
 mod etherwarp;
 mod extras;
 mod gyro;
+mod help;
 mod hits;
 mod hud;
 mod items;
@@ -85,6 +86,36 @@ const SOLVE: [(&str, &str); 22] = [
     ("gyro", "Gyro Wand area"),
     ("beam", "Mage beam"),
 ];
+/// What low-risk mode switches off: the features most likely to break
+/// Hypixel's rules.
+const RISKY: [Action; 26] = [
+    Action::Widget("map"),
+    Action::World("mobs"),
+    Action::World("doors"),
+    Action::World("all-doors"),
+    Action::World("secrets"),
+    Action::World("mimic-party"),
+    Action::Extra("hide-players"),
+    Action::Solver("terminals"),
+    Action::Solver("simon"),
+    Action::Solver("sharp"),
+    Action::Solver("livid"),
+    Action::Solver("weirdos"),
+    Action::Solver("quiz"),
+    Action::Solver("blaze"),
+    Action::Solver("boulder"),
+    Action::Solver("icefill"),
+    Action::Solver("beams"),
+    Action::Solver("water"),
+    Action::Solver("tpmaze"),
+    Action::Solver("align"),
+    Action::Solver("bear"),
+    Action::Solver("dragons"),
+    Action::Solver("relics"),
+    Action::Solver("camp"),
+    Action::Solver("terms"),
+    Action::Solver("waypoints"),
+];
 const POLL_TICKS: u32 = 10;
 
 #[derive(Default)]
@@ -116,6 +147,11 @@ struct State {
     term_cache: terminals::Cache<ItemStack>,
     /// The settings file could not be read: never write over it.
     read_only: bool,
+    /// Writes the settings file away from the game thread.
+    writer: Option<save::Writer>,
+    /// The risky features are off, and these were on before.
+    low_risk: bool,
+    low_risk_prior: Vec<&'static str>,
     /// Said in chat once the player is there.
     warning: Option<String>,
     /// The player's own name and network id, read on ticks.
@@ -210,10 +246,8 @@ impl State {
                     c.mobs, c.doors, c.all_doors, c.secrets, c.ether, c.party, c.terracotta, c.mimic,
                     c.mimic_party, c.spring_box,
                 ];
-                menu::WORLD
-                    .iter()
-                    .zip(on)
-                    .map(|(&(name, label), on)| switch(label, on, Action::World(name)))
+                std::iter::once(switch("Low-risk mode", self.low_risk, Action::LowRisk))
+                    .chain(menu::WORLD.iter().zip(on).map(|(&(name, label), on)| switch(label, on, Action::World(name))))
                     .collect()
             }
             Tab::Solve => {
@@ -259,10 +293,15 @@ impl State {
         if self.ui.editing {
             self.draw(draw);
             let selected = self.ui.selected();
-            let low = selected
-                .and_then(|(_, rect)| rect)
-                .is_some_and(|[_, y, _, h]| y + h > size[1] - 40.0);
-            self.menu.editor(size, selected.map(|(name, _)| name), low);
+            // The bar stays put under a held box: moving it would remount the
+            // widgets and end the drag.
+            let low = if self.ui.dragging() {
+                self.menu.low
+            } else {
+                let edge = size[1] - menu::bar_height(size[0]) - 4.0;
+                selected.and_then(|(_, rect)| rect).is_some_and(|[_, y, _, h]| y + h > edge)
+            };
+            self.menu.editor(size, selected.map(|(name, _)| menu::label(name)), low);
         } else if self.sim.active {
             let (panel, buttons) = self.sim.layout(size);
             self.menu.show(panel, buttons);
@@ -275,6 +314,8 @@ impl State {
 
     /// A tap on the mod's screen. True when the screen should close.
     fn tap(&mut self, point: [f32; 2]) -> bool {
+        // A release that never came must not leave a box held.
+        self.ui.release();
         let Some(action) = self.menu.press(point) else {
             if self.ui.editing {
                 self.ui.press(point);
@@ -320,7 +361,8 @@ impl State {
             Action::Nudge(dx, dy) => self.ui.nudge(dx, dy, 0.0),
             Action::Scale(by) => self.ui.nudge(0.0, 0.0, by),
             Action::Hide => self.ui.hide_selected(),
-            Action::Reset => self.ui.reset(),
+            Action::Reset => self.reset_hud(),
+            Action::LowRisk => self.set_low_risk(!self.low_risk),
             Action::Sim => {
                 self.sim.open(None);
             }
@@ -339,6 +381,7 @@ impl State {
                 return true;
             }
         }
+        self.keep_low_risk();
         self.refresh_hud();
         false
     }
@@ -384,6 +427,75 @@ impl State {
             "gyro" => self.gyro.on,
             "beam" => self.beams.on,
             _ => self.solvers.config.on(name),
+        }
+    }
+
+    fn is_on(&mut self, switch: Action) -> bool {
+        match switch {
+            Action::Widget(name) => self.ui.enabled(name),
+            Action::World(name) => self.world.flag(name).is_some_and(|f| *f),
+            Action::Solver(name) => self.solver_on(name),
+            Action::Extra(name) => self.extras.on(name),
+            _ => false,
+        }
+    }
+
+    fn set(&mut self, switch: Action, on: bool) {
+        if self.is_on(switch) == on {
+            return;
+        }
+        match switch {
+            Action::Widget(name) => {
+                let _ = self.ui.toggle(name);
+            }
+            Action::World(name) => {
+                self.world.toggle(name);
+            }
+            Action::Solver(name) => {
+                if let Some(flag) = self.flag(name) {
+                    *flag = on;
+                }
+            }
+            Action::Extra(name) => {
+                self.extras.toggle(name);
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    fn set_low_risk(&mut self, on: bool) {
+        if on {
+            let were: Vec<Action> = RISKY.into_iter().filter(|&a| self.is_on(a)).collect();
+            self.low_risk_prior = were.iter().filter_map(|&a| menu::switch_name(a)).collect();
+            for switch in were {
+                self.set(switch, false);
+            }
+        } else {
+            for name in std::mem::take(&mut self.low_risk_prior) {
+                if let Some(switch) = RISKY.into_iter().find(|&a| menu::switch_name(a) == Some(name)) {
+                    self.set(switch, true);
+                }
+            }
+        }
+        self.low_risk = on;
+        self.dirty = true;
+    }
+
+    /// Switching a risky feature back on by hand ends the mode, restoring nothing.
+    fn keep_low_risk(&mut self) {
+        if self.low_risk && RISKY.into_iter().any(|a| self.is_on(a)) {
+            self.low_risk = false;
+            self.low_risk_prior.clear();
+            self.dirty = true;
+        }
+    }
+
+    /// A layout reset is not a wish for the map back in low-risk mode.
+    fn reset_hud(&mut self) {
+        self.ui.reset();
+        if self.low_risk {
+            self.set(Action::Widget("map"), false);
         }
     }
 
@@ -490,13 +602,14 @@ impl State {
             return;
         }
         if let Some(path) = self.save_path.as_ref().filter(|_| !self.read_only) {
-            // A failed write keeps the old file.
+            // A failed write keeps the old file and is reported on a tick.
             let paul = format!("paul\t{}\n", self.dungeon.paul);
             let data = self.ui.serialize() + &self.splits.serialize() + &self.world.serialize() + &self.solvers.serialize() + &paul
                 + &self.flags() + &self.secrets.serialize()
                 + &self.sim.serialize()
-                + &self.extras.serialize();
-            let _ = save::write(path, &data);
+                + &self.extras.serialize()
+                + &format!("lowrisk\t{}\t{}\n", self.low_risk, self.low_risk_prior.join(","));
+            self.writer.get_or_insert_with(|| save::Writer::new(path.clone())).send(data);
         }
         self.ui.dirty = false;
         self.dirty = false;
@@ -565,6 +678,13 @@ impl State {
             }
         }
         self.dungeon.paul = data.lines().any(|l| l == "paul\ttrue");
+        if let Some((on, prior)) = data.lines().find_map(|l| l.strip_prefix("lowrisk\t")?.split_once('\t')) {
+            self.low_risk = on == "true";
+            self.low_risk_prior = prior
+                .split(',')
+                .filter_map(|name| RISKY.into_iter().filter_map(menu::switch_name).find(|&n| n == name))
+                .collect();
+        }
     }
 
     /// Resets the run when the lobby changes. The scoreboard is blank while
@@ -651,6 +771,12 @@ impl State {
 
     /// The chat reply to the text after `/odin`.
     fn run(&mut self, args: &str) -> Vec<Text> {
+        let lines = self.command(args);
+        self.keep_low_risk();
+        lines
+    }
+
+    fn command(&mut self, args: &str) -> Vec<Text> {
         match args.trim() {
             "" | "menu" => {
                 self.sim.close();
@@ -672,7 +798,7 @@ impl State {
                 Vec::new()
             }
             "hud reset" => {
-                self.ui.reset();
+                self.reset_hud();
                 vec![prefixed("Layout reset", "green")]
             }
             command if command.split_whitespace().next() == Some("sim") => {
@@ -919,6 +1045,9 @@ impl Hooks for OdinPort {
             let _ = s.profit.load(&host.config_dir());
         }
         s.save();
+        if let Some(error) = s.writer.as_ref().and_then(save::Writer::failure) {
+            s.warning = Some(format!("Could not save {SAVE_FILE} ({error}). The last saved copy is kept."));
+        }
         if host.local_player().is_some() {
             if let Some(warning) = s.warning.take() {
                 // Printing takes the chat path, which locks the state.
@@ -1027,7 +1156,8 @@ impl Hooks for OdinPort {
             s.refresh_hud();
         }
         // Keep one hit area under each drawn button.
-        if host.mod_screen() == Some(MOD_ID) {
+        // Never remount under a held box: clearing the widgets ends the drag.
+        if host.mod_screen() == Some(MOD_ID) && !s.ui.dragging() {
             let areas = s.menu.hit_areas();
             let editing = s.ui.editing;
             if areas != s.mounted {
@@ -1355,7 +1485,11 @@ impl Hooks for OdinPort {
     fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
         let _timer = self.lag.time(lag::Hook::ScreenInit);
         if event.screen.mod_screen == Some(MOD_ID) {
-            lock(&self.state).mounted.clear();
+            // The game has dropped the widgets, and any drag with them.
+            let mut s = lock(&self.state);
+            s.mounted.clear();
+            s.ui.release();
+            s.menu.cancel();
         }
         {
             let mut s = lock(&self.state);
@@ -1465,6 +1599,8 @@ mod tests {
         new.dungeon.paul = true;
         new.dirty = true;
         new.save();
+        // Waits for the writer thread.
+        drop(new);
         let mut back = State::default();
         back.open(path.clone());
         assert!(back.dungeon.paul && !back.read_only && back.warning.is_none());
@@ -1474,6 +1610,7 @@ mod tests {
         broken.open(path.clone());
         broken.dirty = true;
         broken.save();
+        assert!(broken.writer.is_none());
         assert!(broken.read_only && broken.warning.is_some());
         assert_eq!(std::fs::read(&path).unwrap(), [b'p', 0xFF, 0xFE]);
         assert!(std::fs::read_to_string(folder.join("odin_port.txt.bak")).unwrap().contains("paul\ttrue"));
@@ -1531,4 +1668,71 @@ mod tests {
             assert_eq!(other.solver_on(name), !was, "{name}");
         }
     }
+
+    #[test]
+    fn every_switch_has_help() {
+        let mut s = State::default();
+        for tab in [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More] {
+            s.menu.switch(tab);
+            for row in s.rows() {
+                if row.on.is_some() {
+                    let name = row.action.and_then(menu::switch_name).unwrap();
+                    assert!(help::text(name).is_some(), "{name}");
+                }
+            }
+        }
+        assert!(help::text("low-risk").unwrap().contains("No guarantee"));
+    }
+
+    #[test]
+    fn low_risk_mode_restores_what_was_on_even_after_a_restart() {
+        let mut s = State::default();
+        s.set(Action::Solver("quiz"), false);
+        s.set(Action::World("mimic-party"), true);
+        s.set(Action::Extra("hide-players"), true);
+        let before: Vec<bool> = RISKY.iter().map(|&a| s.is_on(a)).collect();
+        s.set_low_risk(true);
+        assert!(s.low_risk && RISKY.iter().all(|&a| !s.is_on(a)));
+        assert!(s.world.config.ether && s.croesus.on);
+        s.keep_low_risk();
+        s.run("hud reset");
+        assert!(s.low_risk);
+        let folder = save::test_folder("lowrisk");
+        s.save_path = Some(folder.join(SAVE_FILE));
+        s.save();
+        drop(s);
+        let mut back = State::default();
+        back.open(folder.join(SAVE_FILE));
+        assert!(back.low_risk && RISKY.iter().all(|&a| !back.is_on(a)));
+        back.set_low_risk(false);
+        assert_eq!(RISKY.iter().map(|&a| back.is_on(a)).collect::<Vec<_>>(), before);
+        // One switched on by hand ends the mode and restores nothing else.
+        back.set_low_risk(true);
+        back.run("toggle map");
+        assert!(!back.low_risk && back.ui.enabled("map") && !back.world.config.mobs);
+        back.set_low_risk(false);
+        assert!(!back.world.config.mobs);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_editor_bar_stays_still_during_a_drag() {
+        let mut s = State::default();
+        let mut draw = crate::ui::tests::Fake([427.0, 240.0]);
+        s.ui.start_editing();
+        s.draw_screen(&mut draw, [0.0; 2]);
+        let areas = s.menu.hit_areas();
+        // Pick up the perf box at the top and take it to the bottom edge.
+        s.tap([10.0, 8.0]);
+        assert!(s.ui.dragging());
+        for delta in [[0.0, 100.0], [0.0, 120.0], [30.0, 60.0], [-10.0, -5.0], [0.0, 30.0]] {
+            assert!(s.ui.drag(delta));
+            s.draw_screen(&mut draw, [0.0; 2]);
+            assert_eq!(s.menu.hit_areas(), areas);
+        }
+        s.ui.release();
+        s.draw_screen(&mut draw, [0.0; 2]);
+        assert_ne!(s.menu.hit_areas(), areas, "the bar moves out of the way afterwards");
+    }
 }
+

@@ -2,6 +2,9 @@
 //! cannot be read is left alone, and a write replaces it in one step.
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 pub enum Loaded {
     /// No file yet: a new player.
@@ -44,6 +47,69 @@ pub fn write(path: &Path, data: &str) -> io::Result<()> {
     done
 }
 
+/// Writes snapshots of the whole file on a thread of its own, since syncing
+/// phone storage would stall the game. Dropping it writes what is left.
+pub struct Writer {
+    path: PathBuf,
+    queue: Option<Sender<String>>,
+    thread: Option<JoinHandle<()>>,
+    /// The first failure, until the game thread takes it.
+    failed: Arc<Mutex<Option<String>>>,
+}
+
+/// Keeps the first failure only, so it is told once.
+fn attempt(path: &Path, data: &str, told: &mut bool, failed: &Mutex<Option<String>>) {
+    if let Err(error) = write(path, data) {
+        if !std::mem::replace(told, true) {
+            *failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(error.to_string());
+        }
+    }
+}
+
+impl Writer {
+    pub fn new(path: PathBuf) -> Self {
+        let (queue, snapshots) = channel::<String>();
+        let failed = Arc::new(Mutex::new(None));
+        let (to, report) = (path.clone(), failed.clone());
+        let thread = std::thread::Builder::new().name("odin-save".into()).spawn(move || {
+            let mut told = false;
+            while let Ok(mut data) = snapshots.recv() {
+                // Only the newest snapshot waiting is worth writing.
+                while let Ok(newer) = snapshots.try_recv() {
+                    data = newer;
+                }
+                attempt(&to, &data, &mut told, &report);
+            }
+        });
+        let thread = thread.ok();
+        Self { path, queue: thread.is_some().then_some(queue), thread, failed }
+    }
+
+    pub fn send(&self, data: String) {
+        let unsent = match &self.queue {
+            Some(queue) => queue.send(data).err().map(|e| e.0),
+            None => Some(data),
+        };
+        // No thread: write here rather than lose the settings.
+        if let Some(data) = unsent {
+            attempt(&self.path, &data, &mut false, &self.failed);
+        }
+    }
+
+    pub fn failure(&self) -> Option<String> {
+        self.failed.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.queue = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 #[cfg(test)]
 pub fn test_folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("odin-{name}-{}", std::process::id()));
@@ -69,4 +135,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(folder.join("s.txt.bak")).unwrap(), "old");
         let _ = std::fs::remove_dir_all(folder);
     }
+
+    #[test]
+    fn writer_ends_on_the_latest_and_tells_a_failure_once() {
+        let folder = test_folder("writer");
+        let path = folder.join("s.txt");
+        let writer = Writer::new(path.clone());
+        for i in 0..50 {
+            writer.send(i.to_string());
+        }
+        drop(writer);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "49");
+        std::fs::create_dir(folder.join("s.txt.tmp")).unwrap();
+        let writer = Writer::new(path.clone());
+        writer.send("new".into());
+        let told = std::iter::repeat_with(|| writer.failure())
+            .take(1000)
+            .inspect(|_| std::thread::sleep(std::time::Duration::from_millis(1)))
+            .find_map(|f| f);
+        assert!(told.is_some());
+        writer.send("newer".into());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(writer.failure(), None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "49");
+        drop(writer);
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }
+
