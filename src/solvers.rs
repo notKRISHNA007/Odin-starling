@@ -254,9 +254,17 @@ fn here(host: &dyn ClientHost) -> Option<([f64; 3], LevelRef)> {
 
 impl Solvers {
     pub fn block_changed(&mut self, host: &dyn ClientHost, pos: Pos, old: BlockState, new: BlockState) {
+        let [x, y, z] = pos;
+        let livid = pos == [5, 108, 43];
+        let sharp = z == 50 && [64, 66, 68].contains(&x) && [126, 128, 130].contains(&y);
+        let simon = (110..=111).contains(&x) && (120..=123).contains(&y) && (91..=95).contains(&z);
+        // Most block changes are none of these: ask the game nothing.
+        if !(livid || sharp || simon) {
+            return;
+        }
         let Some((_, level)) = here(host) else { return };
         let (old, new) = (id_of(host, old), id_of(host, new));
-        if pos == [5, 108, 43] {
+        if livid {
             self.livid = match new.as_str() {
                 "white_wool" => Some("Vendetta"),
                 "magenta_wool" => Some("Crossed"),
@@ -270,15 +278,14 @@ impl Solvers {
                 _ => self.livid,
             };
         }
-        let [x, y, z] = pos;
-        if z == 50 && [64, 66, 68].contains(&x) && [126, 128, 130].contains(&y) {
+        if sharp {
             if old == "emerald_block" && new == "blue_terracotta" {
                 self.sharp.went_out(pos, Instant::now());
             } else if old == "blue_terracotta" && new == "emerald_block" {
                 self.sharp.lit(pos, Instant::now());
             }
         }
-        if (110..=111).contains(&x) && (120..=123).contains(&y) && (91..=95).contains(&z) {
+        if simon {
             let pressed = level.block_property(host, pos, "powered") == Some("true");
             let air = grid()
                 .filter(|&p| level.block_state(host, p).is_some_and(|s| id_of(host, s) == "air"))

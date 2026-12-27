@@ -95,8 +95,9 @@ pub fn mimic_died(host: &dyn ClientHost, dungeon: &Dungeon, entity: EntityRef) -
     if dungeon.mimic || !matches!(dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7") {
         return false;
     }
-    entity.name(host).as_deref() == Some("Zombie")
-        && entity.is_alive(host) == Some(false)
+    // Alive is the cheap question, and nearly always the answer.
+    entity.is_alive(host) == Some(false)
+        && entity.name(host).as_deref() == Some("Zombie")
         && entity.bounding_box(host).is_some_and(|[min, max]| max[1] - min[1] < 1.2)
 }
 

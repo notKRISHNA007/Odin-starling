@@ -55,18 +55,19 @@ use location::{Island, Location, Snapshot};
 use menu::{Action, MOD_ID, Menu, Row, Tab};
 use alerts::Alerts;
 use mod_api::{
-    Button, RegistrationContext, Registrar, ScreenInitPostEvent, ItemStack,
+    Button, RegistrationContext, Registrar, ItemStack,
     ClientChatReceivedEvent, ClientHost, ClientTickPostEvent, Command, CommandArgumentValue, Flow,
     Hand, Hooks, HudMode, LogicalSide, PlaySoundEvent, RegisterClientCommandsEvent, RenderFramePostEvent, RenderPlayerPreEvent, RenderLivingPreEvent,
     LivingModelPosedEvent, CameraTypeCycleEvent, ExtractBlockScreenEffectEvent, BlockScreenEffect,
     RenderNameTagCanRenderEvent, RenderHandEvent, LoopContext,
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientStoppingEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
-    ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
+    ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay, ScreenClosingEvent,
 };
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use ui::{Ui, prefixed};
 
@@ -221,7 +222,8 @@ struct State {
     gyro: gyro::Gyro,
     beams: beam::Beams,
     extras: extras::Extras,
-    hidden: players::Hidden,
+    /// The "Odin" button last put on a pause menu.
+    pause_button: Option<mod_api::ScreenWidgetId>,
     profit: profit::Profit,
     term_cache: terminals::Cache<ItemStack>,
     leap_cache: leap::Cache<ItemStack>,
@@ -802,7 +804,7 @@ impl State {
         let (Some(at), Some(level)) = (entity.position_at(host, 1.0), entity.level(host)) else { return };
         self.here = Some(at.map(|v| v.floor() as i32));
         let clearing = !self.dungeon.in_boss;
-        if clearing && self.ticks % 5 == 0 {
+        if clearing && self.ticks % 5 == 4 {
             self.scan.tick(host, level, at);
         }
         if clearing {
@@ -810,7 +812,7 @@ impl State {
         }
         let room = self.room();
         self.solvers.room = room;
-        self.puzzles.tick(host, level, room, self.ticks);
+        self.puzzles.tick(host, level, room, self.ticks.wrapping_add(7));
         if let Some(turn) = entity.rotation(host) {
             self.puzzles.follow(at, turn);
         }
@@ -818,7 +820,7 @@ impl State {
         if let Some((name, frame)) = room {
             self.secrets.near(name, frame, at);
         }
-        if self.ticks % 10 == 0 {
+        if self.ticks % 10 == 1 {
             let mimic = !self.dungeon.mimic && matches!(self.dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7");
             self.secrets.find_trapped(room.filter(|_| mimic), |pos| {
                 level.block_state(host, pos).and_then(|s| s.block().id(host)) == Some("minecraft:trapped_chest")
@@ -970,7 +972,6 @@ impl State {
         self.extra = Default::default();
         self.gyro.reset();
         self.beams.clear();
-        self.hidden.ids.clear();
         self.map = None;
         self.saves = Default::default();
         self.ticks_boss = Default::default();
@@ -1435,14 +1436,21 @@ struct OdinPort {
     /// Vanilla HUD layers to stop, as `extras::hides` reads them. Kept outside
     /// the lock: the layer hook runs for every layer of every frame.
     hidden_layers: AtomicU8,
-    /// Entity ids of real players, from their ticks, behind a lock of their own.
-    real: Mutex<std::collections::HashSet<u32>>,
-    /// Some mob names are to be hidden.
-    hiding_names: std::sync::atomic::AtomicBool,
-    /// "Hide players" is on, so that player ticks cost nothing otherwise.
-    hiding: std::sync::atomic::AtomicBool,
+    /// Real players and who to hide, behind a lock of their own.
+    players: players::Players,
+    /// Plain mob name stands to hide, a copy of `World::plain_tags`.
+    plain_tags: RwLock<HashSet<u32>>,
+    /// Switches the draw and particle hooks ask, copied here each tick so
+    /// that they never take the lock. `death_anim` and the like include
+    /// being where they apply.
+    death_anim: AtomicBool,
+    own_name: AtomicBool,
+    quiet_booms: AtomicBool,
+    flames: AtomicBool,
+    casting: AtomicBool,
+    beaming: AtomicBool,
     /// Real players are to be counted for the mana message.
-    counting: std::sync::atomic::AtomicBool,
+    counting: AtomicBool,
     /// The own entity id while player size is on, else `NO_ID`. Kept outside
     /// the lock: the model hook runs for every model drawn.
     sized: AtomicU32,
@@ -1450,6 +1458,26 @@ struct OdinPort {
     /// 0 is only the default before the first tick, where it means 100.
     held_size: AtomicU32,
     explosion: OnceLock<[ParticleKey; 2]>,
+}
+
+impl OdinPort {
+    /// An "Odin" button on the pause menu, added from the tick: listening to
+    /// the screen init hooks makes the game draw every screen one extra time
+    /// as it opens (a hitch on a phone).
+    fn pause_button(&self, host: &mut dyn ClientHost) {
+        if !host.observed_screen_id().is_some_and(|s| matches!(s.id.as_str(), "pause" | "paused")) {
+            return;
+        }
+        let last = lock(&self.state).pause_button;
+        let Some(widgets) = host.screen_widgets() else { return };
+        if last.is_some_and(|id| widgets.children().iter().any(|c| c.id == id)) {
+            return;
+        }
+        let id = widgets.add_button(Button::new([4.0, 4.0, 60.0, 20.0], Text::literal("Odin"), |_, host| {
+            host.mod_screen_open_child(MOD_ID);
+        }));
+        lock(&self.state).pause_button = Some(id);
+    }
 }
 
 /// The reply to the text after `/odin`.
@@ -1494,7 +1522,7 @@ fn note_line(note: actions::Note) -> Text {
 
 /// Real players within 7 blocks, the player counted as Odin does. None when
 /// no player tick has told who is real.
-fn players_near(host: &dyn ClientHost, real: &std::collections::HashSet<u32>) -> Option<usize> {
+fn players_near(host: &dyn ClientHost, real: &players::Players) -> Option<usize> {
     let own = host.local_player()?.entity();
     let (at, level) = (own.position_at(host, 1.0)?, own.level(host)?);
     if real.is_empty() {
@@ -1502,7 +1530,7 @@ fn players_near(host: &dyn ClientHost, real: &std::collections::HashSet<u32>) ->
     }
     let mut count = 0;
     let _ = level.visit_entities_in(host, at.map(|v| v - 7.0), at.map(|v| v + 7.0), &mut |e| {
-        if (e.id() == own.id() || real.contains(&e.id()))
+        if (e.id() == own.id() || real.is_real(e.id()))
             && e.kind(host).and_then(|k| k.id(host)).is_some_and(|id| id == "minecraft:player")
             && e.position_at(host, 1.0).is_some_and(|p| players::in_range(at, p, 7))
         {
@@ -1616,6 +1644,7 @@ impl Hooks for OdinPort {
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        self.pause_button(host);
         let mut s = lock(&self.state);
         if s.save_path.is_none() {
             s.open(host.config_dir().join(SAVE_FILE));
@@ -1653,6 +1682,7 @@ impl Hooks for OdinPort {
                 s.ui.stop_editing();
             }
             s.sim.close();
+            s.mounted.clear();
         }
         s.sim.tick();
         s.own = host.local_player().and_then(|p| {
@@ -1664,23 +1694,25 @@ impl Hooks for OdinPort {
         self.held_size.store(u32::from(s.extras.item_size), Ordering::Relaxed);
         let layers = if s.location.in_skyblock { s.extras.layers() } else { 0 };
         self.hidden_layers.store(layers, Ordering::Relaxed);
-        let hide = s.location.in_skyblock && s.extras.on("hide-players");
-        self.hiding.store(hide, Ordering::Relaxed);
+        let skyblock = s.location.in_skyblock;
+        self.players.set(skyblock && s.extras.on("hide-players"), s.extras.range);
+        self.death_anim.store(skyblock && s.extras.on("death-anim"), Ordering::Relaxed);
+        self.own_name.store(s.extras.on("own-name"), Ordering::Relaxed);
+        self.quiet_booms.store(skyblock && s.extras.on("explosions"), Ordering::Relaxed);
+        self.flames.store(s.boss.wants_flames(), Ordering::Relaxed);
+        self.casting.store(s.gyro.on && s.gear.held.id == gyro::WAND, Ordering::Relaxed);
+        self.beaming.store(s.beams.on && s.location.island == Island::Dungeon, Ordering::Relaxed);
         let count = s.location.island == Island::Kuudra && s.announce.live("a-mana");
         self.counting.store(count, Ordering::Relaxed);
         s.announce.at = host
             .local_player()
             .and_then(|p| p.entity().position_at(host, 1.0))
             .map(|p| p.map(|v| v.floor() as i32));
-        if !hide {
-            s.hidden.ids.clear();
-        } else if s.ticks % 4 == 0 {
-            let State { hidden, extras, dungeon, .. } = &mut *s;
-            let real = self.real.lock().unwrap_or_else(|e| e.into_inner());
-            hidden.tick(host, &dungeon.team, &real, extras.range, true);
+        if s.ticks % 4 == 2 {
+            self.players.measure(host);
         }
         // Every fourth tick is enough for gear and kinder to a phone.
-        if s.ticks % 4 == 0 {
+        if s.location.in_skyblock && s.ticks % 4 == 0 {
             let breaker = s.location.island == Island::Dungeon && s.ui.enabled("breaker");
             items::read(host, &mut s.gear, breaker);
         }
@@ -1702,8 +1734,10 @@ impl Hooks for OdinPort {
         let State { world, location, dungeon, gear, ticks, announce, .. } = &mut *s;
         let had_mimic = dungeon.mimic;
         world.tell_mimic = announce.live("a-mimic");
-        world.tick(host, location, dungeon, gear, *ticks);
-        self.hiding_names.store(!world.plain_tags.is_empty(), Ordering::Relaxed);
+        world.tick(host, location, dungeon, gear, ticks.wrapping_add(2));
+        if *self.plain_tags.read().unwrap_or_else(|e| e.into_inner()) != world.plain_tags {
+            self.plain_tags.write().unwrap_or_else(|e| e.into_inner()).clone_from(&world.plain_tags);
+        }
         let found = dungeon.mimic && !had_mimic;
         if found && s.world.config.mimic {
             s.alert("Mimic killed!");
@@ -1743,7 +1777,7 @@ impl Hooks for OdinPort {
         }
         if s.location.island == Island::Dungeon {
             let State { solvers, dungeon, ticks, .. } = &mut *s;
-            solvers.tick(host, !dungeon.in_boss, &dungeon.floor, *ticks);
+            solvers.tick(host, !dungeon.in_boss, &dungeon.floor, ticks.wrapping_add(5));
             s.tick_rooms(host);
             // The solver counts the blazes every tenth tick.
             s.solvers.count_blazes = s.announce.live("a-blaze");
@@ -1807,11 +1841,21 @@ impl Hooks for OdinPort {
             s.refresh_hud();
         }
         // Keep one hit area under each drawn button.
-        // Never remount under a held box: clearing the widgets ends the drag.
-        if host.mod_screen() == Some(MOD_ID) && !s.ui.dragging() {
+        if host.mod_screen() == Some(MOD_ID) {
+            // A resize drops the widgets, and any drag with them.
+            let had = !s.mounted.is_empty();
+            drop(s);
+            let lost = had && host.screen_widgets().is_some_and(|w| w.children().is_empty());
+            s = lock(&self.state);
+            if lost {
+                s.mounted.clear();
+                s.ui.release();
+                s.menu.cancel();
+            }
+            // Never remount under a held box: clearing the widgets ends the drag.
             let areas = s.menu.hit_areas();
             let editing = s.ui.editing;
-            if areas != s.mounted {
+            if !s.ui.dragging() && areas != s.mounted {
                 s.mounted.clone_from(&areas);
                 drop(s);
                 if let Some(widgets) = host.screen_widgets() {
@@ -1886,8 +1930,7 @@ impl Hooks for OdinPort {
             let mana = message.strip_prefix("Used Extreme Focus! (").and_then(|m| m.strip_suffix(" Mana)"));
             let mana = mana.filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()));
             if let Some(mana) = mana.filter(|_| s.location.island == Island::Kuudra && s.announce.live("a-mana")) {
-                let real = self.real.lock().unwrap_or_else(|e| e.into_inner());
-                s.announce.mana(mana, players_near(host, &real), Instant::now());
+                s.announce.mana(mana, players_near(host, &self.players), Instant::now());
             }
             lines.extend(added.map(|m| prefixed(&m, "green")));
             let at = host.local_player().and_then(|p| p.entity().position_at(host, 1.0));
@@ -1913,6 +1956,10 @@ impl Hooks for OdinPort {
             return;
         }
         let (id, pitch) = (event.original.identifier.as_str(), event.original.pitch);
+        let wanted = matches!(id, "minecraft:block.note_block.pling" | "minecraft:entity.firework_rocket.launch");
+        if !wanted && !id.starts_with("minecraft:entity.wolf") {
+            return;
+        }
         let mut s = lock(&self.state);
         let State { spring, gear, .. } = &mut *s;
         spring.sound(id, pitch, gear);
@@ -1963,7 +2010,7 @@ impl Hooks for OdinPort {
     }
 
     fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
-        let id = event.packet.id.to_string();
+        let id = event.packet.id.as_str();
         if id == "minecraft:use_item_on" {
             let mut s = lock(&self.state);
             if s.world.clicked() {
@@ -2018,7 +2065,7 @@ impl Hooks for OdinPort {
     /// Teleport pads are followed from the moment the server moves the player.
     /// The server's time packets give its tick rate.
     fn client_packet(&self, _host: &mut dyn ClientHost, event: &mut ClientPacketEvent<'_>) {
-        match event.packet.id.to_string().as_str() {
+        match event.packet.id.as_str() {
             "minecraft:player_position" => {
                 let mut s = lock(&self.state);
                 s.puzzles.teleport_packet();
@@ -2043,29 +2090,26 @@ impl Hooks for OdinPort {
 
     fn client_particle_add(&self, event: &mut ClientParticleAddEvent<'_>) -> Flow {
         let key = event.options.key();
-        if self.explosion.get().is_some_and(|keys| keys.contains(&key)) {
-            let s = lock(&self.state);
-            if s.location.in_skyblock && s.extras.on("explosions") {
-                return Flow::Cancel;
-            }
+        let on = |flag: &AtomicBool| flag.load(Ordering::Relaxed);
+        if on(&self.quiet_booms) && self.explosion.get().is_some_and(|keys| keys.contains(&key)) {
+            return Flow::Cancel;
         }
         if self.flame.get() == Some(&key) {
-            lock(&self.state).boss.flame(*event.pos);
-        } else if self.witch.get() == Some(&key) && *event.velocity == [0.0; 3] {
-            let mut s = lock(&self.state);
-            if s.gyro.on && s.gear.held.id == gyro::WAND {
-                s.gyro.particle(event.pos[1], Instant::now());
+            if on(&self.flames) {
+                lock(&self.state).boss.flame(*event.pos);
             }
-        } else if self.firework.get() == Some(&key) {
+        } else if self.witch.get() == Some(&key) {
+            if on(&self.casting) && *event.velocity == [0.0; 3] {
+                lock(&self.state).gyro.particle(event.pos[1], Instant::now());
+            }
+        } else if self.firework.get() == Some(&key) && on(&self.beaming) {
             let mut s = lock(&self.state);
-            if s.beams.on && s.location.island == Island::Dungeon {
-                let tick = s.ticks;
-                s.beams.add(*event.pos, tick);
-                // As Odin: every firework spark in a dungeon, since a beam
-                // is only known after its first particles.
-                if s.extras.on("beam-particles") {
-                    return Flow::Cancel;
-                }
+            let tick = s.ticks;
+            s.beams.add(*event.pos, tick);
+            // As Odin: every firework spark in a dungeon, since a beam
+            // is only known after its first particles.
+            if s.extras.on("beam-particles") {
+                return Flow::Cancel;
             }
         }
         Flow::Continue
@@ -2073,31 +2117,23 @@ impl Hooks for OdinPort {
 
     /// The only place a client mod is told another player's UUID.
     fn player_tick_pre(&self, _host: HostSide<'_>, event: &mut PlayerTickPreEvent) {
-        if !self.hiding.load(Ordering::Relaxed) && !self.counting.load(Ordering::Relaxed) {
-            return;
-        }
-        let id = event.player.entity().id();
-        let mut real = self.real.lock().unwrap_or_else(|e| e.into_inner());
-        if players::real(event.player.uuid()) {
-            real.insert(id);
-        } else {
-            real.remove(&id);
+        if self.players.hiding() || self.counting.load(Ordering::Relaxed) {
+            self.players.saw(event.player.entity(), event.player.uuid());
         }
     }
 
+    // The two draw hooks below run for every player or mob on every frame,
+    // switched on or not: they must stay this small.
     fn render_player_pre(&self, _host: &dyn ClientHost, event: &mut RenderPlayerPreEvent<'_>) -> Flow {
-        if !event.who.local && lock(&self.state).hidden.ids.contains(&event.player.id) {
+        if !event.who.local && self.players.hides(event.player.id) {
             return Flow::Cancel;
         }
         Flow::Continue
     }
 
     fn render_living_pre(&self, _host: &dyn ClientHost, event: &mut RenderLivingPreEvent<'_>) -> Flow {
-        if event.entity.death_time > 0 {
-            let s = lock(&self.state);
-            if s.location.in_skyblock && s.extras.on("death-anim") {
-                return Flow::Cancel;
-            }
+        if event.entity.death_time > 0 && self.death_anim.load(Ordering::Relaxed) {
+            return Flow::Cancel;
         }
         Flow::Continue
     }
@@ -2153,13 +2189,13 @@ impl Hooks for OdinPort {
     }
 
     fn render_name_tag_can_render(&self, _host: &dyn ClientHost, event: &mut RenderNameTagCanRenderEvent<'_>) {
-        if event.kind == "minecraft:armor_stand" && self.hiding_names.load(Ordering::Relaxed) {
-            if lock(&self.state).world.plain_tags.contains(&event.entity_id) {
+        if event.kind == "minecraft:armor_stand" {
+            if self.plain_tags.read().unwrap_or_else(|e| e.into_inner()).contains(&event.entity_id) {
                 event.visible = false;
             }
             return;
         }
-        if event.kind != "minecraft:player" {
+        if event.kind != "minecraft:player" || !self.own_name.load(Ordering::Relaxed) {
             return;
         }
         let s = lock(&self.state);
@@ -2196,8 +2232,7 @@ impl Hooks for OdinPort {
         s.announce.leave();
         s.actions.leave();
         // Entity ids start again in the next level.
-        s.hidden.ids.clear();
-        self.real.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.players.clear();
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
@@ -2240,25 +2275,15 @@ impl Hooks for OdinPort {
         lock(&self.state).draw(&mut *event.draw);
     }
 
-    /// An "Odin" button on the pause menu.
-    fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+    fn screen_closing(&self, _host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+        let mut s = lock(&self.state);
+        s.solvers.rubix = None;
+        s.term_cache.clear();
+        s.reset_armed = false;
         if event.screen.mod_screen == Some(MOD_ID) {
-            // The game has dropped the widgets, and any drag with them.
-            let mut s = lock(&self.state);
             s.mounted.clear();
             s.ui.release();
             s.menu.cancel();
-        }
-        {
-            let mut s = lock(&self.state);
-            s.solvers.rubix = None;
-            s.term_cache.clear();
-            s.reset_armed = false;
-        }
-        if matches!(event.screen.id, "pause" | "paused") {
-            event.widgets.add_button(Button::new([4.0, 4.0, 60.0, 20.0], Text::literal("Odin"), |_, host| {
-                host.mod_screen_open_child(MOD_ID);
-            }));
         }
     }
 

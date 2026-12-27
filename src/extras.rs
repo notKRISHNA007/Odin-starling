@@ -33,8 +33,8 @@ pub fn hides(mask: u8, layer: &str) -> bool {
     LAYERS.iter().position(|l| l.1 == layer).is_some_and(|i| mask & (1 << i) != 0)
 }
 
-/// Hide-teammates distances in blocks; 0 is every teammate.
-pub const RANGES: [u8; 7] = [1, 2, 3, 5, 8, 16, 0];
+/// Hide-players distances in blocks; 0 is every player.
+pub const RANGES: [u8; 7] = [0, 1, 2, 3, 5, 8, 16];
 
 #[derive(Debug, PartialEq)]
 pub struct Extras {
@@ -49,7 +49,7 @@ pub struct Extras {
 
 impl Default for Extras {
     fn default() -> Self {
-        Self { on: [false; SWITCHES.len()], range: 3, name: String::new(), size: [1.0; 3], item_size: 100 }
+        Self { on: [false; SWITCHES.len()], range: 0, name: String::new(), size: [1.0; 3], item_size: 100 }
     }
 }
 
@@ -107,7 +107,7 @@ impl Extras {
         let mut out: String =
             SWITCHES.iter().zip(self.on).map(|((n, _), on)| format!("extra\t{n}\t{on}\n")).collect();
         let [x, y, z] = self.size;
-        out += &format!("extra\trange\t{}\n", self.range);
+        out += &format!("extra\thide-range\t{}\n", self.range);
         out += &format!("extra\tsize-xyz\t{x} {y} {z}\n");
         out += &format!("extra\tname-text\t{}\n", self.name);
         out += &format!("extra\titem-size\t{}\n", self.item_size);
@@ -120,7 +120,7 @@ impl Extras {
                 continue;
             };
             match name {
-                "range" => self.range = value.parse().ok().filter(|r| RANGES.contains(r)).unwrap_or(self.range),
+                "hide-range" => self.range = value.parse().ok().filter(|r| RANGES.contains(r)).unwrap_or(self.range),
                 "size-xyz" => self.size = parse_size(value).unwrap_or(self.size),
                 "name-text" => self.name = value.into(),
                 "item-size" => {
@@ -157,7 +157,7 @@ mod tests {
         let mut other = Extras::default();
         other.load(&("paul\ttrue\n".to_string() + &e.serialize()));
         assert_eq!(other, e);
-        assert_eq!(other.range, 5);
+        assert_eq!(other.range, 1);
     }
 
     #[test]
@@ -204,16 +204,13 @@ mod tests {
             assert_eq!(parse_size(bad), None, "{bad}");
         }
         let mut e = Extras::default();
-        e.load("extra\trange\t200\n");
-        assert_eq!(e.range, 3);
+        // All first, and the old default of 3 blocks is not carried over.
+        e.load("extra\trange\t3\nextra\thide-range\t200\n");
+        assert_eq!((e.range, e.next_range(false), e.range_label()), (0, None, "all".into()));
         for _ in RANGES {
             e.step_range(true);
         }
-        assert_eq!((e.range, e.next_range(true), e.range_label()), (0, None, "all".into()));
-        for _ in RANGES {
-            e.step_range(false);
-        }
-        assert_eq!((e.range, e.next_range(false)), (1, None));
+        assert_eq!((e.range, e.next_range(true)), (16, None));
     }
 
     #[test]
