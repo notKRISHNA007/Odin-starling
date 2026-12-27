@@ -5,7 +5,7 @@ use mod_api::DrawContext;
 
 pub const MOD_ID: &str = "odin_port";
 /// Tabs the tab bar is sized for: one more is coming.
-const SLOTS: usize = 8;
+const SLOTS: usize = 9;
 /// The most rows a page holds, so that large screens keep a compact panel.
 const ROWS: f32 = 8.0;
 const GOLD: u32 = 0xFFFFAA00;
@@ -20,9 +20,11 @@ pub enum Tab {
     Waypoints,
     Times,
     More,
+    Kuudra,
+    Party,
 }
 
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 9] = [
     (Tab::Hud, "HUD"),
     (Tab::Dungeon, "Dungeon"),
     (Tab::World, "World"),
@@ -30,6 +32,8 @@ const TABS: [(Tab, &str); 7] = [
     (Tab::Waypoints, "Points"),
     (Tab::Times, "Times"),
     (Tab::More, "More"),
+    (Tab::Kuudra, "Kuudra"),
+    (Tab::Party, "Party"),
 ];
 
 /// Widget name and menu label.
@@ -68,8 +72,11 @@ pub const DUNGEON: [(&str, &str); 10] = [
     ("chests", "Chests"),
 ];
 
+pub const KUUDRA: [(&str, &str); 4] =
+    [("kuudra", "Health box"), ("build", "Build box"), ("fresh", "Fresh box"), ("ktracker", "Tracker box")];
+
 /// World flag name and menu label.
-pub const WORLD: [(&str, &str); 10] = [
+pub const WORLD: [(&str, &str); 9] = [
     ("mobs", "Starred mobs"),
     ("doors", "Doors and keys"),
     ("all-doors", "All doors"),
@@ -78,7 +85,6 @@ pub const WORLD: [(&str, &str); 10] = [
     ("party", "Party points"),
     ("terracotta", "Terracotta"),
     ("mimic", "Mimic alert"),
-    ("mimic-party", "Mimic party msg"),
     ("spring-box", "Spring boots box"),
 ];
 
@@ -99,6 +105,13 @@ pub enum Action {
     Accent,
     Backdrop,
     Bars,
+    Kuudra(&'static str),
+    Announce(&'static str),
+    Party(&'static str),
+    Delay(i32),
+    Level(i32),
+    ClearKicked,
+    KuudraReset,
     NextBox,
     Undo,
     Paul,
@@ -145,6 +158,8 @@ pub enum Look {
     Dim,
     /// A switch that low-risk mode has turned off.
     Locked,
+    /// The line under the panel.
+    Help,
 }
 
 /// One entry of the open tab.
@@ -157,6 +172,8 @@ pub struct Row {
     pub stepper: Option<(String, Option<Action>, Option<Action>)>,
     pub heading: bool,
     pub locked: bool,
+    /// The master switch this one waits for, said before its help.
+    pub needs: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -219,13 +236,19 @@ pub fn bar_goes_up([screen_w, screen_h]: [f32; 2], [x, y, w, h]: [f32; 4]) -> bo
 
 /// The menu label of a widget.
 pub fn label(widget: &'static str) -> &'static str {
-    HUD.iter().chain(&DUNGEON).find(|w| w.0 == widget).map_or(widget, |w| w.1)
+    HUD.iter().chain(&DUNGEON).chain(&KUUDRA).find(|w| w.0 == widget).map_or(widget, |w| w.1)
 }
 
 /// The name of the switch an action flips, as `help` knows it.
 pub fn switch_name(action: Action) -> Option<&'static str> {
     match action {
-        Action::Widget(name) | Action::World(name) | Action::Solver(name) | Action::Extra(name) => Some(name),
+        Action::Widget(name)
+        | Action::World(name)
+        | Action::Solver(name)
+        | Action::Extra(name)
+        | Action::Kuudra(name)
+        | Action::Announce(name)
+        | Action::Party(name) => Some(name),
         Action::Paul => Some("paul"),
         Action::LowRisk => Some("low-risk"),
         Action::Bars => Some("bars"),
@@ -264,6 +287,11 @@ impl Menu {
     /// Lays out the open tab for a screen of this size.
     pub fn layout(&mut self, [screen_w, screen_h]: [f32; 2], rows: Vec<Row>) {
         let rows_have_switches = rows.iter().any(|r| r.on.is_some());
+        // What the tapped switch waits for.
+        let needs = rows
+            .iter()
+            .find(|r| r.action.and_then(switch_name).is_some_and(|n| Some(n) == self.help))
+            .and_then(|r| r.needs);
         let w = (screen_w - 8.0).clamp(120.0, 360.0);
         let columns = if self.tab == Tab::Times {
             1
@@ -277,9 +305,11 @@ impl Menu {
         // Taller screens get bigger touch targets.
         let roomy = screen_h >= 200.0;
         let (mut pitch, tab_h, foot_h) = if roomy { (24.0, 20.0, 20.0) } else { (19.0, 18.0, 16.0) };
-        // All tabs side by side until their names would get too small.
-        let per_tab_row = if (w - 8.0) / SLOTS as f32 - 4.0 >= 42.0 * READABLE { TABS.len() } else { 4 };
-        let tab_rows = TABS.len().div_ceil(per_tab_row);
+        // All tabs side by side until their names would get too small, else
+        // two rows.
+        let fits = (w - 8.0) / SLOTS as f32 - 4.0 >= 42.0 * READABLE;
+        let per_tab_row = if fits { SLOTS } else { SLOTS.div_ceil(2) };
+        let tab_rows = SLOTS.div_ceil(per_tab_row);
         // A short screen has no room for the title.
         self.titled = screen_h >= 180.0;
         if !self.titled {
@@ -363,9 +393,10 @@ impl Menu {
             }
             let asked = matches!(row.action, Some(Action::Remove(n)) if self.confirm_remove == Some(n));
             let label = if asked { "Tap again to delete".into() } else { row.label };
-            let look = match (row.heading, row.locked) {
-                (true, _) => Look::Heading,
-                (_, true) => Look::Locked,
+            let look = match (row.heading, row.locked, row.needs) {
+                (true, ..) => Look::Heading,
+                (_, true, _) => Look::Locked,
+                (.., Some(_)) => Look::Dim,
                 _ => Look::Plain,
             };
             out.push(Button { rect, label, on: row.on, action: row.action, fill: None, look });
@@ -385,7 +416,10 @@ impl Menu {
         }
         if rows_have_switches {
             let line = self.help.and_then(crate::help::text).unwrap_or("Tap a switch to see what it does.");
-            out.push(text([x + 2.0, y + h - help_h - 1.0, w - 4.0, help_h], line.into()));
+            let line = needs.map_or_else(|| line.to_string(), |n| format!("{n} {line}"));
+            let mut help = text([x + 2.0, y + h - help_h - 1.0, w - 4.0, help_h], line);
+            help.look = Look::Help;
+            out.push(help);
         }
         self.buttons = out;
     }
@@ -473,14 +507,20 @@ impl Menu {
                 draw.fill(b.rect, back);
                 fitted(draw, &b.label, b.rect, WHITE);
             } else if let Some(on) = b.on {
-                let locked = b.look == Look::Locked;
+                let (locked, dim) = (b.look == Look::Locked, b.look == Look::Dim);
                 draw.fill(b.rect, if hover { 0xFF34343C } else { 0xFF26262C });
                 let (label, scale) = shrink(draw, &b.label, bw - 29.0);
                 let top = (by + (bh - 8.0 * scale) / 2.0).floor();
-                let color = if on { WHITE } else if locked { 0xFF77777C } else { GRAY };
+                let color = if locked && !on || dim { 0xFF77777C } else if on { WHITE } else { GRAY };
                 draw.text_scaled(&label, [bx + 4.0, top], scale, color, true);
                 let pill = [bx + bw - 22.0, by + (bh - 10.0) / 2.0, 18.0, 10.0];
-                draw.fill(pill, if on { accent } else if locked { 0xFF3A3A40 } else { 0xFF55555C });
+                let back = match (on, dim) {
+                    (true, false) => accent,
+                    (true, true) => 0xFF66666C,
+                    _ if locked || dim => 0xFF3A3A40,
+                    _ => 0xFF55555C,
+                };
+                draw.fill(pill, back);
                 let knob = if on { pill[0] + 9.0 } else { pill[0] + 1.0 };
                 draw.fill([knob, pill[1] + 1.0, 8.0, pill[3] - 2.0], if locked { GOLD } else { WHITE });
                 if locked {
@@ -499,6 +539,11 @@ impl Menu {
             } else if b.look == Look::Heading {
                 draw.fill([bx, by + bh - 1.0, bw, 1.0], 0xFF3A3A40);
                 draw.text_scaled(&b.label, [bx + 2.0, by + 1.0], 1.0, accent, true);
+            } else if b.look == Look::Help {
+                // Shrunk, never cut: half a help line says nothing.
+                let scale = ((bw - 2.0) / draw.text_width(&b.label).max(1.0)).min(1.0);
+                let left = (bx + (bw - draw.text_width(&b.label) * scale) / 2.0).floor();
+                draw.text_scaled(&b.label, [left, (by + (bh - 8.0 * scale) / 2.0).floor()], scale, GRAY, true);
             } else {
                 fitted(draw, &b.label, b.rect, GRAY);
             }
@@ -648,18 +693,30 @@ mod tests {
     }
 
     const SIZES: [[f32; 2]; 5] = [[240.0, 135.0], [320.0, 180.0], [427.0, 240.0], [480.0, 270.0], [640.0, 360.0]];
-    const ALL: [Tab; 7] = [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More];
+    const ALL: [Tab; 9] = [
+        Tab::Hud,
+        Tab::Dungeon,
+        Tab::World,
+        Tab::Solve,
+        Tab::Waypoints,
+        Tab::Times,
+        Tab::More,
+        Tab::Kuudra,
+        Tab::Party,
+    ];
 
     #[test]
     fn the_panel_and_tabs_stay_put_on_every_tab() {
-        for screen in SIZES {
+        for screen in SIZES.into_iter().chain([[854.0, 480.0]]) {
             let mut menu = Menu::default();
             let mut first = None;
-            for (tab, count) in ALL.into_iter().zip([30, 12, 11, 25, 0, 1, 15]) {
+            for (tab, count) in ALL.into_iter().zip([30, 12, 11, 25, 0, 1, 15, 30, 50]) {
                 menu.switch(tab);
                 menu.layout(screen, rows(count));
                 apart(&menu, screen);
                 let tabs: Vec<[f32; 4]> = menu.hit_areas().into_iter().take(TABS.len()).collect();
+                // Big enough to tap, with room for one more.
+                assert!(tabs.iter().all(|t| t[2] >= 22.0 && t[3] >= 18.0), "{screen:?} {tabs:?}");
                 let now = (menu.panel, tabs);
                 assert_eq!(first.get_or_insert_with(|| now.clone()), &now, "{screen:?} {tab:?}");
             }

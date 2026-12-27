@@ -65,7 +65,7 @@ use Anchor::{Center as C, Left as L, Right as R};
 /// it is docked under, edit-mode sample. A docked box repeats its column's
 /// position. The default columns do not overlap at any phone size.
 #[rustfmt::skip]
-const WIDGETS: [(&str, bool, f32, f32, Anchor, &str, &str); 29] = [
+const WIDGETS: [(&str, bool, f32, f32, Anchor, &str, &str); 33] = [
     ("area", true, 0.01, 0.19, L, "perf", "Area: Hub"),
     ("zone", true, 0.01, 0.19, L, "area", "Zone: Village"),
     ("floor", true, 0.01, 0.19, L, "zone", "Floor: F7"),
@@ -95,10 +95,14 @@ const WIDGETS: [(&str, bool, f32, f32, Anchor, &str, &str); 29] = [
     ("vitality", false, 0.01, 0.48, L, "overflow", "Vitality 100/100"),
     ("ehp", false, 0.01, 0.48, L, "vitality", "EHP 4,000"),
     ("speed", false, 0.01, 0.48, L, "ehp", "Speed 100"),
+    ("kuudra", true, 0.58, 0.28, C, "breaker", "Kuudra 99.97K/100k"),
+    ("build", true, 0.58, 0.28, C, "kuudra", "Build: 50%"),
+    ("fresh", true, 0.58, 0.28, C, "build", "Player 9.0s"),
+    ("ktracker", false, 0.99, 0.008, R, "chests", "Kuudra tracker"),
 ];
 /// Defaults of 0.9.4. A saved box still exactly there takes the new one.
 #[rustfmt::skip]
-const DEFAULTS_094: [(&str, f32, f32); 25] = [
+const DEFAULTS_094: [(&str, f32, f32); 29] = [
     ("area", 0.01, 0.08), ("zone", 0.01, 0.145), ("floor", 0.01, 0.21), ("slayer", 0.01, 0.275),
     ("lobby", 0.25, 0.21), ("health", 0.01, 0.34), ("mana", 0.01, 0.405), ("defense", 0.01, 0.47),
     ("perf", 0.01, 0.01), ("quiver", 0.62, 0.01), ("spring", 0.53, 0.71), ("splits", 0.01, 0.54),
@@ -106,6 +110,8 @@ const DEFAULTS_094: [(&str, f32, f32); 25] = [
     ("room", 0.83, 0.925), ("puzzles", 0.43, 0.15), ("blessings", 0.36, 0.71), ("team", 0.40, 0.76),
     ("saves", 0.83, 0.78), ("ticks", 0.42, 0.43), ("map", 0.80, 0.14), ("breaker", 0.45, 0.70),
     ("chests", 0.60, 0.44),
+    // The Kuudra boxes as first made, before docking.
+    ("kuudra", 0.40, 0.09), ("build", 0.72, 0.09), ("fresh", 0.72, 0.26), ("ktracker", 0.62, 0.46),
 ];
 /// And those from before.
 #[rustfmt::skip]
@@ -955,11 +961,20 @@ pub mod tests {
         }
     }
 
+    /// The Kuudra place of `full`; 3 is the editor.
+    const KUUDRA: usize = 4;
+
     /// The longest text each box realistically shows, per place: dungeon
     /// clearing, boss fight and everywhere else.
     fn full(place: usize, name: &str) -> Vec<Line> {
         let line = |n: usize| vec![("x".repeat(n), WHITE)];
+        // Kuudra has the boxes every island has, and its own.
+        let (place, kuudra) = (place.min(2), place == KUUDRA);
         let (rows, chars) = match (name, place) {
+            ("area", _) if kuudra => (1, 20),
+            ("kuudra", _) if kuudra => (1, 20),
+            ("build", _) if kuudra => (3, 14),
+            ("fresh", _) if kuudra => (4, 21),
             ("area", 2) => (1, 27),
             ("area", _) => (1, 14),
             ("zone", _) => (1, 23),
@@ -978,11 +993,11 @@ pub mod tests {
             ("warp" | "gyrocd", _) => (1, 9),
             ("score", 0) => (3, 18),
             ("room", 0) => (1, 18),
-            ("puzzles", 0) => (6, 17),
+            ("puzzles", 0) => (6, 18),
             ("blessings", 0 | 1) => (3, 16),
             ("saves", 0 | 1) => (3, 13),
             ("ticks", 0) => (1, 17),
-            ("ticks", 1) => (6, 20),
+            ("ticks", 1) => (7, 20),
             _ => (0, 0),
         };
         (0..rows).map(|_| line(chars)).collect()
@@ -993,7 +1008,7 @@ pub mod tests {
         let map = map::View { fills: Vec::new(), title: "Room".into() };
         for screen in [[240.0, 135.0], [320.0, 180.0], [427.0, 240.0], [480.0, 270.0], [640.0, 360.0]] {
             // Place 3 is the editor with nothing live: every box as its sample.
-            for place in 0..4 {
+            for place in 0..=KUUDRA {
                 let mut ui = Ui::default();
                 ui.editing = place == 3;
                 let content: Vec<Vec<Line>> =
@@ -1166,14 +1181,13 @@ pub mod tests {
         assert_eq!(rect(&ui, "defense")[1], bottom(&ui, "mana"));
         assert!(ui.dirty);
         // Close under the end of another column: highlighted, then docked.
-        let [sx, sy, _, sh] = rect(&ui, "warp");
+        let [sx, sy, _, sh] = rect(&ui, "fresh");
         drag_to(&mut ui, "mana", [sx + 3.0, sy + sh + 6.0]);
-        assert_eq!(ui.drag.as_ref().unwrap().target, Some(at("warp")));
+        assert_eq!(ui.drag.as_ref().unwrap().target, Some(at("fresh")));
         ui.release();
         draw(&mut ui, &boxes);
-        // At the very end of that column, after its hidden breaker box.
-        assert_eq!(ui.widgets[at("mana")].dock, Some(at("breaker")));
-        assert_eq!(rect(&ui, "mana")[1], bottom(&ui, "warp"));
+        assert_eq!(ui.widgets[at("mana")].dock, Some(at("fresh")));
+        assert_eq!(rect(&ui, "mana")[1], bottom(&ui, "fresh"));
         // Undo takes back exactly that drag.
         ui.undo();
         assert_eq!(ui.widgets[at("mana")].dock, None);

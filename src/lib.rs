@@ -1,6 +1,8 @@
 //! Odin Port: client-side Hypixel SkyBlock HUD for Starling 0.9.3.
 mod actionbar;
+mod actions;
 mod alerts;
+mod announce;
 mod beam;
 mod boss;
 mod croesus;
@@ -16,12 +18,16 @@ mod hits;
 mod hud;
 mod items;
 mod json;
+mod kuudra;
 mod lag;
+mod leap;
 mod location;
 mod map;
 mod marks;
 mod menu;
 mod name;
+mod party;
+mod pearls;
 mod players;
 mod prices_data;
 mod profit;
@@ -43,6 +49,7 @@ mod text;
 mod timers;
 mod ui;
 mod unpack;
+mod vesuvius;
 mod world;
 
 use location::{Island, Location, Snapshot};
@@ -54,9 +61,9 @@ use mod_api::{
     Hand, Hooks, HudMode, LogicalSide, PlaySoundEvent, RegisterClientCommandsEvent, RenderFramePostEvent, RenderPlayerPreEvent, RenderLivingPreEvent,
     LivingModelPosedEvent, CameraTypeCycleEvent, ExtractBlockScreenEffectEvent, BlockScreenEffect,
     RenderNameTagCanRenderEvent, RenderHandEvent, LoopContext,
-    RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
+    RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
-    ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
+    ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
@@ -66,7 +73,7 @@ use ui::{Ui, prefixed};
 
 const SAVE_FILE: &str = "odin_port.txt";
 /// The Solve tab: switch name and label. The first seven are the solvers' own.
-const SOLVE: [(&str, &str); 22] = [
+const SOLVE: [(&str, &str); 28] = [
     ("terminals", "Terminals"),
     ("simon", "Simon Says"),
     ("sharp", "Sharp Shooter"),
@@ -89,16 +96,21 @@ const SOLVE: [(&str, &str); 22] = [
     ("croesus", "Croesus chests"),
     ("gyro", "Gyro Wand area"),
     ("beam", "Mage beam"),
+    ("route", "Route points"),
+    ("trapped", "Trapped chests"),
+    ("chime", "Secret chime"),
+    ("leap", "Leap helper"),
+    ("lag-lost", "Server lag lost"),
+    ("plain-names", "Hide mob names"),
 ];
 /// What low-risk mode switches off: the features most likely to break
 /// Hypixel's rules.
-const RISKY: [Action; 26] = [
+const RISKY: [Action; 40] = [
     Action::Widget("map"),
     Action::World("mobs"),
     Action::World("doors"),
     Action::World("all-doors"),
     Action::World("secrets"),
-    Action::World("mimic-party"),
     Action::Extra("hide-players"),
     Action::Solver("terminals"),
     Action::Solver("simon"),
@@ -119,19 +131,76 @@ const RISKY: [Action; 26] = [
     Action::Solver("camp"),
     Action::Solver("terms"),
     Action::Solver("waypoints"),
+    Action::Solver("route"),
+    Action::Solver("trapped"),
+    Action::Solver("plain-names"),
+    Action::Kuudra("k-box"),
+    Action::Kuudra("k-hp"),
+    Action::Kuudra("k-pickup"),
+    Action::Kuudra("k-drop"),
+    Action::Kuudra("k-names"),
+    Action::Kuudra("k-piles"),
+    Action::Kuudra("k-pearls"),
+    Action::Kuudra("k-pearl-near"),
+    Action::Kuudra("k-pearl-aim"),
+    Action::Kuudra("k-advanced"),
+    Action::Announce("a-send"),
+    Action::Party("p-act"),
 ];
 /// The Solve tab's groups, by switch name.
-const GROUPS: [(&str, &[&str]); 4] = [
+const GROUPS: [(&str, &[&str]); 5] = [
     ("Puzzles", &["weirdos", "quiz", "blaze", "boulder", "icefill", "beams", "water", "tpmaze"]),
-    ("Floor 7", &["terminals", "simon", "sharp", "align", "dragons", "relics", "terms"]),
+    ("Floor 7", &["terminals", "simon", "sharp", "align", "dragons", "relics", "terms", "lag-lost"]),
     ("Other bosses", &["livid", "bear", "camp"]),
-    ("Other", &["waypoints", "croesus", "gyro", "beam"]),
+    ("Secrets", &["waypoints", "route", "trapped", "chime"]),
+    ("Other", &["croesus", "gyro", "beam", "leap", "plain-names"]),
+];
+/// The Kuudra tab's groups: box names and switch names.
+const KUUDRA_GROUPS: [(&str, &[&str]); 6] = [
+    ("Kuudra", &["kuudra", "k-scaled", "k-box", "k-hp"]),
+    ("Supplies", &["k-pickup", "k-drop", "k-names", "k-times", "k-nopre", "k-crate", "k-advanced"]),
+    ("Build", &["build", "fresh", "k-piles", "k-stun"]),
+    ("Pearls", &["k-pearls", "k-pearl-near", "k-pearl-aim"]),
+    ("Chests and perks", &["k-chests", "k-vesuvius", "k-perks", "k-stunperks"]),
+    // The reset button follows.
+    ("Tracker", &["ktracker"]),
+];
+/// The Party tab's groups, by switch name. Each master comes first.
+const PARTY_GROUPS: [(&str, &[&str]); 10] = [
+    ("Messages", &["a-send"]),
+    ("Dungeon", &["a-mimic", "a-prince", "a-bat", "a-blaze", "a-leap", "a-saves", "a-rag", "a-kicked"]),
+    ("Floor 7", &["a-ss", "a-melody", "a-melody-at"]),
+    ("Kuudra", &["a-fresh", "a-nopre", "a-mana"]),
+    ("Replies", &["a-replies", "a-share", "a-dt", "a-guild", "a-private", "a-coop"]),
+    ("Actions", &["p-act"]),
+    ("Requeue", &["p-requeue", "p-requeue-k", "p-leave", "p-extra"]),
+    ("Auto kick", &["p-autokick", "p-dupes", "p-remember", "p-why"]),
+    (
+        "Party commands",
+        &["p-warp", "p-allinvite", "p-kick", "p-join", "p-transfer", "p-promote", "p-demote", "p-kickoffline", "p-boop"],
+    ),
+    ("Invites", &["p-reinvite", "p-invite", "p-autoinvite"]),
 ];
 const POLL_TICKS: u32 = 10;
+
+/// A switch that starts on.
+struct On(bool);
+
+impl Default for On {
+    fn default() -> Self {
+        Self(true)
+    }
+}
 
 #[derive(Default)]
 struct State {
     ui: Ui,
+    /// Party messages.
+    announce: announce::Announce,
+    actions: actions::Actions,
+    party: party::Party,
+    /// "Leap helper".
+    leap: On,
     location: Location,
     /// Kept for `/odin where`.
     snapshot: Snapshot,
@@ -156,6 +225,16 @@ struct State {
     hidden: players::Hidden,
     profit: profit::Profit,
     term_cache: terminals::Cache<ItemStack>,
+    leap_cache: leap::Cache<ItemStack>,
+    kuudra: kuudra::Kuudra,
+    tracker: vesuvius::Tracker,
+    /// The reward chest the tracker last read.
+    reward: Option<ItemStack>,
+    /// Marks of the Vesuvius list and the perk menu.
+    vesuvius: croesus::Croesus,
+    perks: croesus::Croesus,
+    /// "Reset tracker" was tapped once.
+    reset_armed: bool,
     /// The settings file could not be read: never write over it.
     read_only: bool,
     /// Writes the settings file away from the game thread.
@@ -173,6 +252,14 @@ struct State {
     here: Option<[i32; 3]>,
     /// Play the alert sound on the next tick.
     chime: bool,
+    /// Chat lines for the next tick.
+    notes: Vec<String>,
+    /// When "Starting in 1 second." came, for the 300 score time.
+    started: Option<Instant>,
+    /// Show the time the server has lost.
+    lag_line: bool,
+    /// Play the secret click sound on the next tick.
+    secret_chime: bool,
     /// The hit areas mounted on the menu screen.
     mounted: Vec<[f32; 4]>,
     saves: timers::Invincibility,
@@ -230,6 +317,8 @@ impl State {
             room,
             alerts: &self.alerts,
             room_box: self.ui.enabled("room"),
+            kuudra: &self.kuudra,
+            tracker: &self.tracker.shown,
         };
         self.lines = ui::names()
             .map(|n| if self.ui.enabled(n) { hud::lines(n, &data) } else { Vec::new() })
@@ -237,6 +326,10 @@ impl State {
         if self.location.island == Island::Dungeon && self.ui.enabled("ticks") {
             if let Some(i) = ui::names().position(|n| n == "ticks") {
                 self.lines[i].extend(self.boss.lines());
+                let lost = self.performance.tps.lost();
+                if self.lag_line && lost >= 0.1 {
+                    self.lines[i].extend(ui::pair("Server lag", format!("{lost:.1}s")));
+                }
             }
         }
     }
@@ -303,7 +396,7 @@ impl State {
                 let c = self.world.config;
                 let on = [
                     c.mobs, c.doors, c.all_doors, c.secrets, c.ether, c.party, c.terracotta, c.mimic,
-                    c.mimic_party, c.spring_box,
+                    c.spring_box,
                 ];
                 std::iter::once(switch("Low-risk mode", self.low_risk, Action::LowRisk))
                     .chain(menu::WORLD.iter().zip(on).map(|(&(name, label), on)| switch(label, on, Action::World(name))))
@@ -338,7 +431,11 @@ impl State {
             Tab::More => {
                 let mut rows: Vec<Row> = extras::SWITCHES
                     .iter()
-                    .map(|&(name, label)| switch(label, self.extras.on(name), Action::Extra(name)))
+                    .map(|&(name, label)| {
+                        let unnamed = name == "own-name" && self.extras.name.is_empty();
+                        let label = if unnamed { "Name: /odin name" } else { label };
+                        switch(label, self.extras.on(name), Action::Extra(name))
+                    })
                     .collect();
                 rows.push(stepper(
                     "Hide range",
@@ -353,6 +450,63 @@ impl State {
                     (size > helditem::MIN).then_some(Action::ItemSize(false)),
                     (size < helditem::MAX).then_some(Action::ItemSize(true)),
                 ));
+                rows
+            }
+            Tab::Party => {
+                let mut rows = Vec::new();
+                for (title, names) in PARTY_GROUPS {
+                    rows.push(Row { label: title.into(), heading: true, ..Row::default() });
+                    for name in names {
+                        if let Some(&(name, label, _)) = announce::SWITCHES.iter().find(|s| s.0 == *name) {
+                            let mut row = switch(label, self.announce.on(name), Action::Announce(name));
+                            if name != "a-send" && !self.announce.on("a-send") {
+                                row.needs = Some("Needs Send messages:");
+                            }
+                            rows.push(row);
+                        } else if let Some(&(name, label, _)) = actions::SWITCHES.iter().find(|s| s.0 == *name) {
+                            let mut row = switch(label, self.actions.on(name), Action::Party(name));
+                            if name != "p-act" && !self.actions.on("p-act") {
+                                row.needs = Some("Needs Party actions:");
+                            }
+                            rows.push(row);
+                        }
+                    }
+                    let (delay, level) = (self.actions.delay, self.actions.level);
+                    match title {
+                        "Requeue" => rows.push(stepper(
+                            "Requeue delay",
+                            format!("{delay}s"),
+                            (delay > 0).then_some(Action::Delay(-1)),
+                            (delay < actions::MAX_DELAY).then_some(Action::Delay(1)),
+                        )),
+                        "Auto kick" => {
+                            rows.push(stepper(
+                                "Min level",
+                                level.to_string(),
+                                (level > 0).then_some(Action::Level(-1)),
+                                (level < actions::MAX_LEVEL).then_some(Action::Level(1)),
+                            ));
+                            rows.push(button(format!("Clear kicked ({})", self.actions.kicked.len()), Action::ClearKicked));
+                        }
+                        _ => {}
+                    }
+                }
+                rows
+            }
+            Tab::Kuudra => {
+                let mut rows = Vec::new();
+                for (title, names) in KUUDRA_GROUPS {
+                    rows.push(Row { label: title.into(), heading: true, ..Row::default() });
+                    for name in names {
+                        if let Some(&(name, label)) = menu::KUUDRA.iter().find(|w| w.0 == *name) {
+                            rows.push(switch(label, self.ui.enabled(name), Action::Widget(name)));
+                        } else if let Some(&(name, label, _)) = kuudra::SWITCHES.iter().find(|s| s.0 == *name) {
+                            rows.push(switch(label, self.kuudra.on(name), Action::Kuudra(name)));
+                        }
+                    }
+                }
+                let label = if self.reset_armed { "Tap again to reset" } else { "Reset tracker" };
+                rows.push(button(label.into(), Action::KuudraReset));
                 rows
             }
         }
@@ -392,7 +546,33 @@ impl State {
             }
             return false;
         };
+        let armed = std::mem::take(&mut self.reset_armed);
         match action {
+            Action::Party(name) => {
+                let on = !self.actions.on(name);
+                self.actions.set(name, on, &mut self.announce.outbox);
+                self.dirty = true;
+            }
+            Action::Delay(by) => {
+                self.actions.step_delay(by);
+                self.dirty = true;
+            }
+            Action::Level(by) => {
+                self.actions.step_level(by);
+                self.dirty = true;
+            }
+            Action::ClearKicked => self.actions.kicked.clear(),
+            Action::Announce(name) => {
+                self.announce.toggle(name);
+                self.dirty = true;
+            }
+            Action::Kuudra(name) => {
+                self.kuudra.toggle(name);
+                self.perks.forget();
+                self.dirty = true;
+            }
+            Action::KuudraReset if armed => self.tracker.reset(),
+            Action::KuudraReset => self.reset_armed = true,
             Action::Tab(tab) => self.menu.switch(tab),
             Action::Page(by) => self.menu.turn(by),
             Action::Widget(name) => {
@@ -497,6 +677,12 @@ impl State {
             "croesus" => &mut self.croesus.on,
             "gyro" => &mut self.gyro.on,
             "beam" => &mut self.beams.on,
+            "route" => &mut self.secrets.route,
+            "trapped" => &mut self.secrets.trapped_on,
+            "chime" => &mut self.world.config.chime,
+            "leap" => &mut self.leap.0,
+            "lag-lost" => &mut self.lag_line,
+            "plain-names" => &mut self.world.config.plain_names,
             _ => return self.solvers.config.flag(name),
         })
     }
@@ -519,6 +705,12 @@ impl State {
             "croesus" => self.croesus.on,
             "gyro" => self.gyro.on,
             "beam" => self.beams.on,
+            "route" => self.secrets.route,
+            "trapped" => self.secrets.trapped_on,
+            "chime" => self.world.config.chime,
+            "leap" => self.leap.0,
+            "lag-lost" => self.lag_line,
+            "plain-names" => self.world.config.plain_names,
             _ => self.solvers.config.on(name),
         }
     }
@@ -529,6 +721,9 @@ impl State {
             Action::World(name) => self.world.flag(name).is_some_and(|f| *f),
             Action::Solver(name) => self.solver_on(name),
             Action::Extra(name) => self.extras.on(name),
+            Action::Kuudra(name) => self.kuudra.on(name),
+            Action::Announce(name) => self.announce.on(name),
+            Action::Party(name) => self.actions.on(name),
             _ => false,
         }
     }
@@ -552,6 +747,10 @@ impl State {
             Action::Extra(name) => {
                 self.extras.toggle(name);
             }
+            Action::Kuudra(name) => self.kuudra.toggle(name),
+            // Switching off also drops whatever was waiting to be sent.
+            Action::Announce(name) => self.announce.set(name, on),
+            Action::Party(name) => self.actions.set(name, on, &mut self.announce.outbox),
             _ => {}
         }
         self.dirty = true;
@@ -616,8 +815,15 @@ impl State {
         if let Some(turn) = entity.rotation(host) {
             self.puzzles.follow(at, turn);
         }
+        self.secrets.follow(at);
         if let Some((name, frame)) = room {
             self.secrets.near(name, frame, at);
+        }
+        if self.ticks % 10 == 0 {
+            let mimic = !self.dungeon.mimic && matches!(self.dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7");
+            self.secrets.find_trapped(room.filter(|_| mimic), |pos| {
+                level.block_state(host, pos).and_then(|s| s.block().id(host)) == Some("minecraft:trapped_chest")
+            });
         }
         let now = boss::Now {
             at,
@@ -696,7 +902,7 @@ impl State {
     }
 
     fn save(&mut self) {
-        if !(self.ui.dirty || self.dirty || self.world.dirty || self.solvers.dirty || self.secrets.dirty) {
+        if !(self.ui.dirty || self.dirty || self.world.dirty || self.solvers.dirty || self.secrets.dirty || self.tracker.dirty) {
             return;
         }
         if let Some(path) = self.save_path.as_ref().filter(|_| !self.read_only) {
@@ -706,6 +912,8 @@ impl State {
                 + &self.flags() + &self.secrets.serialize()
                 + &self.sim.serialize()
                 + &self.extras.serialize()
+                + &self.kuudra.serialize() + &self.tracker.serialize()
+                + &self.announce.serialize() + &self.actions.serialize()
                 + &format!("lowrisk\t{}\t{}\n", self.low_risk, self.low_risk_prior.join(","));
             self.writer.get_or_insert_with(|| save::Writer::new(path.clone())).send(data);
         }
@@ -714,6 +922,7 @@ impl State {
         self.world.dirty = false;
         self.solvers.dirty = false;
         self.secrets.dirty = false;
+        self.tracker.dirty = false;
     }
 
     /// Loads the settings file and remembers where to write them.
@@ -759,6 +968,15 @@ impl State {
         self.terminals = Default::default();
         self.room = None;
         self.stats = Default::default();
+        self.kuudra.leave();
+        self.tracker.open = None;
+        self.reward = None;
+        self.vesuvius.forget();
+        self.perks.forget();
+        self.started = None;
+        self.notes.clear();
+        self.announce.leave();
+        self.actions.leave();
     }
 
     fn load(&mut self, data: &str) {
@@ -769,6 +987,10 @@ impl State {
         self.secrets.load(data);
         self.sim.load(data);
         self.extras.load(data);
+        self.kuudra.load(data);
+        self.tracker.load(data);
+        self.announce.load(data);
+        self.actions.load(data);
         for line in data.lines() {
             if let Some((name, on)) = line.strip_prefix("flag\t").and_then(|l| l.split_once('\t')) {
                 if let Some(flag) = self.flag(name) {
@@ -783,6 +1005,22 @@ impl State {
                 .split(',')
                 .filter_map(|name| RISKY.into_iter().filter_map(menu::switch_name).find(|&n| n == name))
                 .collect();
+            // 0.9.4's one party message was on before low-risk mode.
+            if prior.split(',').any(|n| n == "mimic-party") && !data.contains("announce\t") {
+                for (name, ..) in announce::SWITCHES {
+                    self.announce.set(name, name == "a-mimic");
+                }
+                self.low_risk_prior.push("a-send");
+            }
+        }
+        // A file from before a switch existed has it on by default.
+        if self.low_risk {
+            for switch in RISKY {
+                if self.is_on(switch) {
+                    self.low_risk_prior.extend(menu::switch_name(switch));
+                    self.set(switch, false);
+                }
+            }
         }
     }
 
@@ -823,7 +1061,47 @@ impl State {
         self.dungeon.footer(&text::strip_codes(&self.snapshot.footer));
         if let Some(mark) = self.dungeon.score_alert() {
             self.alert(&format!("{mark} Score!"));
+            if let Some(started) = self.started.filter(|_| mark == 300 && self.ui.enabled("score")) {
+                let secs = started.elapsed().as_secs();
+                self.notes.push(format!("300 score reached in {}:{:02}", secs / 60, secs % 60));
+            }
         }
+    }
+
+    /// Who is in the party, and the actions that follow from a line.
+    fn party_actions(&mut self, message: &str) -> Vec<Text> {
+        let own = self.own.as_ref().map_or("", |o| o.0.as_str());
+        let change = self.party.chat(message, own);
+        if !self.location.in_skyblock {
+            return Vec::new();
+        }
+        let (island, outbox) = (self.location.island, &mut self.announce.outbox);
+        let notes = self.actions.chat(message, &change, &mut self.party, own, island, outbox, Instant::now());
+        notes.into_iter().map(note_line).collect()
+    }
+
+    /// Party messages and commands. Run before `chat`, which marks the prince dead.
+    fn party_chat(&mut self, message: &str) -> Vec<Text> {
+        let now = Instant::now();
+        let own = self.own.as_ref().map_or("", |o| o.0.as_str());
+        let commands = self.actions.help(&self.party, own);
+        let about = announce::About {
+            commands: &commands,
+            island: self.location.island,
+            clearing: self.location.island == Island::Dungeon && !self.dungeon.in_boss,
+            prince_dead: self.dungeon.prince,
+            own: self.own.as_ref().map_or("", |o| o.0.as_str()),
+            ping: self.performance.ping,
+            tps: self.performance.tps.read(now),
+            fps: self.performance.fps,
+            holding: &self.gear.held.name,
+        };
+        let heard = self.announce.chat(message, &about, now);
+        if let Some(alert) = heard.alert {
+            self.alert(alert);
+            self.chime = true;
+        }
+        heard.lines.iter().map(|line| prefixed(line, "gold")).collect()
     }
 
     /// A server chat line. Returns what to add to chat.
@@ -831,6 +1109,7 @@ impl State {
         let now = Instant::now();
         self.warp.chat(message, now);
         if message == "Starting in 1 second." {
+            self.started = Some(now);
             let run = matches!(self.location.island, Island::Dungeon | Island::Kuudra);
             if let Some(floor) = self.location.floor.clone().filter(|_| run) {
                 self.splits.start(&floor);
@@ -842,6 +1121,10 @@ impl State {
         }
         if let Some(name) = self.saves.chat(message, &self.gear.head.lore, now) {
             self.alert(&format!("{name} saved you!"));
+            if self.location.island == Island::Dungeon {
+                let used = self.saves.rows(now).count();
+                self.announce.saved(name, used, now);
+            }
         }
         let news = self.splits.message(message, now);
         self.dirty |= !news.is_empty();
@@ -866,6 +1149,86 @@ impl State {
             }
         }
         lines
+    }
+
+    /// A server chat line for the Kuudra features. `at` is the player's block.
+    fn kuudra_chat(&mut self, message: &str, at: Option<[i32; 3]>) -> Vec<Text> {
+        let now = Instant::now();
+        let tracking = self.ui.enabled("ktracker");
+        if tracking {
+            self.tracker.chat(message, now);
+        }
+        if self.location.island != Island::Kuudra {
+            return Vec::new();
+        }
+        if tracking && kuudra::parse(message) == Some(kuudra::Said::Done) {
+            self.tracker.run(self.kuudra.elapsed(now));
+        }
+        let own = self.own.as_ref().map_or("You", |o| o.0.as_str());
+        let news = self.kuudra.chat(message, own, at, now);
+        // A missing crate and where to go instead.
+        if let Some(spot) = news.missing {
+            self.announce.no_pre(spot, now);
+        }
+        if let Some(alert) = news.alert {
+            self.important(&alert, 4);
+            self.chime = true;
+        }
+        news.lines
+    }
+
+    /// The tracker box's lines, when they changed and can be seen.
+    fn refresh_tracker(&mut self) {
+        let here = matches!(self.location.island, Island::Kuudra | Island::CrimsonIsle);
+        if !self.tracker.stale || !here || !self.ui.enabled("ktracker") {
+            return;
+        }
+        if let Some(folder) = self.save_path.as_ref().and_then(|p| p.parent()) {
+            self.tracker.rebuild(self.profit.prices(folder));
+        }
+    }
+
+    /// Remembers the reward chest on screen, for the click that claims it.
+    fn see_reward(&mut self, host: &dyn ClientHost, paid: bool) {
+        let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
+        // Empty while the chest is on the cursor: keep what was read.
+        let Some(stack) = menu.slot(host, 31).flatten() else { return };
+        let now = Instant::now();
+        let fresh = self.tracker.open.as_ref().is_some_and(|o| now.duration_since(o.seen).as_secs() < 1);
+        if !fresh || self.reward.as_ref() != Some(&stack) {
+            let lore = profit::lore(host, &stack);
+            self.reward = Some(stack);
+            self.tracker.open = Some(vesuvius::Open { paid, lore, seen: now, claimed: false });
+        } else if let Some(open) = &mut self.tracker.open {
+            open.seen = now;
+        }
+    }
+
+    /// Kuudra's own container screens: perks, the run list and reward chests.
+    fn draw_kuudra_screen(&mut self, host: &dyn ClientHost, title: &str, draw: &mut dyn mod_api::DrawContext) {
+        if title == "Perk Menu" && self.kuudra.on("k-perks") {
+            let keep = self.kuudra.on("k-stunperks");
+            self.perks.mark_with(host, draw, &|name, _| {
+                kuudra::unused_perk(name, keep).then_some(croesus::Status::Done)
+            });
+        }
+        if vesuvius::is_list(title) && self.kuudra.on("k-vesuvius") {
+            self.vesuvius.mark_with(host, draw, &vesuvius::status);
+        }
+        let Some(slots) = vesuvius::chest_slots(title) else { return };
+        if self.ui.enabled("ktracker") && slots.len() == 1 {
+            self.see_reward(host, title == "Paid Chest");
+        }
+        if self.kuudra.on("k-chests") {
+            let count = slots.last().map_or(0, |s| s + 1);
+            self.profit.draw_chests(host, draw, count, &|prices, i, stack| {
+                if !slots.contains(&i) {
+                    return None;
+                }
+                let name = stack.custom_name(host).ok().flatten().map(|t| text::strip_codes(&text::raw(&t)));
+                vesuvius::read(title, i, name, &profit::lore(host, stack), prices)
+            });
+        }
     }
 
     /// The chat reply to the text after `/odin`.
@@ -903,7 +1266,7 @@ impl State {
             command if command.split_whitespace().next() == Some("sim") => {
                 let name = command.split_whitespace().nth(1);
                 if !self.sim.open(name) {
-                    return vec![prefixed("/odin sim [panes | rubix | numbers | starts | select]", "red")];
+                    return vec![prefixed("/odin sim [panes | rubix | numbers | starts | select | melody]", "red")];
                 }
                 self.ui.stop_editing();
                 self.open_in = 2;
@@ -912,6 +1275,20 @@ impl State {
             command if command.split_whitespace().next() == Some("way") => self.world.command(command),
             command if command.split_whitespace().next() == Some("secret") => {
                 self.secret(command.trim_start_matches("secret").trim())
+            }
+            "stop" => {
+                let stopped = actions::Actions::stop(&mut self.announce.outbox);
+                let text = if stopped { "Requeue cancelled" } else { "No requeue is waiting" };
+                vec![prefixed(text, "green")]
+            }
+            command if command == "coords" || command.starts_with("coords ") => {
+                if !self.location.in_skyblock {
+                    return vec![prefixed("Only in SkyBlock.", "red")];
+                }
+                match self.announce.type_coords(&command[6..], Instant::now()) {
+                    Ok(()) => Vec::new(),
+                    Err(why) => vec![prefixed(why, "red")],
+                }
             }
             "room" => self.describe_room(),
             "doors" => {
@@ -951,6 +1328,7 @@ impl State {
             }
             "prices" => {
                 let Some(folder) = self.save_path.as_ref().and_then(|p| p.parent()) else { return Vec::new() };
+                self.tracker.stale = true;
                 vec![prefixed(&self.profit.load(folder), "white")]
             }
             "prices update" => {
@@ -1017,7 +1395,7 @@ impl State {
                     Some(name) => self.ui.toggle(name).map(|on| {
                         format!("{name} {}", if on { "on" } else { "off" })
                     }),
-                    None => Err("/odin | hud | hud reset | toggle <name> | way | pb | paul | where | doors | room | secret | sim | prices | name | size | lag | lag reset".into()),
+                    None => Err("/odin | hud | hud reset | toggle <name> | way | coords | stop | pb | paul | where | doors | room | secret | sim | prices | name | size | lag | lag reset".into()),
                 };
                 match reply {
                     Ok(reply) => vec![prefixed(&reply, "green")],
@@ -1050,6 +1428,14 @@ struct OdinPort {
     /// Vanilla HUD layers to stop, as `extras::hides` reads them. Kept outside
     /// the lock: the layer hook runs for every layer of every frame.
     hidden_layers: AtomicU8,
+    /// Entity ids of real players, from their ticks, behind a lock of their own.
+    real: Mutex<std::collections::HashSet<u32>>,
+    /// Some mob names are to be hidden.
+    hiding_names: std::sync::atomic::AtomicBool,
+    /// "Hide players" is on, so that player ticks cost nothing otherwise.
+    hiding: std::sync::atomic::AtomicBool,
+    /// Real players are to be counted for the mana message.
+    counting: std::sync::atomic::AtomicBool,
     /// The own entity id while player size is on, else `NO_ID`. Kept outside
     /// the lock: the model hook runs for every model drawn.
     sized: AtomicU32,
@@ -1091,6 +1477,73 @@ fn stack_info(host: &dyn ClientHost, stack: &ItemStack) -> terminals::Stack {
             .any(|key| nbt.get(&(*key).into()).is_some())
     });
     terminals::Stack { id, name, count: stack.count(), glint }
+}
+
+/// An action's local line. An invite is sent by tapping it.
+fn note_line(note: actions::Note) -> Text {
+    match note {
+        actions::Note::Line(text) => prefixed(&text, "gold"),
+        actions::Note::Invite(name) => {
+            let name = name.as_str();
+            let mut line = prefixed(&format!("Tap to invite {name}: /party invite {name}"), "green");
+            line.style.click = Some(mod_api::text::TextClick::RunCommand(format!("/party invite {name}")));
+            line
+        }
+    }
+}
+
+/// Real players within 7 blocks, the player counted as Odin does. None when
+/// no player tick has told who is real.
+fn players_near(host: &dyn ClientHost, real: &std::collections::HashSet<u32>) -> Option<usize> {
+    let own = host.local_player()?.entity();
+    let (at, level) = (own.position_at(host, 1.0)?, own.level(host)?);
+    if real.is_empty() {
+        return None;
+    }
+    let mut count = 0;
+    let _ = level.visit_entities_in(host, at.map(|v| v - 7.0), at.map(|v| v + 7.0), &mut |e| {
+        if (e.id() == own.id() || real.contains(&e.id()))
+            && e.kind(host).and_then(|k| k.id(host)).is_some_and(|id| id == "minecraft:player")
+            && e.position_at(host, 1.0).is_some_and(|p| players::in_range(at, p, 7))
+        {
+            count += 1;
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    Some(count)
+}
+
+/// The row of the moving pane in the Melody terminal.
+fn melody_row(host: &dyn ClientHost) -> Option<usize> {
+    let menu = host.local_player().and_then(|p| p.container_menu(host))?;
+    (0..terminals::Kind::Melody.size()).rev().find_map(|i| {
+        let stack = menu.slot(host, i).flatten()?;
+        (stack.item().id(host)? == "minecraft:lime_stained_glass_pane").then_some(i / 9)
+    })
+}
+
+/// Marks the teammates' heads in the leap menu.
+fn mark_leap(
+    host: &dyn ClientHost,
+    team: &[dungeon::Teammate],
+    cache: &mut leap::Cache<ItemStack>,
+    draw: &mut dyn mod_api::DrawContext,
+) {
+    let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
+    let Some(boxes) = menu.slot_boxes(host) else { return };
+    let mut found = 0;
+    // A leap menu is a small chest; its slots come before the inventory's.
+    for (i, slot) in boxes.iter().take(27).enumerate() {
+        let Some(slot) = slot else { continue };
+        let name = cache.name(i, menu.slot(host, i).flatten(), |stack| {
+            let name = stack.custom_name(host).ok().flatten();
+            name.map_or_else(String::new, |t| text::strip_codes(&text::raw(&t)))
+        });
+        if let Some(mate) = leap::teammate(team, name) {
+            leap::mark(draw, found, *slot, mate);
+            found += 1;
+        }
+    }
 }
 
 fn mark_terminal(
@@ -1137,7 +1590,7 @@ impl Hooks for OdinPort {
             [
                 "", "menu", "hud", "hud reset", "paul", "pb", "where", "doors", "room", "secret add",
                 "secret remove", "secret clear", "secret clear all", "secret import", "lag", "lag reset",
-                "sim", "prices", "prices update", "name off", "item reset",
+                "sim", "prices", "prices update", "name off", "item reset", "coords", "stop",
             ]
             .map(String::from)
             .into();
@@ -1202,6 +1655,7 @@ impl Hooks for OdinPort {
             }
             s.sim.close();
         }
+        s.sim.tick();
         s.own = host.local_player().and_then(|p| {
             let entity = p.entity();
             Some((entity.name(host)?, entity.id()))
@@ -1211,9 +1665,21 @@ impl Hooks for OdinPort {
         self.held_size.store(u32::from(s.extras.item_size), Ordering::Relaxed);
         let layers = if s.location.in_skyblock { s.extras.layers() } else { 0 };
         self.hidden_layers.store(layers, Ordering::Relaxed);
-        let State { hidden, extras, location, dungeon, .. } = &mut *s;
-        let active = location.island == Island::Dungeon && extras.on("hide-players");
-        hidden.tick(host, &dungeon.team, extras.range, active);
+        let hide = s.location.in_skyblock && s.extras.on("hide-players");
+        self.hiding.store(hide, Ordering::Relaxed);
+        let count = s.location.island == Island::Kuudra && s.announce.live("a-mana");
+        self.counting.store(count, Ordering::Relaxed);
+        s.announce.at = host
+            .local_player()
+            .and_then(|p| p.entity().position_at(host, 1.0))
+            .map(|p| p.map(|v| v.floor() as i32));
+        if !hide {
+            s.hidden.ids.clear();
+        } else if s.ticks % 4 == 0 {
+            let State { hidden, extras, dungeon, .. } = &mut *s;
+            let real = self.real.lock().unwrap_or_else(|e| e.into_inner());
+            hidden.tick(host, &dungeon.team, &real, extras.range, true);
+        }
         // Every fourth tick is enough for gear and kinder to a phone.
         if s.ticks % 4 == 0 {
             let breaker = s.location.island == Island::Dungeon && s.ui.enabled("breaker");
@@ -1234,16 +1700,17 @@ impl Hooks for OdinPort {
         }
         let State { beams, ticks, .. } = &mut *s;
         beams.expire(*ticks);
-        let State { world, location, dungeon, gear, ticks, .. } = &mut *s;
+        let State { world, location, dungeon, gear, ticks, announce, .. } = &mut *s;
         let had_mimic = dungeon.mimic;
+        world.tell_mimic = announce.live("a-mimic");
         world.tick(host, location, dungeon, gear, *ticks);
+        self.hiding_names.store(!world.plain_tags.is_empty(), Ordering::Relaxed);
         let found = dungeon.mimic && !had_mimic;
         if found && s.world.config.mimic {
             s.alert("Mimic killed!");
         }
-        if found && s.world.config.mimic_party {
-            // Failing only means the connection is gone; nothing to retry.
-            let _ = host.send_chat("/pc Mimic Killed!");
+        if found {
+            s.announce.mimic(Instant::now());
         }
         if let Some(message) = s.world.marks.alert.take() {
             s.alert(message);
@@ -1279,6 +1746,13 @@ impl Hooks for OdinPort {
             let State { solvers, dungeon, ticks, .. } = &mut *s;
             solvers.tick(host, !dungeon.in_boss, &dungeon.floor, *ticks);
             s.tick_rooms(host);
+            // The solver counts the blazes every tenth tick.
+            s.solvers.count_blazes = s.announce.live("a-blaze");
+            if s.ticks % 10 == 0 {
+                let State { announce, solvers, .. } = &mut *s;
+                let room = solvers.room.map(|r| r.0);
+                announce.blaze(room, solvers.blazes_left(), Instant::now());
+            }
             if let Some(report) = s.solvers.quiz_report(Instant::now()) {
                 drop(s);
                 reply(host, vec![prefixed(&report, "red")]);
@@ -1287,10 +1761,47 @@ impl Hooks for OdinPort {
         } else {
             s.map = None;
         }
+        if s.location.island == Island::Kuudra {
+            let State { kuudra, location, ticks, .. } = &mut *s;
+            if let Some(alert) = kuudra.tick(host, *ticks, location.floor.as_deref()) {
+                s.important(alert, 3);
+                s.chime = true;
+            }
+        }
+        if s.ticks % POLL_TICKS == 0 {
+            s.refresh_tracker();
+        }
         if std::mem::take(&mut s.chime) {
             // Our own sound hook takes the lock, so let go of it first.
             drop(s);
             let _ = host.play_local_sound(&SoundPlay::ui("minecraft:block.note_block.pling"), 0);
+            s = lock(&self.state);
+        }
+        let State { boss, notes, .. } = &mut *s;
+        notes.append(&mut boss.notes);
+        if !s.notes.is_empty() {
+            let notes = std::mem::take(&mut s.notes);
+            // Printing takes the chat path, which locks the state.
+            drop(s);
+            reply(host, notes.iter().map(|line| prefixed(line, "gold")).collect());
+            s = lock(&self.state);
+        }
+        if std::mem::take(&mut s.secret_chime) {
+            drop(s);
+            let _ = host.play_local_sound(&SoundPlay::ui("minecraft:entity.blaze.hurt"), 0);
+            s = lock(&self.state);
+        }
+        let ready = s.location.in_skyblock && host.local_player().is_some();
+        let State { announce, actions, party, own, location, .. } = &mut *s;
+        let own = own.as_ref().map_or("", |o| o.0.as_str());
+        let allow = |act: &actions::Act| actions.allows(act, party, own, location.in_skyblock);
+        if let Some(sent) = ready.then(|| announce.outbox.pop(Instant::now(), &allow)).flatten() {
+            drop(s);
+            // Failing only means the connection is gone; nothing to retry.
+            let _ = host.send_chat(&sent.line);
+            if let Some(note) = sent.note {
+                reply(host, vec![prefixed(&note, "gray")]);
+            }
             s = lock(&self.state);
         }
         if s.ticks % 2 == 0 {
@@ -1336,6 +1847,15 @@ impl Hooks for OdinPort {
         }
         let message = text::strip_codes(&text::raw(event.message));
         let mut s = lock(&self.state);
+        // The party is followed even where the scoreboard is not up yet.
+        if !event.overlay {
+            let notes = s.party_actions(&message);
+            if !notes.is_empty() {
+                drop(s);
+                reply(host, notes);
+                s = lock(&self.state);
+            }
+        }
         if !s.location.in_skyblock {
             return Flow::Continue;
         }
@@ -1362,8 +1882,18 @@ impl Hooks for OdinPort {
                 }
             }
             let added = s.world.chat(&message, own.as_deref());
+            let party = s.party_chat(&message);
             let mut lines = s.chat(&message);
+            lines.extend(party);
+            let mana = message.strip_prefix("Used Extreme Focus! (").and_then(|m| m.strip_suffix(" Mana)"));
+            let mana = mana.filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()));
+            if let Some(mana) = mana.filter(|_| s.location.island == Island::Kuudra && s.announce.live("a-mana")) {
+                let real = self.real.lock().unwrap_or_else(|e| e.into_inner());
+                s.announce.mana(mana, players_near(host, &real), Instant::now());
+            }
             lines.extend(added.map(|m| prefixed(&m, "green")));
+            let at = host.local_player().and_then(|p| p.entity().position_at(host, 1.0));
+            lines.extend(s.kuudra_chat(&message, at.map(|p| p.map(|v| v.floor() as i32))));
             if s.location.island == Island::Dungeon {
                 if let Some(answer) = s.solvers.chat(host, &message) {
                     s.important(&answer, 6);
@@ -1391,6 +1921,9 @@ impl Hooks for OdinPort {
         spring.sound(id, pitch, gear);
         if let Some(strength) = items::rag_cast(id, pitch, gear) {
             s.alert("Casted Rag");
+            if strength > 0 && s.location.in_skyblock {
+                s.announce.rag(strength, Instant::now());
+            }
             drop(s);
             if strength > 0 {
                 reply(host, vec![prefixed(&format!("Gained strength: {strength}"), "red")]);
@@ -1426,13 +1959,37 @@ impl Hooks for OdinPort {
                 }
                 s.boss.draw(&mut *event.draw);
             }
+            if s.location.island == Island::Kuudra {
+                let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
+                s.kuudra.draw(host, &mut *event.draw, feet);
+            }
         }
     }
 
-    fn client_packet_send(&self, _host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
+    fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
         let _timer = self.lag.time(lag::Hook::PacketSend);
-        if event.packet.id.to_string() == "minecraft:use_item_on" {
-            lock(&self.state).world.clicked();
+        let id = event.packet.id.to_string();
+        if id == "minecraft:use_item_on" {
+            let mut s = lock(&self.state);
+            if s.world.clicked() {
+                s.secret_chime = true;
+            }
+        }
+        // Only read, never changed: a click on a reward chest is followed by
+        // the chest showing on the cursor.
+        if id == "minecraft:container_click" {
+            let mut s = lock(&self.state);
+            let open = s.tracker.open.as_ref();
+            if open.is_some_and(|o| !o.claimed && o.seen.elapsed() < Duration::from_secs(1)) {
+                let carried = host
+                    .local_player()
+                    .and_then(|p| p.container_menu(host))
+                    .and_then(|m| m.carried(host))
+                    .flatten();
+                if carried.is_some_and(|c| c.item().id(host) == Some("minecraft:chest")) {
+                    s.tracker.claim(Instant::now());
+                }
+            }
         }
         Flow::Continue
     }
@@ -1446,6 +2003,18 @@ impl Hooks for OdinPort {
             if s.location.island == Island::Dungeon {
                 let room = s.room();
                 s.puzzles.clicked(click.pos);
+                if s.dungeon.in_boss && s.dungeon.floor_number() == 7 {
+                    if let Some(count) = s.solvers.simon.finished(click.pos) {
+                        s.announce.simon(count, Instant::now());
+                    }
+                }
+                if let Some((relic, secs)) = s.boss.place(click.pos, Instant::now()) {
+                    s.notes.push(format!("{relic} relic placed in {secs:.2}s"));
+                    let State { splits, notes, dirty, .. } = &mut *s;
+                    let before = notes.len();
+                    splits.record(format!("Relic {relic}"), secs, notes);
+                    *dirty |= notes.len() != before;
+                }
                 s.secrets.clicked(room, click.pos);
             }
         }
@@ -1458,7 +2027,11 @@ impl Hooks for OdinPort {
         let _timer = self.lag.time(lag::Hook::Packet);
         match event.packet.id.to_string().as_str() {
             "minecraft:open_screen" => self.lag.container(Instant::now()),
-            "minecraft:player_position" => lock(&self.state).puzzles.teleport_packet(),
+            "minecraft:player_position" => {
+                let mut s = lock(&self.state);
+                s.puzzles.teleport_packet();
+                s.secrets.teleport_packet();
+            }
             "minecraft:set_time" => lock(&self.state).performance.tps.packet(Instant::now()),
             _ => {}
         }
@@ -1473,6 +2046,7 @@ impl Hooks for OdinPort {
         let Some(player) = host.local_player() else { return };
         if let (Some(at), Some(turn)) = (player.entity().position_at(host, 1.0), player.entity().rotation(host)) {
             s.puzzles.follow(at, turn);
+            s.secrets.follow(at);
         }
     }
 
@@ -1505,6 +2079,20 @@ impl Hooks for OdinPort {
             }
         }
         Flow::Continue
+    }
+
+    /// The only place a client mod is told another player's UUID.
+    fn player_tick_pre(&self, _host: HostSide<'_>, event: &mut PlayerTickPreEvent) {
+        if !self.hiding.load(Ordering::Relaxed) && !self.counting.load(Ordering::Relaxed) {
+            return;
+        }
+        let id = event.player.entity().id();
+        let mut real = self.real.lock().unwrap_or_else(|e| e.into_inner());
+        if players::real(event.player.uuid()) {
+            real.insert(id);
+        } else {
+            real.remove(&id);
+        }
     }
 
     fn render_player_pre(&self, _host: &dyn ClientHost, event: &mut RenderPlayerPreEvent<'_>) -> Flow {
@@ -1582,6 +2170,12 @@ impl Hooks for OdinPort {
 
     fn render_name_tag_can_render(&self, _host: &dyn ClientHost, event: &mut RenderNameTagCanRenderEvent<'_>) {
         let _timer = self.lag.time(lag::Hook::NameTag);
+        if event.kind == "minecraft:armor_stand" && self.hiding_names.load(Ordering::Relaxed) {
+            if lock(&self.state).world.plain_tags.contains(&event.entity_id) {
+                event.visible = false;
+            }
+            return;
+        }
         if event.kind != "minecraft:player" {
             return;
         }
@@ -1596,6 +2190,14 @@ impl Hooks for OdinPort {
         }
     }
 
+    /// A real disconnect, not a change of world: the party is no longer known.
+    fn client_player_logging_out(&self, _host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingOutEvent) {
+        let mut s = lock(&self.state);
+        s.party.clear();
+        s.announce.leave();
+        s.actions.leave();
+    }
+
     fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelUnloadEvent<'_>) {
         let _timer = self.lag.time(lag::Hook::LevelUnload);
         let mut s = lock(&self.state);
@@ -1604,6 +2206,12 @@ impl Hooks for OdinPort {
         s.stats = Default::default();
         s.gyro.reset();
         s.beams.clear();
+        s.kuudra.leave();
+        s.announce.leave();
+        s.actions.leave();
+        // Entity ids start again in the next level.
+        s.hidden.ids.clear();
+        self.real.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
@@ -1664,6 +2272,7 @@ impl Hooks for OdinPort {
             let mut s = lock(&self.state);
             s.solvers.rubix = None;
             s.term_cache.clear();
+            s.reset_armed = false;
         }
         if matches!(event.screen.id, "pause" | "paused") {
             event.widgets.add_button(Button::new([4.0, 4.0, 60.0, 20.0], Text::literal("Odin"), |_, host| {
@@ -1688,8 +2297,25 @@ impl Hooks for OdinPort {
                     s.profit.draw(host, &mut *event.draw);
                 }
             }
+            if title == "Perk Menu" || vesuvius::is_list(&title) || vesuvius::chest_slots(&title).is_some() {
+                let mut s = lock(&self.state);
+                if s.location.in_skyblock {
+                    s.draw_kuudra_screen(host, &title, &mut *event.draw);
+                }
+            }
+            if leap::is_menu(&title) {
+                let mut s = lock(&self.state);
+                if s.location.island == Island::Dungeon && s.leap.0 {
+                    let State { dungeon, leap_cache, .. } = &mut *s;
+                    mark_leap(host, &dungeon.team, leap_cache, &mut *event.draw);
+                }
+            }
             if let Some(kind) = terminals::kind(&title) {
                 let mut s = lock(&self.state);
+                let goldor = s.location.island == Island::Dungeon && s.dungeon.in_boss && s.dungeon.floor_number() == 7;
+                if kind == terminals::Kind::Melody && goldor && (s.announce.live("a-melody") || s.announce.live("a-melody-at")) {
+                    s.announce.melody(melody_row(host), Instant::now());
+                }
                 if s.location.island == Island::Dungeon && s.solvers.config.terminals {
                     let State { solvers, term_cache, .. } = &mut *s;
                     mark_terminal(host, &title, &kind, term_cache, &mut solvers.rubix, &mut *event.draw);
@@ -1705,6 +2331,31 @@ impl Hooks for OdinPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn party_events_from_chat_reach_the_outbox() {
+        let mut s = State::default();
+        let mut wait = 0;
+        let mut sent = |s: &mut State| {
+            wait += 1;
+            let out = s.announce.outbox.pop(Instant::now() + Duration::from_secs(wait), &|_| true);
+            let out = out.map(|s| s.line);
+            s.announce.leave();
+            out
+        };
+        let proc = "Your Bonzo's Mask saved your life!";
+        s.location.island = Island::Dungeon;
+        s.chat(proc);
+        assert_eq!(sent(&mut s), None);
+        s.announce.set("a-send", true);
+        s.saves = Default::default();
+        s.chat(proc);
+        assert_eq!(sent(&mut s).as_deref(), Some("/pc Bonzo Procced! (1/3)"));
+        s.location.island = Island::Kuudra;
+        s.kuudra_chat("[NPC] Elle: Head over to the main platform, I will join you when I get a bite!", Some([-67, 77, -122]));
+        s.kuudra_chat("[NPC] Elle: Not again!", None);
+        assert_eq!(sent(&mut s).as_deref(), Some("/pc No Triangle!"));
+    }
 
     #[test]
     fn new_lobby_resets_even_after_a_blank_scoreboard() {
@@ -1859,9 +2510,34 @@ mod tests {
     }
 
     #[test]
+    fn kuudra_settings_and_tracker_survive_old_saves() {
+        let mut s = State::default();
+        s.load("paul\ttrue\nflag\tbeam\ttrue\nchests false 0.6 0.44 1\n");
+        assert!(s.kuudra.on("k-box") && !s.kuudra.on("k-crate") && !s.ui.enabled("ktracker"));
+        assert!(s.ui.enabled("kuudra") && s.ui.enabled("build") && s.ui.enabled("fresh"));
+        s.location.island = Island::Kuudra;
+        s.kuudra_chat("[NPC] Elle: Okay adventurers, I will go and fish up Kuudra!", None);
+        assert_eq!(s.ui.toggle("ktracker"), Ok(true));
+        s.kuudra_chat(
+            "[NPC] Elle: Good job everyone. A hard fought battle come to an end. Let's get out of here before we run into any more trouble!",
+            None,
+        );
+        s.kuudra.toggle("k-crate");
+        let data = s.ui.serialize() + &s.kuudra.serialize() + &s.tracker.serialize();
+        let mut other = State::default();
+        other.load(&data);
+        assert!(other.kuudra.on("k-crate") && other.ui.enabled("ktracker"));
+        assert_eq!(other.tracker.serialize(), s.tracker.serialize());
+        assert!(!other.tracker.serialize().is_empty());
+        // Resetting takes two taps.
+        other.menu.switch(Tab::Kuudra);
+        assert_eq!(other.rows().last().unwrap().label, "Reset tracker");
+    }
+
+    #[test]
     fn menu_rows_match_their_switches_and_paul_is_saved() {
         let mut s = State::default();
-        for tab in [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More] {
+        for tab in [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More, Tab::Kuudra] {
             s.menu.switch(tab);
             for row in s.rows() {
                 if let (Some(on), Some(Action::World(name))) = (row.on, row.action) {
@@ -1872,7 +2548,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(menu::HUD.len() + menu::DUNGEON.len(), ui::COUNT);
+        assert_eq!(menu::HUD.len() + menu::DUNGEON.len() + menu::KUUDRA.len(), ui::COUNT);
         s.load("paul\ttrue\n");
         assert!(s.dungeon.paul);
         // Every Solve switch works and survives a restart.
@@ -1880,9 +2556,10 @@ mod tests {
             assert_eq!(SOLVE[i].0, name);
         }
         for (name, _) in SOLVE {
-            // Only the mage beam starts off: its particles stay.
+            // The mage beam starts off, as its particles stay, and so do
+            // the lag line and hidden names.
             let was = s.solver_on(name);
-            assert_eq!(was, name != "beam", "{name}");
+            assert_eq!(was, !matches!(name, "beam" | "lag-lost" | "plain-names"), "{name}");
             *s.flag(name).unwrap() = !was;
             assert_eq!(s.solver_on(name), !was, "{name}");
             let mut other = State::default();
@@ -1892,9 +2569,122 @@ mod tests {
     }
 
     #[test]
+    fn every_group_entry_is_a_switch() {
+        for (name, _) in SOLVE {
+            assert_eq!(GROUPS.iter().flat_map(|g| g.1).filter(|&&n| n == name).count(), 1, "{name}");
+        }
+        let kuudra = || KUUDRA_GROUPS.iter().flat_map(|g| g.1);
+        for name in menu::KUUDRA.iter().map(|w| w.0).chain(kuudra::SWITCHES.iter().map(|k| k.0)) {
+            assert_eq!(kuudra().filter(|&&n| n == name).count(), 1, "{name}");
+        }
+        assert_eq!(kuudra().count(), menu::KUUDRA.len() + kuudra::SWITCHES.len());
+        assert!(RISKY.iter().all(|&a| menu::switch_name(a).and_then(help::text).is_some()));
+    }
+
+    #[test]
+    fn a_low_risk_save_keeps_newer_risky_switches_off() {
+        let mut s = State::default();
+        s.load("lowrisk\ttrue\tmap\n");
+        assert!(s.low_risk && RISKY.iter().all(|&a| !s.is_on(a)));
+        s.keep_low_risk();
+        assert!(s.low_risk);
+        s.set_low_risk(false);
+        assert!(s.ui.enabled("map") && s.kuudra.on("k-box") && s.secrets.route && !s.kuudra.on("k-pearl-aim"));
+    }
+
+    #[test]
+    fn the_party_tab_has_every_switch_and_each_tap_flips_it() {
+        let mut s = State::default();
+        let names: Vec<&str> =
+            announce::SWITCHES.iter().map(|s| s.0).chain(actions::SWITCHES.iter().map(|s| s.0)).collect();
+        let listed: Vec<&str> = PARTY_GROUPS.iter().flat_map(|g| g.1).copied().collect();
+        assert!(names.len() == listed.len() && names.iter().all(|n| listed.contains(n)));
+        s.menu.switch(Tab::Party);
+        let screen = [427.0, 240.0];
+        let tap = |s: &mut State, action| {
+            for _ in 0..30 {
+                s.menu.layout(screen, s.rows());
+                if let Some([x, y, w, h]) = s.menu.rect_of(action) {
+                    return s.tap([x + w / 2.0, y + h / 2.0]);
+                }
+                s.menu.turn(1);
+            }
+            panic!("no button for {action:?}");
+        };
+        // Back to the first page for each.
+        for action in s.rows().into_iter().filter(|r| r.on.is_some()).filter_map(|r| r.action) {
+            let was = s.is_on(action);
+            s.menu.turn(-30);
+            tap(&mut s, action);
+            assert_eq!(s.is_on(action), !was, "{action:?}");
+            assert!(menu::switch_name(action).and_then(help::text).is_some(), "{action:?}");
+        }
+        for (action, want) in [(Action::Delay(1), (3, 0)), (Action::Level(1), (3, 5)), (Action::Delay(-1), (2, 5))] {
+            s.menu.turn(-30);
+            tap(&mut s, action);
+            assert_eq!((s.actions.delay, s.actions.level), want);
+        }
+        s.actions.kicked.extend(party::Name::new("Al"));
+        s.menu.turn(-30);
+        tap(&mut s, Action::ClearKicked);
+        assert!(s.actions.kicked.is_empty());
+        // Without its master a switch is marked, and can still be set.
+        let needs = |s: &State| s.rows().iter().filter(|r| r.needs.is_some()).count();
+        assert_eq!(needs(&s), 0);
+        s.set(Action::Announce("a-send"), false);
+        s.set(Action::Party("p-act"), false);
+        assert_eq!(needs(&s), names.len() - 2);
+    }
+
+    #[test]
+    fn low_risk_mode_drops_everything_that_waits() {
+        let mut s = State::default();
+        let t = Instant::now();
+        s.set(Action::Announce("a-send"), true);
+        s.set(Action::Party("p-act"), true);
+        s.set(Action::Party("p-requeue"), true);
+        for i in 0..5 {
+            assert!(s.announce.outbox.push(&format!("m{i}"), announce::From::Event, t));
+        }
+        assert!(s.announce.outbox.act(actions::Act::Requeue { kuudra: false }, "auto requeue", t, t));
+        s.set_low_risk(true);
+        let all = |s: &mut State| {
+            (1..20).find_map(|i| s.announce.outbox.pop(t + Duration::from_secs(i), &|_| true)).map(|s| s.line)
+        };
+        assert_eq!(all(&mut s), None);
+        s.set_low_risk(false);
+        assert!(s.actions.on("p-act") && s.announce.on("a-send"));
+        assert_eq!(all(&mut s), None);
+        // Typed by the player, so it goes even while masked.
+        s.set_low_risk(true);
+        s.location.in_skyblock = true;
+        s.announce.at = Some([1, 2, 3]);
+        assert!(s.run("coords").is_empty() && s.low_risk);
+        assert_eq!(all(&mut s).as_deref(), Some("/pc x: 1, y: 2, z: 3"));
+    }
+
+    #[test]
+    fn a_094_save_loads_with_both_masters_off() {
+        let old = "paul\ttrue\nflag\tbeam\ttrue\nworld3\tfalse\nlowrisk\tfalse\t\n";
+        let mut s = State::default();
+        s.load(old);
+        assert!(!s.announce.on("a-send") && !s.actions.on("p-act") && s.announce.on("a-saves"));
+        // Its one party message carries over, and nothing else with it.
+        let mut s = State::default();
+        s.load("world3\ttrue\n");
+        assert!(s.announce.live("a-mimic") && !s.announce.on("a-saves") && !s.actions.on("p-act"));
+        // Also when low-risk mode was holding it off.
+        let mut s = State::default();
+        s.load("world3\tfalse\nlowrisk\ttrue\tmimic-party\n");
+        assert!(s.low_risk && !s.announce.on("a-send"));
+        s.set_low_risk(false);
+        assert!(s.announce.live("a-mimic") && !s.announce.on("a-saves") && !s.actions.on("p-act"));
+    }
+
+    #[test]
     fn every_switch_has_help() {
         let mut s = State::default();
-        for tab in [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More] {
+        for tab in [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More, Tab::Kuudra, Tab::Party] {
             s.menu.switch(tab);
             for row in s.rows() {
                 if row.on.is_some() {
@@ -1942,7 +2732,7 @@ mod tests {
     fn low_risk_mode_restores_what_was_on_even_after_a_restart() {
         let mut s = State::default();
         s.set(Action::Solver("quiz"), false);
-        s.set(Action::World("mimic-party"), true);
+        s.set(Action::Announce("a-send"), true);
         s.set(Action::Extra("hide-players"), true);
         let before: Vec<bool> = RISKY.iter().map(|&a| s.is_on(a)).collect();
         s.set_low_risk(true);

@@ -24,21 +24,23 @@ pub struct Config {
     pub party: bool,
     pub mobs: bool,
     pub secrets: bool,
+    /// A sound on the player's own secret clicks.
+    pub chime: bool,
+    /// Hide the name tags of dungeon mobs that are not starred.
+    pub plain_names: bool,
     pub doors: bool,
     /// Every loaded door instead of only the current room's.
     pub all_doors: bool,
     pub ether: bool,
     pub terracotta: bool,
     pub mimic: bool,
-    /// Also tell the party. Off unless switched on: it sends chat for the player.
-    pub mimic_party: bool,
     /// Box where Spring Boots will land you.
     pub spring_box: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { party: true, mobs: true, secrets: true, doors: true, all_doors: false, ether: true, terracotta: true, mimic: true, mimic_party: false, spring_box: true }
+        Self { party: true, mobs: true, secrets: true, chime: true, plain_names: false, doors: true, all_doors: false, ether: true, terracotta: true, mimic: true, spring_box: true }
     }
 }
 
@@ -61,7 +63,11 @@ struct Clicked {
 
 #[derive(Default)]
 pub struct World {
+    /// Name stands of plain mobs, hidden while "Hide mob names" is on.
+    pub plain_tags: std::collections::HashSet<u32>,
     pub config: Config,
+    /// The mimic is to be told to the party, so watch for it.
+    pub tell_mimic: bool,
     pub dirty: bool,
     saved: Vec<Saved>,
     temp: Vec<Temp>,
@@ -102,6 +108,17 @@ pub fn party_coords(message: &str) -> Option<(String, [i32; 3])> {
         }
     }
     at.iter().all(|v: &i32| v.unsigned_abs() <= 5000).then(|| (name.to_string(), at))
+}
+
+/// Odin's `dungeonMobSpawns`.
+const PLAIN_MOBS: [&str; 14] = [
+    "Lurker", "Dreadlord", "Souleater", "Zombie", "Skeleton", "Skeletor", "Sniper", "Super Archer", "Spider",
+    "Fels", "Withermancer", "Lost Adventurer", "Angry Archaeologist", "Frozen Adventurer",
+];
+
+/// A dungeon mob's name tag without the star.
+fn plain_name(name: &str) -> bool {
+    !name.contains('✯') && name.trim_end().ends_with(['❤', '\u{E010}']) && PLAIN_MOBS.iter().any(|m| name.contains(m))
 }
 
 fn starred_name(name: &str) -> bool {
@@ -199,7 +216,10 @@ impl World {
         let clearing = location.island == Island::Dungeon && !boss;
 
         self.aimed = None;
-        if self.config.secrets && clearing {
+        if !clearing || !self.config.plain_names {
+            self.plain_tags.clear();
+        }
+        if (self.config.secrets || self.config.chime) && clearing {
             if let Some(CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target() {
                 let secret = state.block().id(host).is_some_and(|id| {
                     ["chest", "lever", "_head", "_skull"].iter().any(|s| id.ends_with(s))
@@ -240,10 +260,10 @@ impl World {
             self.marks.doors.clear();
         }
         self.marks.key = None;
-        let hunting = (self.config.mimic || self.config.mimic_party)
+        let hunting = (self.config.mimic || self.tell_mimic)
             && !dungeon.mimic
             && matches!(dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7");
-        if !(self.config.mobs || self.config.doors || hunting) {
+        if !(self.config.mobs || self.config.doors || self.config.plain_names || hunting) {
             self.starred.clear();
             return;
         }
@@ -267,6 +287,7 @@ impl World {
             self.starred.clear();
         }
         let mut stands = Vec::new();
+        self.plain_tags.clear();
         for &entity in &nearby {
             let Some(name) = entity.custom_name(host).ok().flatten() else { continue };
             let name = strip_codes(&crate::text::raw(&name));
@@ -279,6 +300,8 @@ impl World {
                     self.marks.alert =
                         Some(if blood { "Blood Key spawned!" } else { "Wither Key spawned!" });
                 }
+            } else if self.config.plain_names && plain_name(&name) && entity.is_invisible(host) == Some(true) {
+                self.plain_tags.insert(entity.id());
             } else if self.config.mobs && !self.starred.contains_key(&entity.id()) && starred_name(&name) {
                 stands.push(entity);
             }
@@ -322,12 +345,15 @@ impl World {
     }
 
     /// The player sent a "use item on block" packet.
-    pub fn clicked(&mut self) {
-        let Some(at) = self.aimed else { return };
-        if self.clicked.iter().all(|c| c.at != at) {
+    /// True for a secret not clicked in the last seconds: time for the chime.
+    pub fn clicked(&mut self) -> bool {
+        let Some(at) = self.aimed else { return false };
+        let new = self.clicked.iter().all(|c| c.at != at);
+        if new {
             let until = Instant::now() + Duration::from_secs(7);
             self.clicked.push(Clicked { at, locked: false, until });
         }
+        new && self.config.chime
     }
 
     /// Returns a reply when a waypoint was added.
@@ -353,6 +379,7 @@ impl World {
         self.temp.clear();
         self.clicked.clear();
         self.starred.clear();
+        self.plain_tags.clear();
         self.room.clear();
         self.scanned = None;
         self.fairy = None;
@@ -385,7 +412,7 @@ impl World {
             let label = Text::literal(&format!("{name} {far:.0}m"));
             let _ = draw.name_tag(top, &label, NameTagOptions::new(true, true, 0xF0));
         }
-        for c in &self.clicked {
+        for c in self.clicked.iter().filter(|_| self.config.secrets) {
             let [x, y, z] = block(c.at);
             let color = if c.locked { 0xFFFF5555 } else { 0xFFFFAA00 };
             edges([x, y, z], [x + 1.0, y + 1.0, z + 1.0], color, &mut lines);
@@ -444,7 +471,6 @@ impl World {
             "ether" => &mut c.ether,
             "terracotta" => &mut c.terracotta,
             "mimic" => &mut c.mimic,
-            "mimic-party" => &mut c.mimic_party,
             "spring-box" => &mut c.spring_box,
             _ => return None,
         })
@@ -536,7 +562,6 @@ impl World {
         let c = self.config;
         let mut out = format!("world\t{}\t{}\t{}\n", c.party, c.mobs, c.secrets);
         out += &format!("world2\t{}\t{}\t{}\t{}\n", c.doors, c.ether, c.terracotta, c.mimic);
-        out += &format!("world3\t{}\n", c.mimic_party);
         out += &format!("world4\t{}\n", c.all_doors);
         out += &format!("world5\t{}\n", c.spring_box);
         for w in &self.saved {
@@ -559,11 +584,6 @@ impl World {
                         (a.parse(), b.parse(), c.parse(), d.parse())
                     {
                         self.config = Config { doors, ether, terracotta, mimic, ..self.config };
-                    }
-                }
-                ["world3", a] => {
-                    if let Ok(mimic_party) = a.parse() {
-                        self.config.mimic_party = mimic_party;
                     }
                 }
                 ["world4", a] => {
@@ -589,6 +609,15 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_unstarred_dungeon_mobs_have_plain_names() {
+        assert!(super::plain_name("[Lv40] Zombie Grunt 1,000❤"));
+        assert!(super::plain_name("Lurker 2M❤"));
+        assert!(!super::plain_name("✯ Lurker 2M❤"));
+        assert!(!super::plain_name("Inactive Terminal"));
+        assert!(!super::plain_name("Skeleton Master"));
+    }
+
     use super::*;
 
     #[test]

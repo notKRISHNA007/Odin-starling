@@ -13,6 +13,8 @@ const WATCHER_DONE: &str = "[BOSS] The Watcher: You have proven yourself. You ma
 pub struct Puzzle {
     pub name: String,
     pub mark: char,
+    /// Who solved or failed it, or empty.
+    pub by: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +78,7 @@ impl Dungeon {
             // Undiscovered puzzles all read "???" and are counted by the header.
             if puzzle.name != "???" {
                 match self.puzzles.iter_mut().find(|p| p.name == puzzle.name) {
-                    Some(known) => known.mark = puzzle.mark,
+                    Some(known) => *known = puzzle,
                     None => self.puzzles.push(puzzle),
                 }
             }
@@ -222,7 +224,8 @@ fn puzzle(line: &str) -> Option<Puzzle> {
         return None;
     }
     let mark = rest.chars().next().filter(|c| matches!(c, '✖' | '✔' | '✦'))?;
-    Some(Puzzle { name: name.into(), mark })
+    let by = rest.split_once('(').and_then(|(_, r)| r.strip_suffix(')')).unwrap_or_default();
+    Some(Puzzle { name: name.into(), mark, by: by.into() })
 }
 
 /// `[345] [VIP] Name ⚛ (Mage XXIV)`, `(DEAD)` or `(EMPTY)`.
@@ -260,6 +263,13 @@ pub fn roman(numeral: &str) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_finished_puzzle_says_who() {
+        let p = super::puzzle("Water Board: [✔] (Alex_1)").unwrap();
+        assert_eq!((p.mark, p.by.as_str()), ('✔', "Alex_1"));
+        assert_eq!(super::puzzle("Quiz: [✦]").unwrap().by, "");
+    }
+
     use super::*;
 
     #[test]

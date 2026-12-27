@@ -1,7 +1,7 @@
 //! Secret waypoints saved per room, in Odin's room coordinates, so Odin
 //! waypoint packs can be imported.
 use crate::data;
-use crate::draw::{self, AQUA, GOLD};
+use crate::draw::{self, AQUA, GOLD, RED};
 use crate::json::{self, Json};
 use crate::scan::{Frame, Pos};
 use crate::unpack::unpack;
@@ -10,11 +10,31 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+/// Odin's waypoint types. All but secrets are steps of a route, which only
+/// `Ether` ones tick off. Odin keeps no order between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Secret,
+    Ether,
+    Mark,
+}
+
+impl Kind {
+    /// The settings file's word. "true" and "false" are from older saves.
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Secret => "true",
+            Kind::Mark => "false",
+            Kind::Ether => "ether",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Point {
     pub at: Pos,
     pub label: String,
-    pub secret: bool,
+    pub kind: Kind,
 }
 
 /// What one pack file held.
@@ -22,7 +42,7 @@ pub struct Point {
 pub struct Imported {
     pub added: usize,
     pub saved: usize,
-    /// Etherwarp steps of a route, which are not supported yet.
+    /// Of the new ones, how many are route points.
     pub route: usize,
     /// Points in rooms the scanner does not know, so they never show.
     pub unknown: usize,
@@ -32,9 +52,11 @@ pub struct Imported {
 impl Imported {
     fn summary(&self) -> String {
         let mut out = format!("{} new", self.added);
+        if self.route > 0 {
+            out += &format!(" ({} route)", self.route);
+        }
         for (count, what) in [
             (self.saved, "already saved"),
-            (self.route, "route points skipped"),
             (self.unknown, "in unknown rooms"),
             (self.bad, "unreadable"),
         ] {
@@ -48,9 +70,20 @@ impl Imported {
 
 pub struct Secrets {
     pub on: bool,
+    /// Show route points.
+    pub route: bool,
+    /// Red boxes on trapped chests that may hold the Mimic.
+    pub trapped_on: bool,
+    /// Those chests in the current room, in world coordinates.
+    trapped: Vec<Pos>,
+    /// Ticks left to see a teleport after the server's packet.
+    teleport: u8,
+    last: Option<[f64; 3]>,
+    /// Where a teleport ended, and for how many ticks it is still matched.
+    landed: Option<([f64; 3], u8)>,
     rooms: BTreeMap<String, Vec<Point>>,
-    /// Secrets taken this run, as room and room position.
-    done: Vec<(String, Pos)>,
+    /// Points done this run, as room, room position and whether a secret.
+    done: Vec<(String, Pos, bool)>,
     /// The clicked block, when, and the room it was in.
     last_click: Option<(Pos, Instant, Option<(String, [i32; 2])>)>,
     pub dirty: bool,
@@ -58,7 +91,19 @@ pub struct Secrets {
 
 impl Default for Secrets {
     fn default() -> Self {
-        Self { on: true, rooms: BTreeMap::new(), done: Vec::new(), last_click: None, dirty: false }
+        Self {
+            on: true,
+            route: true,
+            trapped_on: true,
+            trapped: Vec::new(),
+            teleport: 0,
+            last: None,
+            landed: None,
+            rooms: BTreeMap::new(),
+            done: Vec::new(),
+            last_click: None,
+            dirty: false,
+        }
     }
 }
 
@@ -70,6 +115,10 @@ impl Secrets {
     pub fn leave(&mut self) {
         self.done.clear();
         self.last_click = None;
+        self.trapped.clear();
+        self.teleport = 0;
+        self.last = None;
+        self.landed = None;
     }
 
     /// The block right-clicked in the last ten seconds, for "add".
@@ -86,7 +135,7 @@ impl Secrets {
         let list = self.rooms.entry(room.into()).or_default();
         let at = frame.relative(world);
         list.retain(|p| p.at != at);
-        list.push(Point { at, label: clean(label), secret: true });
+        list.push(Point { at, label: clean(label), kind: Kind::Secret });
         self.dirty = true;
         list.len()
     }
@@ -112,10 +161,11 @@ impl Secrets {
         self.done.clear();
     }
 
-    fn take(&mut self, room: &str, near: impl Fn(Pos) -> bool) {
-        for p in self.rooms.get(room).into_iter().flatten().filter(|p| p.secret && near(p.at)) {
-            if !self.done.iter().any(|d| d.0 == room && d.1 == p.at) {
-                self.done.push((room.into(), p.at));
+    fn finish(&mut self, room: &str, kind: Kind, near: impl Fn(Pos) -> bool) {
+        for p in self.rooms.get(room).into_iter().flatten().filter(|p| p.kind == kind && near(p.at)) {
+            let done = (room.to_string(), p.at, kind == Kind::Secret);
+            if !self.done.contains(&done) {
+                self.done.push(done);
             }
         }
     }
@@ -125,29 +175,74 @@ impl Secrets {
         let at = room.map(|(name, frame)| (name.to_string(), frame.clay));
         self.last_click = Some((world, Instant::now(), at));
         if let Some((room, frame)) = room {
-            self.take(room, |p| frame.real(p) == world);
+            self.finish(room, Kind::Secret, |p| frame.real(p) == world);
         }
     }
 
-    /// Items and bats: standing next to the point takes it.
+    /// The server moved the player, as an etherwarp does.
+    pub fn teleport_packet(&mut self) {
+        self.teleport = 3;
+    }
+
+    /// Runs where the puzzles follow the player, to see where a teleport ends.
+    pub fn follow(&mut self, at: [f64; 3]) {
+        let previous = self.last.replace(at);
+        if self.teleport == 0 {
+            return;
+        }
+        self.teleport -= 1;
+        if previous.is_some_and(|p| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f64>() > 2.25) {
+            self.teleport = 0;
+            // The room can be a few ticks behind, so keep this for a while.
+            self.landed = Some((at, 10));
+        }
+    }
+
+    /// Items and bats: standing next to the point takes it. A teleport that
+    /// ended on top of an etherwarp point finishes that one.
     pub fn near(&mut self, room: &str, frame: Frame, player: [f64; 3]) {
-        self.take(room, |p| {
+        self.finish(room, Kind::Secret, |p| {
             let m = draw::middle(frame.real(p));
             (0..3).map(|i| (m[i] - player[i]).powi(2)).sum::<f64>() < 2.25
         });
+        if let Some((feet, ticks)) = self.landed.take() {
+            self.landed = (ticks > 1).then(|| (feet, ticks - 1));
+            self.finish(room, Kind::Ether, |p| {
+                let [x, y, z] = frame.real(p).map(f64::from);
+                (feet[0] - x - 0.5).abs() < 0.9 && (feet[2] - z - 0.5).abs() < 0.9 && (-0.1..2.1).contains(&(feet[1] - y))
+            });
+        }
+    }
+
+    /// Keeps the current room's secret chests that are trapped ones. Packs hold
+    /// the chest positions, so no blocks need searching. Pass `None` when the
+    /// Mimic is dead or the floor has none.
+    pub fn find_trapped(&mut self, room: Option<(&str, Frame)>, trapped: impl Fn(Pos) -> bool) {
+        self.trapped.clear();
+        let Some((room, frame)) = room.filter(|_| self.trapped_on) else { return };
+        let points = self.rooms.get(room).into_iter().flatten().filter(|p| p.kind == Kind::Secret);
+        self.trapped.extend(points.map(|p| frame.real(p.at)).filter(|&at| trapped(at)));
+    }
+
+    /// The room's points to show now.
+    fn shown<'a>(&'a self, room: &'a str) -> impl Iterator<Item = &'a Point> {
+        self.rooms.get(room).into_iter().flatten().filter(move |p| {
+            let secret = p.kind == Kind::Secret;
+            let on = if secret { self.on } else { self.route };
+            on && !self.done.iter().any(|d| d.0 == room && d.1 == p.at && d.2 == secret)
+        })
     }
 
     pub fn draw(&self, draw: &mut dyn WorldDrawContext, room: &str, frame: Frame) {
-        if !self.on {
-            return;
-        }
         let mut lines: Vec<WorldLine> = Vec::new();
-        for p in self.rooms.get(room).into_iter().flatten() {
-            if self.done.iter().any(|d| d.0 == room && d.1 == p.at) {
-                continue;
-            }
+        for &at in self.trapped.iter().filter(|_| self.trapped_on) {
+            // Slightly inside the block, so the secret's box stays visible.
+            let min = at.map(f64::from);
+            draw::outline(min.map(|v| v + 0.1), min.map(|v| v + 0.9), RED, &mut lines);
+        }
+        for p in self.shown(room) {
             let at = frame.real(p.at);
-            draw::cube(at, if p.secret { AQUA } else { GOLD }, &mut lines);
+            draw::cube(at, if p.kind == Kind::Secret { AQUA } else { GOLD }, &mut lines);
             if !p.label.is_empty() {
                 let mid = draw::middle(at);
                 draw::tag(draw, [mid[0], mid[1] + 1.0, mid[2]], &p.label);
@@ -178,10 +273,6 @@ impl Secrets {
             let known = data::ROOMS.iter().any(|r| r.name == room);
             for point in points {
                 let kind = point.get("type").and_then(Json::text);
-                if kind == Some("ETHERWARP") {
-                    count.route += 1;
-                    continue;
-                }
                 // Older packs keep x, y and z on the point itself.
                 let pos = point.get("blockPos").unwrap_or(point);
                 // field_* are the names a BlockPos has when saved unmapped.
@@ -194,15 +285,24 @@ impl Secrets {
                 };
                 count.unknown += usize::from(!known);
                 let list = self.rooms.entry(room.clone()).or_default();
-                if list.iter().any(|p| p.at == [x, y, z]) {
+                let secret = point.get("secret") == Some(&Json::Bool(true));
+                let kind = match kind {
+                    Some("ETHERWARP") => Kind::Ether,
+                    Some("SECRET") => Kind::Secret,
+                    _ if secret => Kind::Secret,
+                    _ => Kind::Mark,
+                };
+                // One secret and one route point can share a block.
+                if list.iter().any(|p| p.at == [x, y, z] && (p.kind == Kind::Secret) == (kind == Kind::Secret)) {
                     count.saved += 1;
                     continue;
                 }
                 list.push(Point {
                     at: [x, y, z],
                     label: clean(point.get("title").and_then(Json::text).unwrap_or_default()),
-                    secret: kind == Some("SECRET") || point.get("secret") == Some(&Json::Bool(true)),
+                    kind,
                 });
+                count.route += usize::from(kind != Kind::Secret);
                 count.added += 1;
             }
         }
@@ -252,7 +352,7 @@ impl Secrets {
         for (room, list) in &self.rooms {
             for p in list {
                 let [x, y, z] = p.at;
-                out += &format!("secret\t{room}\t{x}\t{y}\t{z}\t{}\t{}\n", p.secret, p.label);
+                out += &format!("secret\t{room}\t{x}\t{y}\t{z}\t{}\t{}\n", p.kind.word(), p.label);
             }
         }
         out
@@ -261,9 +361,10 @@ impl Secrets {
     pub fn load(&mut self, data: &str) {
         for line in data.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
-            let ["secret", room, x, y, z, secret, label] = parts[..] else { continue };
-            if let (Ok(x), Ok(y), Ok(z), Ok(secret)) = (x.parse(), y.parse(), z.parse(), secret.parse()) {
-                self.rooms.entry(room.into()).or_default().push(Point { at: [x, y, z], label: label.into(), secret });
+            let ["secret", room, x, y, z, word, label] = parts[..] else { continue };
+            let kind = [Kind::Secret, Kind::Ether, Kind::Mark].into_iter().find(|k| k.word() == word);
+            if let (Ok(x), Ok(y), Ok(z), Some(kind)) = (x.parse(), y.parse(), z.parse(), kind) {
+                self.rooms.entry(room.into()).or_default().push(Point { at: [x, y, z], label: label.into(), kind });
             }
         }
     }
@@ -299,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn route_steps_are_skipped_and_counted() {
+    fn route_points_import_beside_secrets() {
         let mut s = Secrets::default();
         let pack = r##"{"Altar":[
             {"x":1.0,"y":2.0,"z":3.0,"type":"ETHERWARP","title":"Start"},
@@ -308,13 +409,59 @@ mod tests {
             {"blockPos":{"field_11175":3,"field_11174":4,"field_11173":5}},
             {"y":1}],
             "No Such Room":[{"x":1,"y":2,"z":3,"secret":true}]}"##;
-        let want = Imported { added: 4, saved: 0, route: 1, unknown: 1, bad: 1 };
+        let want = Imported { added: 5, saved: 0, route: 3, unknown: 1, bad: 1 };
         assert_eq!(s.import(pack), Ok(want));
-        assert_eq!(s.rooms["Altar"].iter().map(|p| p.secret).collect::<Vec<_>>(), [true, false, false]);
-        assert_eq!(s.rooms["Altar"][2].at, [3, 4, 5]);
+        let kinds: Vec<Kind> = s.rooms["Altar"].iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [Kind::Ether, Kind::Secret, Kind::Mark, Kind::Mark]);
+        assert_eq!(s.rooms["Altar"][3].at, [3, 4, 5]);
+        assert_eq!(s.import(pack).map(|c| (c.added, c.saved)), Ok((0, 5)));
+        let mut again = Secrets::default();
+        again.load(&s.serialize());
+        assert_eq!(again.rooms, s.rooms);
+        // An old save's words keep their meaning.
+        let mut old = Secrets::default();
+        old.load("secret\tAltar\t1\t2\t3\ttrue\t\nsecret\tAltar\t2\t2\t3\tfalse\thi");
+        assert_eq!(old.rooms["Altar"].iter().map(|p| p.kind).collect::<Vec<_>>(), [Kind::Secret, Kind::Mark]);
         assert!(s.import(r#"{"waypoints":{}}"#).is_err());
         s.clear_all();
         assert!(s.rooms.is_empty() && s.serialize().is_empty());
+    }
+
+    #[test]
+    fn an_etherwarp_finishes_its_point_until_the_next_run() {
+        let a = Frame { rotation: Rotation::South, clay: [-200, -200] };
+        let mut s = Secrets::default();
+        s.import(r#"{"Altar":[{"x":5,"y":70,"z":5,"type":"ETHERWARP"},{"x":20,"y":70,"z":5,"type":"ETHERWARP"}]}"#).unwrap();
+        let [x, y, z] = a.real([5, 70, 5]).map(f64::from);
+        let on_top = [x + 0.5, y + 1.0, z + 0.5];
+        // Walking onto it does nothing.
+        s.follow([x + 0.5, y + 1.0, z - 9.0]);
+        s.follow(on_top);
+        s.near("Altar", a, on_top);
+        assert_eq!(s.shown("Altar").count(), 2);
+        // The same move after the server's teleport does.
+        s.follow([x + 0.5, y + 1.0, z - 9.0]);
+        s.teleport_packet();
+        s.follow(on_top);
+        s.near("Altar", a, on_top);
+        assert_eq!(s.shown("Altar").count(), 1);
+        s.route = false;
+        assert_eq!(s.shown("Altar").count(), 0);
+        s.route = true;
+        s.leave();
+        assert_eq!(s.shown("Altar").count(), 2);
+    }
+
+    #[test]
+    fn trapped_chests_come_from_the_saved_secrets() {
+        let a = Frame { rotation: Rotation::South, clay: [-200, -200] };
+        let mut s = Secrets::default();
+        s.add("Altar", a, [-190, 70, -180], "");
+        s.add("Altar", a, [-191, 70, -180], "");
+        s.find_trapped(Some(("Altar", a)), |at| at == [-190, 70, -180]);
+        assert_eq!(s.trapped, [[-190, 70, -180]]);
+        s.find_trapped(None, |_| true);
+        assert!(s.trapped.is_empty());
     }
 
     #[test]
@@ -340,8 +487,8 @@ mod tests {
         std::fs::write(folder.join("my pack.txt"), r#"{"Altar":[{"x":2,"y":2,"z":3}]}"#).unwrap();
         let lines = s.import_files(&folder, "");
         assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), [false, true]);
-        assert_eq!(lines[1].1, "odin_waypoints.json: 1 new");
-        assert_eq!(s.import_files(&folder, "my pack.txt")[0].1, "my pack.txt: 1 new");
+        assert_eq!(lines[1].1, "odin_waypoints.json: 1 new (1 route)");
+        assert_eq!(s.import_files(&folder, "my pack.txt")[0].1, "my pack.txt: 1 new (1 route)");
         for bad in ["../x.json", "a/b.json", "a\\b.json", ".."] {
             assert!(!s.import_files(&folder, bad)[0].0, "{bad}");
         }

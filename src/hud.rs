@@ -2,6 +2,7 @@
 use crate::dungeon::Dungeon;
 use crate::alerts::Alerts;
 use crate::items::{Gear, Spring};
+use crate::kuudra::Kuudra;
 use crate::location::{Island, Location};
 use crate::splits::{self, Splits};
 use crate::stats::{Performance, Stats};
@@ -32,6 +33,9 @@ pub struct Data<'a> {
     pub alerts: &'a Alerts,
     /// The room box is on, so the score box leaves its line out.
     pub room_box: bool,
+    pub kuudra: &'a Kuudra,
+    /// The Kuudra tracker's lines.
+    pub tracker: &'a [Line],
 }
 
 /// 1234567 to "1,234,567".
@@ -73,6 +77,10 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
         "gyrocd" => d.gyro.map_or(Vec::new(), |secs| vec![vec![("Gyro: ".into(), 0xFFAA00AA), (format!("{secs}s"), WHITE)]]),
         "alert" => alert_lines(d.alerts),
         _ if !in_game => Vec::new(),
+        "kuudra" | "build" | "fresh" => d.kuudra.lines(name, loc.island, Instant::now()),
+        // Out of the way while a run is on.
+        "ktracker" if loc.island == Island::CrimsonIsle
+            || (loc.island == Island::Kuudra && !matches!(d.kuudra.phase, 1..=3)) => d.tracker.to_vec(),
         "area" => {
             let kind = if loc.island.is_mining() { " (mining)" } else { "" };
             pair("Area", format!("{}{kind}", loc.island.name()))
@@ -192,7 +200,14 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
                     '✖' => 0xFFFF5555,
                     _ => 0xFFFFAA00,
                 };
-                vec![(format!("{} ", p.name), WHITE), (p.mark.to_string(), color)]
+                // With a name after it the line must stay short.
+                let (puzzle, by) = if p.by.is_empty() {
+                    (p.name.as_str(), String::new())
+                } else {
+                    let first = p.name.split(' ').next().unwrap_or_default();
+                    (first, format!(" {}", p.by.chars().take(7).collect::<String>()))
+                };
+                vec![(format!("{puzzle} "), WHITE), (p.mark.to_string(), color), (by, GRAY)]
             }));
             let unknown = dg.puzzle_count.saturating_sub(dg.puzzles.len() as u64);
             lines.extend((0..unknown.min(6)).map(|_| vec![("???".into(), GRAY)]));

@@ -127,6 +127,9 @@ impl Performance {
 /// Server tick rate, from the time packet it sends every 20 ticks.
 #[derive(Debug, Default)]
 pub struct Tps {
+    first: Option<Instant>,
+    /// Packets after the first.
+    packets: u32,
     last: Option<Instant>,
     /// The latest gaps between packets, oldest overwritten first.
     gaps: [Duration; 5],
@@ -135,7 +138,21 @@ pub struct Tps {
 }
 
 impl Tps {
+    /// Seconds the server has fallen behind since the first time packet, which
+    /// it sends every 20 of its ticks.
+    pub fn lost(&self) -> f32 {
+        match (self.first, self.last) {
+            (Some(first), Some(last)) => (last.saturating_duration_since(first).as_secs_f32() - self.packets as f32).max(0.0),
+            _ => 0.0,
+        }
+    }
+
     pub fn packet(&mut self, now: Instant) {
+        if self.first.is_none() {
+            self.first = Some(now);
+        } else {
+            self.packets += 1;
+        }
         if let Some(last) = self.last.replace(now) {
             self.gaps[self.next] = now.saturating_duration_since(last);
             self.next = (self.next + 1) % self.gaps.len();
@@ -176,6 +193,11 @@ mod tests {
             t.packet(at(2000 + i * 1250));
         }
         assert_eq!(t.read(at(8250)), Some(16.0));
+        let mut t = Tps::default();
+        for ms in [0, 1000, 3500, 4500] {
+            t.packet(at(ms));
+        }
+        assert_eq!(t.lost(), 1.5);
         // Faster than the game's own rate still reads 20.
         let mut t = Tps::default();
         t.packet(at(0));

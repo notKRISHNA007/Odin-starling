@@ -65,7 +65,7 @@ pub fn parse_prices(text: &str) -> Option<Prices> {
     }).collect())
 }
 
-fn roman(text: &str) -> Option<u32> {
+pub(crate) fn roman(text: &str) -> Option<u32> {
     let (mut total, mut last) = (0i32, 0);
     for c in text.chars().rev() {
         let value = match c {
@@ -80,7 +80,7 @@ fn roman(text: &str) -> Option<u32> {
     u32::try_from(total).ok().filter(|n| *n > 0)
 }
 
-fn id(name: &str) -> String {
+pub(crate) fn id(name: &str) -> String {
     name.to_uppercase().replace(' ', "_")
 }
 
@@ -388,6 +388,11 @@ fn panel(draw: &mut dyn DrawContext, boxes: &[Option<[f32; 4]>], chests: &[&Ches
     }
 }
 
+/// An item's lore, codes stripped.
+pub fn lore(host: &dyn ClientHost, stack: &ItemStack) -> Vec<String> {
+    stack.lore(host).unwrap_or_default().iter().map(|t| strip_codes(&raw(t))).collect()
+}
+
 #[derive(Default)]
 pub struct Profit {
     prices: Prices,
@@ -409,27 +414,42 @@ impl Profit {
         describe(self.prices.len(), source, taken(), SystemTime::now())
     }
 
+    /// The prices, read on first use.
+    pub fn prices(&mut self, folder: &Path) -> &Prices {
+        if self.source.is_none() {
+            self.load(folder);
+        }
+        &self.prices
+    }
+
     /// Highlights the two best chests and lists every chest's profit.
     pub fn draw(&mut self, host: &dyn ClientHost, draw: &mut dyn DrawContext) {
-        if self.source.is_none() {
-            self.load(host.config_dir());
-        }
+        self.draw_chests(host, draw, SLOTS, &|prices, _, s| {
+            if s.item().id(host)? != "minecraft:player_head" {
+                return None;
+            }
+            let name = s.custom_name(host).ok().flatten().map(|t| strip_codes(&raw(&t)))?;
+            chest(prices, &name, &lore(host, s))
+        });
+    }
+
+    /// The same for any screen: `read` gives the chest a slot's stack stands for.
+    pub fn draw_chests(
+        &mut self,
+        host: &dyn ClientHost,
+        draw: &mut dyn DrawContext,
+        slots: usize,
+        read: &dyn Fn(&Prices, usize, &ItemStack) -> Option<Chest>,
+    ) {
+        self.prices(host.config_dir());
         let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
         let Some(boxes) = menu.slot_boxes(host) else { return };
-        self.seen.resize_with(SLOTS, || (None, None));
+        self.seen.resize_with(slots, || (None, None));
         let prices = &self.prices;
         for (i, seen) in self.seen.iter_mut().enumerate().take(boxes.len()) {
             let stack = menu.slot(host, i).flatten();
             if seen.0 != stack {
-                let found = stack.as_ref().and_then(|s| {
-                    if s.item().id(host)? != "minecraft:player_head" {
-                        return None;
-                    }
-                    let name = s.custom_name(host).ok().flatten().map(|t| strip_codes(&raw(&t)))?;
-                    let lore: Vec<String> =
-                        s.lore(host).unwrap_or_default().iter().map(|t| strip_codes(&raw(t))).collect();
-                    chest(prices, &name, &lore)
-                });
+                let found = stack.as_ref().and_then(|s| read(prices, i, s));
                 *seen = (stack, found);
             }
         }

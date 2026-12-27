@@ -130,6 +130,23 @@ fn has_blood_head(tag: &Tag) -> bool {
     }
 }
 
+/// A spawned dragon: which one, and since when.
+struct Alive {
+    entity: EntityRef,
+    dragon: usize,
+    since: Instant,
+}
+
+/// The dragon whose spawn box holds `at`.
+fn dragon_at(at: [f64; 3]) -> Option<usize> {
+    DRAGONS.iter().position(|d| (0..3).all(|i| (d.min[i]..=d.max[i]).contains(&at[i])))
+}
+
+/// The relic cauldron at `pos`.
+fn cauldron(pos: [i32; 3]) -> Option<usize> {
+    RELICS.iter().position(|r| r.2 == pos)
+}
+
 #[derive(Default)]
 pub struct Boss {
     pub config: Config,
@@ -140,6 +157,12 @@ pub struct Boss {
     flames: [u32; 5],
     health: Vec<([f64; 3], f32)>,
     relic: Option<usize>,
+    /// When the relic was first in the ninth slot; `None` again once placed.
+    picked: Option<Instant>,
+    placed: bool,
+    alive: Vec<Alive>,
+    /// Chat lines for the player only, taken by the caller.
+    pub notes: Vec<String>,
     watcher: Option<Instant>,
     later_spawns: bool,
     mobs: Vec<Mob>,
@@ -224,6 +247,7 @@ impl Boss {
         let arena = self.m7() && at[1] < 45.0;
         if now.ticks % 10 == 0 {
             self.health.clear();
+            let mut seen: Vec<(EntityRef, [f64; 3], f32)> = Vec::new();
             if self.config.dragons && arena {
                 for e in entities(host, level, [0.0, 0.0, 30.0], [120.0, 60.0, 150.0], "minecraft:ender_dragon") {
                     // Another entity's health is only in the client's copy of its data.
@@ -231,13 +255,22 @@ impl Boss {
                         Some(Tag::Float(bits)) => Some(f32::from_bits(*bits)),
                         _ => None,
                     });
-                    if let (Some(p), Some(health)) = (e.position(host), health.filter(|h| *h > 0.0)) {
-                        self.health.push((p, health));
+                    if let (Some(p), Some(health)) = (e.position(host), health) {
+                        seen.push((e, p, health));
                     }
                 }
             }
+            for (e, p, health) in seen {
+                if health > 0.0 {
+                    self.health.push((p, health));
+                }
+                self.dragon(e, p, health, Instant::now());
+            }
         }
         self.relic = RELICS.iter().position(|r| r.0 == now.ninth).filter(|_| arena);
+        if self.relic.is_some() && !self.placed {
+            self.picked.get_or_insert_with(Instant::now);
+        }
         if self.config.camp && now.blood && !now.in_boss {
             self.track(host, level, at);
         } else {
@@ -245,6 +278,36 @@ impl Boss {
             self.camp.clear();
         }
         self.due()
+    }
+
+    /// Notes a dragon that appeared after its flames, and how long it lived.
+    fn dragon(&mut self, entity: EntityRef, at: [f64; 3], health: f32, now: Instant) {
+        if let Some(i) = self.alive.iter().position(|a| a.entity == entity) {
+            if health <= 0.0 {
+                let a = self.alive.remove(i);
+                let lived = now.saturating_duration_since(a.since).as_secs_f32();
+                self.notes.push(format!("{} dragon was alive for {lived:.1}s", DRAGONS[a.dragon].name));
+                // A dead body stays a while, so it must not count as new.
+                self.spawning[a.dragon] = None;
+            }
+            return;
+        }
+        let Some(dragon) = dragon_at(at).filter(|_| health > 0.0) else { return };
+        // Flames come about five seconds before the dragon.
+        let due = self.spawning[dragon].is_some_and(|t| (4.0..15.0).contains(&now.saturating_duration_since(t).as_secs_f32()));
+        if due && self.alive.iter().all(|a| a.dragon != dragon) {
+            self.alive.push(Alive { entity, dragon, since: now });
+            self.notes.push(format!("{} dragon spawned", DRAGONS[dragon].name));
+        }
+    }
+
+    /// The block right-clicked: the carried relic's name and the seconds since
+    /// it was picked up, when that is its cauldron.
+    pub fn place(&mut self, pos: [i32; 3], now: Instant) -> Option<(&'static str, f32)> {
+        let i = cauldron(pos).filter(|i| self.config.relics && self.relic == Some(*i))?;
+        let from = self.picked.take()?;
+        self.placed = true;
+        Some((RELICS[i].1, now.saturating_duration_since(from).as_secs_f32()))
     }
 
     /// Alerts from the last tick's flames and the Watcher's timer.
@@ -445,6 +508,33 @@ impl Boss {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relic_is_timed_once_to_its_own_cauldron() {
+        let mut b = Boss { relic: Some(0), ..Default::default() };
+        let t0 = Instant::now();
+        b.picked = Some(t0);
+        assert_eq!(b.place(RELICS[1].2, t0), None);
+        let later = t0 + std::time::Duration::from_secs(3);
+        assert_eq!(b.place(RELICS[0].2, later), Some(("Green", 3.0)));
+        assert_eq!(b.place(RELICS[0].2, later), None);
+    }
+
+    #[test]
+    fn dragons_are_timed_from_spawn_to_death() {
+        let mut b = Boss::default();
+        let (e, at, t0) = (EntityRef::new(mod_api::WorldEpoch::new(1), 7), [27.0, 20.0, 59.0], Instant::now());
+        let later = |s| t0 + std::time::Duration::from_secs(s);
+        // Without flames first, it is not a spawn.
+        b.dragon(e, at, 1.0, t0);
+        assert!(b.notes.is_empty());
+        b.spawning[0] = Some(t0);
+        b.dragon(e, at, 1.0, later(5));
+        b.dragon(e, at, 1.0, later(6));
+        b.dragon(e, at, 0.0, later(9));
+        b.dragon(e, at, 0.0, later(10));
+        assert_eq!(b.notes, ["Red dragon spawned", "Red dragon was alive for 4.0s"]);
+    }
 
     #[test]
     fn arrows_count_clicks_to_the_board() {

@@ -9,7 +9,8 @@ fn word(c: char) -> bool {
 /// `line` with every whole word `from` replaced, or `None` when there is none.
 /// `§x` codes are not part of words.
 pub fn replace(line: &str, from: &str, to: &str) -> Option<String> {
-    if from.is_empty() || !line.contains(from) {
+    // An empty new name would delete the old one.
+    if from.is_empty() || to.is_empty() || !line.contains(from) {
         return None;
     }
     let (mut out, mut done, mut start) = (String::new(), 0, None);
@@ -65,6 +66,8 @@ mod tests {
         assert_eq!(go("Krisna Kris_ xKris"), None);
         assert_eq!(go("nobody"), None);
         assert_eq!(replace("Kris", "", "x"), None);
+        // Switched on before /odin name: the name must stay.
+        assert_eq!(replace("Kris: hi", "Kris", ""), None);
         let mut text = Text::literal("Kris ").append(Text::literal("joined Kris"));
         edit_literals(&mut text, &|s| replace(s, "Kris", "Me"));
         assert_eq!(crate::text::raw(&text), "Me joined Me");
