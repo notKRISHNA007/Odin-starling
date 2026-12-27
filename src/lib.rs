@@ -391,6 +391,7 @@ impl State {
                 let mut rows = widgets(&menu::DUNGEON);
                 rows.push(switch("Secrets on map", self.map_marks.secrets, Action::Map("map-secrets")));
                 rows.push(switch("Names on map", self.map_marks.names, Action::Map("map-names")));
+                rows.push(button(format!("Map arrow: {}", self.map_marks.arrow.name()), Action::MapArrow));
                 rows.push(switch("Paul +10", self.dungeon.paul, Action::Paul));
                 rows.push(button("Terminal sim".into(), Action::Sim));
                 rows
@@ -627,6 +628,10 @@ impl State {
             Action::MarkerColors => {
                 self.world.config.next_colors();
                 self.world.dirty = true;
+            }
+            Action::MapArrow => {
+                self.map_marks.arrow = self.map_marks.arrow.next();
+                self.dirty = true;
             }
             Action::Map(name) => {
                 if let Some(flag) = self.map_marks.flag(name) {
@@ -2299,7 +2304,15 @@ impl Hooks for OdinPort {
         {
             return;
         }
-        lock(&self.state).draw(&mut *event.draw);
+        let mut s = lock(&self.state);
+        // The arrow turns with every frame, not only when the map is rebuilt.
+        if let Some(map) = &mut s.map {
+            let me = host.local_player().map(|p| p.entity());
+            if let Some((at, turn)) = me.and_then(|e| Some((e.position_at(host, 1.0)?, e.rotation(host)?))) {
+                map.turn(at, turn[0]);
+            }
+        }
+        s.draw(&mut *event.draw);
     }
 
     fn screen_closing(&self, _host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {

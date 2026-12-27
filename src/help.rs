@@ -38,6 +38,7 @@ const HELP: &[(&str, &str)] = &[
     ("chests", "Unclaimed chests from the tab list, in dungeon or hub."),
     ("map-secrets", "Shows on the map how many secrets you found in a room."),
     ("map-names", "Puts a teammate's first letter by their dot on the map."),
+    ("map-arrow", "Your marker on the map: two arrows, chevron or beam."),
     // Marker settings (World tab)
     ("marker-style", "Markers as corners, full box edges or filled faces."),
     ("marker-colors", "Soft colours, the old bright ones, or all white."),

@@ -6,6 +6,9 @@
 //! White check: cleared. Green check: cleared with all secrets, or with none
 //! to find. Your own room is always settled; a teammate's room is only marked
 //! when nothing else can explain it.
+mod arrow;
+pub use arrow::{Arrow, paint};
+
 use crate::dungeon::{Puzzle, Teammate};
 use crate::scan::{DoorKind, Room, Scanner};
 use mod_api::{ClientHost, EntityRef};
@@ -35,8 +38,6 @@ const BLOOD: u32 = 0xFFFF_0000;
 const MINIBOSS: u32 = 0xFFE5_E533;
 const LOCKED: u32 = 0xFF0D_0D0D;
 
-/// Round the black of a wither door, so it shows on the dark background.
-const RIM: u32 = 0xFFE0_E0E0;
 const BACK: u32 = 0x9838_3840;
 const BORDER: u32 = 0xFF8C_8C96;
 const SHADE: u32 = 0xF008_0808;
@@ -75,7 +76,11 @@ pub struct View {
     /// The players, over them.
     pub fills: Vec<Fill>,
     pub labels: Vec<Label>,
+    /// The player's marker: its style, place and yaw.
+    pub arrow: Option<(Arrow, [f32; 2], f32)>,
     pub title: String,
+    /// Where cell 0's corner is.
+    pub origin: [f32; 2],
 }
 
 /// A living teammate: where they stand, if seen, and how to draw them.
@@ -128,6 +133,8 @@ pub struct Map {
     pub secrets: bool,
     /// "Names on map".
     pub names: bool,
+    /// "Map arrow".
+    pub arrow: Arrow,
     /// By the scanner's room index.
     known: Vec<Known>,
     /// Teammates' entities, by name.
@@ -145,6 +152,7 @@ impl Default for Map {
         Self {
             secrets: true,
             names: false,
+            arrow: Arrow::default(),
             known: Vec::new(),
             bodies: Vec::new(),
             percent: None,
@@ -208,11 +216,14 @@ impl Map {
     }
 
     pub fn serialize(&self) -> String {
-        format!("mapopt\t{}\t{}\n", self.secrets, self.names)
+        format!("mapopt\t{}\t{}\nmaparrow\t{}\n", self.secrets, self.names, self.arrow.name())
     }
 
     pub fn load(&mut self, data: &str) {
         for line in data.lines() {
+            if let Some(&(arrow, _)) = line.strip_prefix("maparrow\t").and_then(|n| Arrow::ALL.iter().find(|a| a.1 == n)) {
+                self.arrow = arrow;
+            }
             if let ["mapopt", a, b] = line.split('\t').collect::<Vec<_>>()[..] {
                 if let (Ok(secrets), Ok(names)) = (a.parse(), b.parse()) {
                     (self.secrets, self.names) = (secrets, names);
@@ -223,7 +234,7 @@ impl Map {
 
     /// A new run: only the settings stay.
     pub fn reset(&mut self) {
-        *self = Self { secrets: self.secrets, names: self.names, ..Default::default() };
+        *self = Self { secrets: self.secrets, names: self.names, arrow: self.arrow, ..Default::default() };
     }
 
     /// Picks the teammates out of the real players, hidden ones too.
@@ -418,11 +429,6 @@ impl Map {
             let inset = (CELL - wide) / 2.0;
             let across = b[0] != a[0];
             let rect = if across { [x + CELL, y + inset, GAP, wide] } else { [x + inset, y + CELL, wide, GAP] };
-            if paint == LOCKED {
-                let [x, y, w, h] = rect;
-                let rim = if across { [x, y - 1.0, w, h + 2.0] } else { [x - 1.0, y, w + 2.0, h] };
-                fills.push((rim, RIM));
-            }
             fills.push((rect, paint));
         }
         for ([x, y], mark, count) in marks {
@@ -456,27 +462,37 @@ impl Map {
         if self.drawn.0 != key || self.drawn.1.0.is_empty() {
             self.drawn = (key, Arc::new(self.draw_base(scan, origin)));
         }
-        // World position to a point on the map. A cell is 32 blocks.
-        let point = |at: [f64; 3]| {
-            [(at[0], origin[0]), (at[2], origin[1])]
-                .map(|(v, o)| (o + ((v + 201.0) / 32.0).clamp(0.0, 6.0) as f32 * PITCH - GAP / 2.0).clamp(2.0, SIZE[0] - 2.0))
-        };
         let (mut fills, mut labels) = (Vec::new(), Vec::new());
         for mate in mates {
-            let Some([x, y]) = mate.at.map(point) else { continue };
+            let Some([x, y]) = mate.at.map(|at| point(origin, at)) else { continue };
             fills.push(([x - 2.5, y - 2.5, 5.0, 5.0], SHADE));
             fills.push(([x - 1.5, y - 1.5, 3.0, 3.0], mate.color));
             if self.names {
                 labels.push(([x, y - 5.0], mate.initial.clone(), mate.color));
             }
         }
-        arrow(point(player), yaw, &mut fills);
         let title = scan.room().map_or(String::new(), |r| match (found, r.def.secrets) {
             (Some((found, max)), _) if max > 0 => format!("{} {found}/{max}", r.def.name),
             (_, 0) => r.def.name.to_string(),
             (_, n) => format!("{} ({n})", r.def.name),
         });
-        View { base: self.drawn.1.clone(), fills, labels, title }
+        let arrow = Some((self.arrow, point(origin, player), yaw));
+        View { base: self.drawn.1.clone(), fills, labels, arrow, title, origin }
+    }
+}
+
+/// World position to a point on the map. A cell is 32 blocks.
+fn point(origin: [f32; 2], at: [f64; 3]) -> [f32; 2] {
+    [(at[0], origin[0]), (at[2], origin[1])]
+        .map(|(v, o)| (o + ((v + 201.0) / 32.0).clamp(0.0, 6.0) as f32 * PITCH - GAP / 2.0).clamp(2.0, SIZE[0] - 2.0))
+}
+
+impl View {
+    /// Moves the arrow, each frame: ticks alone would turn it in steps.
+    pub fn turn(&mut self, player: [f64; 3], yaw: f32) {
+        if let Some((_, at, turned)) = &mut self.arrow {
+            (*at, *turned) = (point(self.origin, player), yaw);
+        }
     }
 }
 
@@ -500,41 +516,6 @@ fn cross(at: [f32; 2], out: &mut Vec<Fill>) {
 fn question(at: [f32; 2], out: &mut Vec<Fill>) {
     let parts = [[1.0, 0.0, 3.0, 1.0], [0.0, 1.0, 2.0, 1.0], [3.0, 1.0, 2.0, 2.0], [2.0, 3.0, 2.0, 2.0], [2.0, 6.0, 2.0, 1.0]];
     glyph(at, [5.0, 7.0], &parts, QUESTION, out);
-}
-
-/// The player's arrow, pointing where they look: yaw 0 faces down the map.
-fn arrow([x, y]: [f32; 2], yaw: f32, out: &mut Vec<Fill>) {
-    let (sin, cos) = yaw.to_radians().sin_cos();
-    // Tip, a back corner, the notch and the other corner; "ahead" is +v.
-    let shape: [[f32; 2]; 4] = [[0.0, 4.5], [-3.5, -3.5], [0.0, -1.5], [3.5, -3.5]];
-    let turned = shape.map(|[u, v]| [x + u * cos - v * sin, y + u * sin + v * cos]);
-    let inside = |p: [f32; 2]| {
-        let mut odd = false;
-        for i in 0..4 {
-            let (a, b) = (turned[i], turned[(i + 1) % 4]);
-            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
-                odd = !odd;
-            }
-        }
-        odd
-    };
-    let mut runs = Vec::new();
-    for row in -5..=5 {
-        let mut start = None;
-        for col in -5..=6 {
-            let hit = col <= 5 && inside([x + col as f32, y + row as f32]);
-            match (hit, start) {
-                (true, None) => start = Some(col),
-                (false, Some(from)) => {
-                    runs.push([x + from as f32 - 0.5, y + row as f32 - 0.5, (col - from) as f32, 1.0]);
-                    start = None;
-                }
-                _ => {}
-            }
-        }
-    }
-    out.extend(runs.iter().map(|&[a, b, w, h]| ([a - 0.7, b - 0.7, w + 1.4, h + 1.4], SHADE)));
-    out.extend(runs.into_iter().map(|r| (r, DONE)));
 }
 
 #[cfg(test)]

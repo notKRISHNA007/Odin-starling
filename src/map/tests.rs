@@ -65,12 +65,13 @@ const WHITE: Option<Mark> = Some(Mark::White);
 const GREEN: Option<Mark> = Some(Mark::Green);
 
 #[test]
-fn a_wither_door_is_black_with_a_light_rim() {
+fn a_wither_door_is_plain_black() {
     let mut s = scanner(&[(normal(0), &[[0, 0]], true), (normal(1), &[[1, 0]], false)]);
     s.doors.push(Door { cells: [[0, 0], [1, 0]], kind: DoorKind::Wither });
     let v = view(&mut Map::default(), &s);
-    assert_eq!(stubs(&v), [LOCKED]);
-    assert_eq!(painted(&v, RIM), [[PAD + CELL, PAD + 2.0, GAP, LOCK + 2.0]]);
+    assert_eq!(painted(&v, LOCKED), [[PAD + CELL, PAD + 3.0, GAP, LOCK]]);
+    // Nothing else is drawn in the gap.
+    assert_eq!(v.base.0.iter().filter(|f| f.0[0] == PAD + CELL && f.0[2] == GAP).count(), 1);
 }
 
 #[test]
@@ -79,7 +80,6 @@ fn a_blood_door_is_red() {
     s.doors.push(Door { cells: [[0, 0], [1, 0]], kind: DoorKind::Blood });
     let v = view(&mut Map::default(), &s);
     assert_eq!(stubs(&v), [BLOOD]);
-    assert!(painted(&v, RIM).is_empty());
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn an_opened_wither_door_is_a_normal_door() {
     s.doors[0].kind = DoorKind::Normal;
     let v = view(&mut map, &s);
     assert_eq!(stubs(&v), [NORMAL]);
-    assert!(painted(&v, RIM).is_empty());
+    assert!(painted(&v, LOCKED).is_empty());
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn rectangles_are_rebuilt_only_on_a_change() {
 }
 
 #[test]
-fn teammates_are_dots_and_the_arrow_points_ahead() {
+fn teammates_are_dots() {
     let s = scanner(&[(normal(0), &[[0, 0]], true)]);
     let mates = [
         Mate { at: Some([-153.0, 70.0, -185.0]), color: 0xFF123456, initial: "S".into() },
@@ -319,20 +319,38 @@ fn teammates_are_dots_and_the_arrow_points_ahead() {
     assert!(v.labels.is_empty() && !v.fills.iter().any(|f| f.1 == 0xFF654321));
     map.names = true;
     assert_eq!(map.view(&s, "F7", PLAYER, 0.0, None, &mates).labels[0].1, "S");
-    // The tip is the farthest from the middle, in the way you look.
-    for (yaw, dx, dy) in [(0.0f32, 0.0, 1.0), (90.0, -1.0, 0.0), (180.0, 0.0, -1.0), (-90.0, 1.0, 0.0)] {
-        let v = map.view(&s, "F7", PLAYER, yaw, None, &[]);
-        // Area ahead of the middle against area behind: the tip reaches further.
-        let reach = |sign: f32| {
-            v.fills.iter().filter(|f| f.1 == DONE).flat_map(|f| {
-                let [x, y, w, h] = f.0;
-                [[x, y], [x + w, y + h]]
-            })
-            .map(|p| sign * ((p[0] - 9.0) * dx + (p[1] - 9.0) * dy))
-            .fold(f32::MIN, f32::max)
-        };
-        assert!(reach(1.0) > reach(-1.0), "{yaw}");
+}
+
+#[test]
+fn every_arrow_points_where_you_look_and_stays_small() {
+    for (style, _) in Arrow::ALL {
+        for yaw in [0.0f32, 30.0, 135.0, 250.0] {
+            let mut quads = Vec::new();
+            arrow::shapes(style, [50.0, 40.0], yaw, &mut quads);
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            // How far the shapes reach ahead, behind and to the sides.
+            let (mut ahead, mut behind, mut side) = (0.0f32, 0.0f32, 0.0f32);
+            for [x, y] in quads.iter().flat_map(|q| q.0) {
+                let [dx, dy] = [x - 50.0, y - 40.0];
+                let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin);
+                (ahead, behind, side) = (ahead.max(v), behind.max(-v), side.max(u.abs()));
+            }
+            assert!(ahead > behind + 0.5, "{style:?} {yaw}: {ahead} {behind}");
+            // Under half a room square each way from the middle.
+            assert!(ahead < 5.0 && behind < 4.0 && side < 4.0, "{style:?}: {ahead} {behind} {side}");
+        }
     }
+}
+
+#[test]
+fn the_arrow_follows_every_frame() {
+    let s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let mut map = Map::default();
+    map.arrow = Arrow::Chevron;
+    let mut v = view(&mut map, &s);
+    assert_eq!(v.arrow, Some((Arrow::Chevron, [9.0, 9.0], 0.0)));
+    v.turn([-153.0, 70.0, -185.0], 31.5);
+    assert_eq!(v.arrow, Some((Arrow::Chevron, [24.0, 9.0], 31.5)));
 }
 
 #[test]
@@ -340,12 +358,13 @@ fn settings_save_and_load() {
     let mut a = Map::default();
     a.secrets = false;
     a.names = true;
+    a.arrow = a.arrow.next().next();
     let mut b = Map::default();
     b.load(&a.serialize());
-    assert!(!b.secrets && b.names);
+    assert!(!b.secrets && b.names && b.arrow == Arrow::Chevron);
     b.reset();
-    assert!(!b.secrets && b.names);
+    assert!(!b.secrets && b.names && b.arrow == Arrow::Chevron);
     let mut old = Map::default();
     old.load("map true 0.8 0.14 1\n");
-    assert!(old.secrets && !old.names);
+    assert!(old.secrets && !old.names && old.arrow == Arrow::Mint);
 }

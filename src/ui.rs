@@ -738,14 +738,7 @@ impl Ui {
         if i == MAP {
             let left = x + (width - map::SIZE[0] * s) / 2.0;
             if let Some(m) = map {
-                for &([fx, fy, fw, fh], color) in m.base.0.iter().chain(&m.fills) {
-                    draw.fill([left + fx * s, y + fy * s, fw * s, fh * s], color);
-                }
-                for (at, text, color) in m.base.1.iter().chain(&m.labels) {
-                    let small = 0.6 * s;
-                    let from = [left + at[0] * s - draw.text_width(text) * small / 2.0, y + (at[1] - 2.4) * s];
-                    draw.text_scaled(text, from, small, *color, true);
-                }
+                map::paint(m, draw, [left, y], s);
             }
             // Long room names shrink to fit.
             let fit = s.min((width - 4.0 * s) / self.title.1.max(1.0));
