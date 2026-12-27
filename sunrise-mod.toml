@@ -1,0 +1,14 @@
+id = "odin_port"
+name = "Odin Port"
+version = "0.9.0"
+description = "Client-side Hypixel SkyBlock HUD, ported from Odin."
+authors = ["notKRISHNA007"]
+side = "client"
+api = "0.2"
+capabilities = ["registries"]
+
+# Starling 0.9.3 compiles native mods against its own source. The pin is the
+# public Sunrise SDK other 0.9.3 mods use.
+[native]
+game = "26.3"
+sunrise = "814d486a73389a36d02a4e5b1e04e43edd13a439"

@@ -1,0 +1,181 @@
+//! What each widget shows.
+use crate::dungeon::Dungeon;
+use crate::items::{Gear, Spring};
+use crate::location::{Island, Location};
+use crate::splits::{self, Splits};
+use crate::stats::{Performance, Stats};
+use crate::timers::{BossTimers, Invincibility};
+use crate::ui::{ACCENT, GRAY, Line, WHITE, pair};
+use std::time::Instant;
+
+pub struct Data<'a> {
+    pub location: &'a Location,
+    pub stats: &'a Stats,
+    pub performance: &'a Performance,
+    pub gear: &'a Gear,
+    pub spring: &'a Spring,
+    pub splits: &'a Splits,
+    pub dungeon: &'a Dungeon,
+    pub saves: &'a Invincibility,
+    pub ticks: &'a BossTimers,
+    /// Secrets found and total in this room.
+    pub room: Option<(u64, u64)>,
+    pub alert: Option<&'a (String, Instant)>,
+}
+
+/// 1234567 to "1,234,567".
+fn commas(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn bar(label: &str, value: Option<(u64, u64)>, color: u32) -> Vec<Line> {
+    value.map_or(Vec::new(), |(a, b)| {
+        vec![vec![(format!("{label} "), color), (format!("{}/{}", commas(a), commas(b)), WHITE)]]
+    })
+}
+
+pub fn lines(name: &str, d: &Data) -> Vec<Line> {
+    let loc = d.location;
+    let in_game = loc.in_skyblock;
+    let optional = |label, value: &Option<String>| value.as_ref().map_or(Vec::new(), |v| pair(label, v));
+    match name {
+        // FPS and alerts are useful everywhere.
+        "perf" => {
+            let mut lines = pair("FPS", d.performance.fps);
+            if let Some(ping) = d.performance.ping {
+                lines[0].extend([("  Ping ".into(), ACCENT), (format!("{ping}ms"), WHITE)]);
+            }
+            lines
+        }
+        "alert" => d
+            .alert
+            .filter(|(_, until)| *until > Instant::now())
+            .map_or(Vec::new(), |(text, _)| vec![vec![(text.clone(), 0xFFFF5555)]]),
+        _ if !in_game => Vec::new(),
+        "area" => {
+            let kind = if loc.island.is_mining() { " (mining)" } else { "" };
+            pair("Area", format!("{}{kind}", loc.island.name()))
+        }
+        "zone" => optional("Zone", &loc.zone),
+        "floor" => optional("Floor", &loc.floor),
+        "slayer" => match (&loc.slayer_quest, loc.slayer_zone) {
+            (Some(quest), _) => pair("Slayer", quest),
+            (None, Some(zone)) => pair("Slayer", format!("{zone} zone")),
+            _ => Vec::new(),
+        },
+        "lobby" => optional("Lobby", &loc.lobby),
+        "saves" => d
+            .saves
+            .rows(Instant::now())
+            .map(|(name, left, active)| {
+                let color = if active { 0xFFFFAA00 } else { 0xFFFF5555 };
+                vec![(format!("{name} "), color), (format!("{left:.1}s"), WHITE)]
+            })
+            .collect(),
+        "score" | "room" | "puzzles" | "blessings" | "team" | "ticks" => dungeon_lines(name, d),
+        "health" => bar("Health", d.stats.health, 0xFFFF5555),
+        "mana" => bar("Mana", d.stats.mana, 0xFF55FFFF),
+        "defense" => d.stats.defense.map_or(Vec::new(), |v| {
+            vec![vec![("Defense ".into(), 0xFF55FF55), (commas(v), WHITE)]]
+        }),
+        "quiver" => d.gear.quiver.as_ref().map_or(Vec::new(), |(arrow, count)| {
+            vec![vec![(format!("{arrow} "), GRAY), (format!("x{}", commas(*count)), 0xFF55FF55)]]
+        }),
+        "spring" => match d.spring.blocks() {
+            b if b > 0.0 => pair("Spring", b),
+            _ => Vec::new(),
+        },
+        "splits" => d
+            .splits
+            .rows(Instant::now())
+            .into_iter()
+            .map(|r| {
+                let color = if r.current { 0xFFFFFF55 } else { ACCENT };
+                vec![(format!("{} ", r.name), color), (splits::time(r.seconds), WHITE)]
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
+    let dg = d.dungeon;
+    if d.location.island != Island::Dungeon {
+        return Vec::new();
+    }
+    match name {
+        "score" if !dg.in_boss => {
+            let score = dg.score();
+            let color = match score {
+                300.. => 0xFF55FF55,
+                270.. => 0xFFFFFF55,
+                _ => 0xFFFF5555,
+            };
+            let mark = |on| if on { '✔' } else { '✘' };
+            let mimic = if matches!(dg.floor_number(), 6 | 7) {
+                format!("M{} ", mark(dg.mimic))
+            } else {
+                String::new()
+            };
+            vec![
+                vec![("Score ".into(), ACCENT), (score.to_string(), color)],
+                vec![
+                    ("Room secrets ".into(), ACCENT),
+                    (d.room.map_or("-".into(), |(found, max)| format!("{found}/{max}")), WHITE),
+                ],
+                vec![
+                    ("Crypts ".into(), ACCENT),
+                    (format!("{}  ", dg.crypts.min(5)), WHITE),
+                    ("Deaths ".into(), ACCENT),
+                    (dg.deaths.to_string(), WHITE),
+                ],
+                vec![(format!("{mimic}P{} Bats {}", mark(dg.prince), dg.bats), GRAY)],
+            ]
+        }
+        "room" if !dg.in_boss => d.room.map_or(Vec::new(), |(found, max)| {
+            pair("Room secrets", format!("{found}/{max}"))
+        }),
+        "puzzles" if !dg.in_boss && dg.puzzle_count > 0 => {
+            let mut lines = vec![vec![(format!("Puzzles ({})", dg.puzzle_count), 0xFFAA00AA)]];
+            lines.extend(dg.puzzles.iter().map(|p| {
+                let color = match p.mark {
+                    '✔' => 0xFF55FF55,
+                    '✖' => 0xFFFF5555,
+                    _ => 0xFFFFAA00,
+                };
+                vec![(format!("{} ", p.name), WHITE), (p.mark.to_string(), color)]
+            }));
+            let unknown = dg.puzzle_count.saturating_sub(dg.puzzles.len() as u64);
+            lines.extend((0..unknown.min(6)).map(|_| vec![("???".into(), GRAY)]));
+            lines
+        }
+        "blessings" => dg
+            .blessing_lines()
+            .map(|(name, level)| vec![(format!("{name} "), ACCENT), (level.to_string(), 0xFF55FF55)])
+            .collect(),
+        "team" => dg
+            .team
+            .iter()
+            .map(|t| {
+                let color = if t.dead { 0xFFFF5555 } else { WHITE };
+                let class = if t.dead { "dead".into() } else { format!("{} {}", t.class, t.level) };
+                vec![(format!("{} ", t.name), color), (class, GRAY)]
+            })
+            .collect(),
+        "ticks" => d
+            .ticks
+            .rows(Instant::now())
+            .into_iter()
+            .map(|(label, secs)| vec![(format!("{label} "), ACCENT), (format!("{secs:.2}s"), WHITE)])
+            .collect(),
+        _ => Vec::new(),
+    }
+}

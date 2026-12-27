@@ -1,0 +1,505 @@
+//! Boss fight helpers, ported from Odin: Arrow Align, Spirit Bear, Wither
+//! Dragons, King Relics, Blood Camp and terminal progress. Display only.
+use crate::data::BLOOD_MOBS;
+use crate::draw::{self, AQUA, GOLD, GREEN, RED};
+use crate::ui::{ACCENT, Line, WHITE};
+use mod_api::{ClientHost, EntityRef, LevelRef, Tag, WorldDrawContext, WorldLine};
+use std::ops::ControlFlow;
+use std::time::Instant;
+
+#[derive(Clone, Copy)]
+pub struct Config {
+    pub align: bool,
+    pub bear: bool,
+    pub dragons: bool,
+    pub relics: bool,
+    pub camp: bool,
+    pub terms: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { align: true, bear: true, dragons: true, relics: true, camp: true, terms: true }
+    }
+}
+
+/// Arrow rotations by column; -1 is an empty spot.
+const ALIGN: [[i8; 25]; 9] = [
+    [7, 7, -1, -1, -1, 1, -1, -1, -1, -1, 1, 3, 3, 3, 3, -1, -1, -1, -1, 1, -1, -1, -1, 7, 1],
+    [-1, -1, 7, 7, 5, -1, 7, 1, -1, 5, -1, -1, -1, -1, -1, -1, 7, 5, -1, 1, -1, -1, 7, 7, 1],
+    [7, 7, -1, -1, -1, 1, -1, -1, -1, -1, 1, 3, -1, 7, 5, -1, -1, -1, -1, 5, -1, -1, -1, 3, 3],
+    [5, 3, 3, 3, -1, 5, -1, -1, -1, -1, 7, 7, -1, -1, -1, 1, -1, -1, -1, -1, 1, 3, 3, 3, -1],
+    [5, 3, 3, 3, 3, 5, -1, -1, -1, 1, 7, 7, -1, -1, 1, -1, -1, -1, -1, 1, -1, 7, 7, 7, 1],
+    [7, 7, 7, 7, -1, 1, -1, -1, -1, -1, 1, 3, 3, 3, 3, -1, -1, -1, -1, 1, -1, 7, 7, 7, 1],
+    [-1, -1, -1, -1, -1, 1, -1, 1, -1, 1, 1, -1, 1, -1, 1, 1, -1, 1, -1, 1, -1, -1, -1, -1, -1],
+    [-1, -1, -1, -1, -1, 1, 3, 3, 3, 3, -1, -1, -1, -1, 1, 7, 7, 7, 7, 1, -1, -1, -1, -1, -1],
+    [-1, -1, -1, -1, -1, -1, 1, -1, 1, -1, 7, 1, 7, 1, 3, 1, -1, 1, -1, 1, -1, -1, -1, -1, -1],
+];
+
+/// Clicks each frame still needs, if the frames match a known board.
+fn align_clicks(frames: &[i8; 25]) -> Option<[u8; 25]> {
+    let board = ALIGN.iter().find(|a| a.iter().zip(frames).all(|(&a, &f)| (a < 0) == (f < 0)))?;
+    Some(std::array::from_fn(|i| if board[i] < 0 { 0 } else { (8 + board[i] - frames[i]) as u8 % 8 }))
+}
+
+const BEAR_F4: [[i32; 2]; 25] = [
+    [-3, 33], [-9, 31], [-16, 26], [-20, 20], [-23, 13], [-24, 6], [-24, 0], [-22, -7], [-18, -13],
+    [-12, -19], [-5, -22], [1, -24], [8, -24], [14, -23], [21, -19], [27, -14], [31, -8], [33, -1],
+    [34, 5], [33, 12], [31, 19], [27, 25], [20, 30], [14, 33], [7, 34],
+];
+const BEAR_M4: [[i32; 2]; 30] = [
+    [-2, 33], [-7, 32], [-13, 28], [-17, 24], [-21, 18], [-23, 13], [-24, 7], [-24, 2], [-23, -4],
+    [-21, -9], [-17, -14], [-12, -19], [-6, -22], [-1, -23], [5, -24], [10, -24], [16, -22], [21, -19],
+    [27, -15], [30, -10], [32, -5], [34, 1], [34, 7], [33, 12], [31, 18], [28, 23], [23, 28],
+    [18, 31], [12, 33], [7, 34],
+];
+
+struct Dragon {
+    name: &'static str,
+    color: u32,
+    spawn: [i32; 3],
+    /// Where its flames start, x and z.
+    flames: [f64; 2],
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+const DRAGONS: [Dragon; 5] = [
+    Dragon { name: "Red", color: RED, spawn: [27, 14, 59], flames: [27.0, 59.0], min: [14.5, 13.0, 45.5], max: [39.5, 28.0, 70.5] },
+    Dragon { name: "Orange", color: GOLD, spawn: [85, 14, 56], flames: [85.0, 56.0], min: [72.0, 8.0, 47.0], max: [102.0, 28.0, 77.0] },
+    Dragon { name: "Green", color: GREEN, spawn: [27, 14, 94], flames: [26.0, 94.0], min: [7.0, 8.0, 80.0], max: [37.0, 28.0, 110.0] },
+    Dragon { name: "Blue", color: AQUA, spawn: [84, 14, 94], flames: [85.0, 94.0], min: [71.5, 13.0, 82.5], max: [96.5, 26.0, 107.5] },
+    Dragon { name: "Purple", color: draw::PURPLE, spawn: [56, 14, 125], flames: [56.0, 125.0], min: [45.5, 13.0, 113.5], max: [68.5, 23.0, 136.5] },
+];
+
+/// Item id, name, cauldron and colour of each King Relic.
+const RELICS: [(&str, &str, [i32; 3], u32); 5] = [
+    ("GREEN_KING_RELIC", "Green", [49, 7, 44], GREEN),
+    ("PURPLE_KING_RELIC", "Purple", [54, 7, 41], draw::PURPLE),
+    ("BLUE_KING_RELIC", "Blue", [59, 7, 44], 0xFF5555FF),
+    ("ORANGE_KING_RELIC", "Orange", [57, 7, 42], GOLD),
+    ("RED_KING_RELIC", "Red", [51, 7, 42], RED),
+];
+
+/// The Watcher's first lines; mobs move 410 ticks later.
+const WATCHER: [&str; 9] = [
+    "Congratulations, you made it through the Entrance.",
+    "Ah, you've finally arrived.",
+    "Ah, we meet again...",
+    "So you made it this far... interesting.",
+    "You've managed to scratch and claw your way here, eh?",
+    "I'm starting to get tired of seeing you around here...",
+    "Oh.. hello?",
+    "Things feel a little more roomy now, eh?",
+    "Ah, we meet again. As I foresaw...",
+];
+const MOVE_SECONDS: f32 = 20.5;
+
+/// An armor stand in the blood room.
+struct Mob {
+    entity: EntityRef,
+    seen: [f64; 3],
+    /// Whether it wears a blood mob's head, once that is known.
+    blood: Option<bool>,
+    /// Where and when it started moving.
+    start: Option<([f64; 3], Instant, bool)>,
+}
+
+/// Where a mob will stop: the first ones travel further.
+fn endpoint(start: [f64; 3], now: [f64; 3], first: bool) -> [f64; 3] {
+    let d: [f64; 3] = std::array::from_fn(|i| now[i] - start[i]);
+    let length = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if length == 0.0 {
+        return start;
+    }
+    let reach = if first { 16.1 } else { 11.9 };
+    std::array::from_fn(|i| start[i] + d[i] / length * reach)
+}
+
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Whether a known texture is anywhere in a head item's data.
+fn has_blood_head(tag: &Tag) -> bool {
+    match tag {
+        Tag::String(s) => BLOOD_MOBS.contains(&fnv(&s.to_string_lossy())),
+        Tag::List(list) => list.iter().any(has_blood_head),
+        Tag::Compound(c) => c.values().any(has_blood_head),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+pub struct Boss {
+    pub config: Config,
+    align: Vec<([i32; 3], u8)>,
+    bear_kills: usize,
+    bear_at: Option<Instant>,
+    spawning: [Option<Instant>; 5],
+    flames: [u32; 5],
+    health: Vec<([f64; 3], f32)>,
+    relic: Option<usize>,
+    watcher: Option<Instant>,
+    later_spawns: bool,
+    mobs: Vec<Mob>,
+    camp: Vec<([f64; 3], f32)>,
+    terms: Option<(u32, u32)>,
+    gate: bool,
+    floor: String,
+    in_boss: bool,
+}
+
+/// What the boss helpers need to know each tick.
+pub struct Now<'a> {
+    pub at: [f64; 3],
+    pub floor: &'a str,
+    pub in_boss: bool,
+    /// The player is in the blood room.
+    pub blood: bool,
+    /// Item id in the ninth hotbar slot, where Hypixel puts the relic.
+    pub ninth: &'a str,
+    pub ticks: u32,
+}
+
+fn entities(host: &dyn ClientHost, level: LevelRef, min: [f64; 3], max: [f64; 3], wanted: &str) -> Vec<EntityRef> {
+    let mut out = Vec::new();
+    let _ = level.visit_entities_in(host, min, max, &mut |e| {
+        if e.kind(host).and_then(|k| k.id(host)).is_some_and(|id| id == wanted) {
+            out.push(e);
+        }
+        ControlFlow::Continue(())
+    });
+    out
+}
+
+/// A frame holding an arrow: its block and rotation.
+fn frame(host: &dyn ClientHost, e: EntityRef) -> Option<([i32; 3], i8)> {
+    let nbt = e.client_nbt(host)?;
+    let Some(Tag::Compound(item)) = nbt.get(&"Item".into()) else { return None };
+    let Some(Tag::String(id)) = item.get(&"id".into()) else { return None };
+    if id.to_string_lossy() != "minecraft:arrow" {
+        return None;
+    }
+    let turned = match nbt.get(&"ItemRotation".into()) {
+        Some(Tag::Byte(v)) => *v,
+        _ => 0,
+    };
+    let at = match nbt.get(&"block_pos".into()) {
+        Some(Tag::IntArray(p)) if p.len() == 3 => [p[0], p[1], p[2]],
+        _ => e.position(host)?.map(|v| v.floor() as i32),
+    };
+    Some((at, turned))
+}
+
+/// `None` until the stand has a head item.
+fn blood_mob(host: &dyn ClientHost, e: EntityRef) -> Option<bool> {
+    let nbt = e.client_nbt(host)?;
+    let Some(Tag::Compound(equipment)) = nbt.get(&"equipment".into()) else { return None };
+    equipment.get(&"head".into()).map(has_blood_head)
+}
+
+impl Boss {
+    pub fn leave(&mut self) {
+        *self = Self { config: self.config, ..Default::default() };
+    }
+
+    fn m7(&self) -> bool {
+        self.in_boss && self.floor == "M7"
+    }
+
+    /// Every tick in a dungeon. Returns an alert to show.
+    pub fn tick(&mut self, host: &dyn ClientHost, level: LevelRef, now: &Now) -> Option<String> {
+        now.floor.clone_into(&mut self.floor);
+        self.in_boss = now.in_boss;
+        let at = now.at;
+        if now.ticks % 4 == 0 {
+            self.align.clear();
+            let near = at[0].powi(2) + (at[1] - 120.0).powi(2) + (at[2] - 77.0).powi(2) <= 200.0;
+            if self.config.align && near && now.in_boss && matches!(now.floor, "F7" | "M7") {
+                self.read_align(host, level);
+            }
+        }
+        // The dragon arena is the bottom of the boss room.
+        let arena = self.m7() && at[1] < 45.0;
+        if now.ticks % 10 == 0 {
+            self.health.clear();
+            if self.config.dragons && arena {
+                for e in entities(host, level, [0.0, 0.0, 30.0], [120.0, 60.0, 150.0], "minecraft:ender_dragon") {
+                    // Another entity's health is only in the client's copy of its data.
+                    let health = e.client_nbt(host).and_then(|n| match n.get(&"Health".into()) {
+                        Some(Tag::Float(bits)) => Some(f32::from_bits(*bits)),
+                        _ => None,
+                    });
+                    if let (Some(p), Some(health)) = (e.position(host), health.filter(|h| *h > 0.0)) {
+                        self.health.push((p, health));
+                    }
+                }
+            }
+        }
+        self.relic = RELICS.iter().position(|r| r.0 == now.ninth).filter(|_| arena);
+        if self.config.camp && now.blood && !now.in_boss {
+            self.track(host, level, at);
+        } else {
+            self.mobs.clear();
+            self.camp.clear();
+        }
+        self.due()
+    }
+
+    /// Alerts from the last tick's flames and the Watcher's timer.
+    fn due(&mut self) -> Option<String> {
+        let mut alert = None;
+        for (i, count) in std::mem::take(&mut self.flames).into_iter().enumerate() {
+            // Hypixel sends 20 at once. Stray flames come in ones and twos.
+            if count >= 15 && self.spawning[i].is_none_or(|t| t.elapsed().as_secs() >= 10) {
+                self.spawning[i] = Some(Instant::now());
+                alert = Some(format!("{} dragon is spawning!", DRAGONS[i].name));
+            }
+        }
+        if self.watcher.is_some_and(|t| t.elapsed().as_secs_f32() >= MOVE_SECONDS) {
+            self.watcher = None;
+            if self.config.camp {
+                alert = Some("Kill Mobs".into());
+            }
+        }
+        alert
+    }
+
+    fn read_align(&mut self, host: &dyn ClientHost, level: LevelRef) {
+        let mut frames = [-1i8; 25];
+        for e in entities(host, level, [-3.0, 119.0, 74.0], [0.0, 126.0, 81.0], "minecraft:item_frame") {
+            let Some(([x, y, z], turned)) = frame(host, e) else { continue };
+            let (dy, dz) = (y - 120, z - 75);
+            if x == -2 && (0..5).contains(&dy) && (0..5).contains(&dz) {
+                frames[(dy + dz * 5) as usize] = turned;
+            }
+        }
+        let Some(clicks) = align_clicks(&frames) else { return };
+        self.align = (0..25)
+            .filter(|&i| clicks[i] > 0)
+            .map(|i| ([-2, 120 + i as i32 % 5, 75 + i as i32 / 5], clicks[i]))
+            .collect();
+    }
+
+    fn track(&mut self, host: &dyn ClientHost, level: LevelRef, at: [f64; 3]) {
+        let stands = entities(host, level, at.map(|v| v - 24.0), at.map(|v| v + 24.0), "minecraft:armor_stand");
+        self.mobs.retain(|m| stands.contains(&m.entity));
+        self.camp.clear();
+        for entity in stands {
+            let Some(p) = entity.position(host) else { continue };
+            let Some(mob) = self.mobs.iter_mut().find(|m| m.entity == entity) else {
+                self.mobs.push(Mob { entity, seen: p, blood: None, start: None });
+                continue;
+            };
+            let moved = (0..3).any(|i| (p[i] - mob.seen[i]).abs() > 0.01);
+            if moved && mob.blood.is_none() {
+                mob.blood = blood_mob(host, entity);
+            }
+            if moved && mob.start.is_none() && mob.blood == Some(true) {
+                mob.start = Some((mob.seen, Instant::now(), !self.later_spawns));
+            }
+            mob.seen = p;
+            let Some((start, since, first)) = mob.start else { continue };
+            // Odin's defaults: spawn after 38 ticks plus 40 ms, 2 s more at first.
+            let left = 1.94 + if first { 2.0 } else { 0.0 } - since.elapsed().as_secs_f32();
+            if left > -0.3 {
+                self.camp.push((endpoint(start, p, first), left));
+            }
+        }
+    }
+
+    /// Returns an alert, which also gets a sound.
+    pub fn chat(&mut self, message: &str, own: Option<&str>) -> Option<String> {
+        if let Some(said) = message.strip_prefix("[BOSS] The Watcher: ") {
+            if WATCHER.contains(&said) {
+                self.watcher = Some(Instant::now());
+            } else if said == "Let's see how you can handle this." {
+                self.later_spawns = true;
+            }
+        }
+        if !self.config.terms {
+            return None;
+        }
+        if message == "The gate has been destroyed!" {
+            self.gate = true;
+            return Some("Gate destroyed!".into());
+        }
+        if message == "The Core entrance is opening!" {
+            self.terms = None;
+            return Some("Core is opening!".into());
+        }
+        let (name, rest) = message.split_once(' ')?;
+        let rest = ["activated a ", "completed a "].iter().find_map(|p| rest.strip_prefix(p))?;
+        let (what, count) = rest.split_once("! (")?;
+        if !matches!(what, "terminal" | "lever" | "device") {
+            return None;
+        }
+        let (done, total) = count.strip_suffix(')')?.split_once('/')?;
+        let (done, total) = (done.parse().ok()?, total.parse().ok()?);
+        // A new section starts from a low count again.
+        if self.terms.is_none_or(|(d, _)| done < d) {
+            self.gate = false;
+        }
+        self.terms = Some((done, total));
+        (own == Some(name)).then(|| format!("{what} {done}/{total}"))
+    }
+
+    pub fn block_changed(&mut self, [x, y, z]: [i32; 3], old: &str, new: &str) {
+        let lit = match (old, new) {
+            ("coal_block", "sea_lantern") => true,
+            ("sea_lantern", "coal_block") => false,
+            _ => return,
+        };
+        let ring: &[[i32; 2]] = match self.floor.as_str() {
+            "F4" => &BEAR_F4,
+            "M4" => &BEAR_M4,
+            _ => return,
+        };
+        if !self.in_boss || y != 77 || !ring.contains(&[x, z]) {
+            return;
+        }
+        self.bear_kills =
+            if lit { (self.bear_kills + 1).min(ring.len()) } else { self.bear_kills.saturating_sub(1) };
+        // The last lantern starts the spawn, 68 ticks before the bear.
+        if [x, z] == [7, 34] {
+            self.bear_at = lit.then(Instant::now);
+        }
+    }
+
+    /// A flame particle appeared. Dragons spawn from a burst around y 19.
+    pub fn flame(&mut self, [x, y, z]: [f64; 3]) {
+        if !self.config.dragons || !self.m7() || !(9.0..29.0).contains(&y) {
+            return;
+        }
+        for (d, count) in DRAGONS.iter().zip(&mut self.flames) {
+            if (x - d.flames[0]).abs() <= 9.0 && (z - d.flames[1]).abs() <= 9.0 {
+                *count += 1;
+            }
+        }
+    }
+
+    /// Lines for the boss timer box.
+    pub fn lines(&self) -> Vec<Line> {
+        let line = |label: &str, value: String| vec![(format!("{label} "), ACCENT), (value, WHITE)];
+        let mut out = Vec::new();
+        if self.config.bear && self.in_boss && matches!(self.floor.as_str(), "F4" | "M4") {
+            let max = if self.floor == "M4" { 30 } else { 25 };
+            let value = match self.bear_at.map(|t| 3.4 - t.elapsed().as_secs_f32()) {
+                Some(left) if left > 0.0 => format!("{left:.1}s"),
+                Some(_) => "Alive!".into(),
+                None => format!("{}/{max}", self.bear_kills),
+            };
+            out.push(line("Bear", value));
+        }
+        for (d, since) in DRAGONS.iter().zip(self.spawning) {
+            let left = since.map_or(0.0, |t| 5.0 - t.elapsed().as_secs_f32());
+            if left > 0.0 {
+                out.push(line(d.name, format!("{left:.1}s")));
+            }
+        }
+        if let Some(since) = self.watcher.filter(|_| self.config.camp && !self.in_boss) {
+            out.push(line("Watcher", format!("{:.1}s", (MOVE_SECONDS - since.elapsed().as_secs_f32()).max(0.0))));
+        }
+        if let Some((done, total)) = self.terms.filter(|_| self.config.terms && self.in_boss) {
+            let gate = if self.gate { ", gate open" } else { "" };
+            out.push(line("Terms", format!("{done}/{total}{gate}")));
+        }
+        out
+    }
+
+    pub fn draw(&self, draw: &mut dyn WorldDrawContext) {
+        let mut lines: Vec<WorldLine> = Vec::new();
+        for &(at, clicks) in &self.align {
+            let color = if clicks < 3 { "§a" } else if clicks < 5 { "§6" } else { "§c" };
+            draw::tag(draw, draw::middle(at), &format!("{color}{clicks}"));
+        }
+        if self.config.dragons && self.m7() {
+            for (d, since) in DRAGONS.iter().zip(self.spawning) {
+                if since.is_some_and(|t| t.elapsed().as_secs_f32() < 5.0) {
+                    draw::outline(d.min, d.max, d.color, &mut lines);
+                    draw::tag(draw, draw::middle(d.spawn), d.name);
+                }
+            }
+            for &([x, y, z], health) in &self.health {
+                draw::tag(draw, [x, y + 1.0, z], &format!("{:.0}M", health / 1e6));
+            }
+        }
+        if let Some((_, name, at, color)) = self.relic.filter(|_| self.config.relics).map(|i| RELICS[i]) {
+            draw::cube(at, color, &mut lines);
+            let mid = draw::middle(at);
+            draw::line(mid, [mid[0], mid[1] + 30.0, mid[2]], color, &mut lines);
+            draw::tag(draw, [mid[0], mid[1] + 1.5, mid[2]], name);
+        }
+        for &([x, y, z], left) in &self.camp {
+            let color = if left > 1.5 { GREEN } else if left > 0.5 { GOLD } else if left > 0.0 { RED } else { AQUA };
+            draw::outline([x - 0.5, y + 1.5, z - 0.5], [x + 0.5, y + 2.5, z + 0.5], color, &mut lines);
+            draw::tag(draw, [x, y + 3.0, z], &format!("{:.1}s", left.max(0.0)));
+        }
+        if !lines.is_empty() {
+            let _ = draw.lines(&lines);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows_count_clicks_to_the_board() {
+        // Each board is found by its shape, and solving it needs no clicks.
+        for board in ALIGN {
+            assert_eq!(align_clicks(&board), Some([0; 25]));
+        }
+        let mut frames = ALIGN[0];
+        frames[0] = 5;
+        frames[5] = 3;
+        let clicks = align_clicks(&frames).unwrap();
+        assert_eq!((clicks[0], clicks[5], clicks[1]), (2, 6, 0));
+        assert!(align_clicks(&[-1; 25]).is_none());
+    }
+
+    #[test]
+    fn terminals_and_bear() {
+        let mut b = Boss { floor: "F7".into(), in_boss: true, ..Default::default() };
+        assert_eq!(b.chat("Steve activated a terminal! (3/7)", Some("Alex")), None);
+        assert_eq!(b.terms, Some((3, 7)));
+        assert_eq!(b.chat("Alex completed a device! (4/7)", Some("Alex")), Some("device 4/7".into()));
+        for (floor, ring) in [("F4", &BEAR_F4[..]), ("M4", &BEAR_M4[..])] {
+            let mut b = Boss { floor: floor.into(), in_boss: true, ..Default::default() };
+            for (i, &[x, z]) in ring.iter().enumerate() {
+                assert_eq!(b.bear_kills, i);
+                assert!(b.bear_at.is_none());
+                b.block_changed([x, 77, z], "coal_block", "sea_lantern");
+            }
+            assert!(b.bear_at.is_some());
+            assert_eq!(b.lines().len(), 1);
+        }
+    }
+
+    #[test]
+    fn dragons_spawn_from_flames() {
+        for (i, d) in DRAGONS.iter().enumerate() {
+            let mut b = Boss { floor: "M7".into(), in_boss: true, ..Default::default() };
+            for n in 0..20 {
+                b.flame([d.flames[0] + f64::from(n % 5) - 2.0, 19.0, d.flames[1]]);
+            }
+            assert_eq!(b.due(), Some(format!("{} dragon is spawning!", d.name)));
+            assert_eq!(b.spawning.iter().filter(|s| s.is_some()).count(), 1, "{i}");
+            assert_eq!(b.due(), None);
+        }
+    }
+
+    #[test]
+    fn watcher_and_blood_mobs() {
+        assert_eq!(endpoint([0.0; 3], [2.0, 0.0, 0.0], false), [11.9, 0.0, 0.0]);
+        assert_eq!(fnv("a"), 0xaf63_dc4c_8601_ec8c);
+        assert!(!has_blood_head(&Tag::List(vec![Tag::String("pet".into())])));
+        let mut b = Boss::default();
+        b.chat("[BOSS] The Watcher: Ah, we meet again...", None);
+        assert!(b.watcher.is_some());
+        b.chat("[BOSS] The Watcher: Let's see how you can handle this.", None);
+        assert!(b.later_spawns);
+    }
+}

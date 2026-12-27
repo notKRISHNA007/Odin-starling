@@ -1,0 +1,514 @@
+//! Puzzles that need the room's position: Boulder, Ice Fill, Creeper Beams,
+//! Water Board and Teleport Maze. Ported from Odin. Display only.
+use crate::data::{BEAMS, BOULDER, ICE_EASY, ICE_ID, WATER};
+use crate::draw::{self, AQUA, GOLD, GREEN, RED, WHITE};
+use crate::scan::{Frame, Pos};
+use mod_api::{ClientHost, LevelRef, WorldDrawContext, WorldLine};
+use std::time::Instant;
+
+#[derive(Clone, Copy)]
+pub struct Config {
+    pub boulder: bool,
+    pub icefill: bool,
+    pub beams: bool,
+    pub water: bool,
+    pub tpmaze: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { boulder: true, icefill: true, beams: true, water: true, tpmaze: true }
+    }
+}
+
+/// Block id without `minecraft:`, or nothing while the chunk is not loaded.
+type Blocks<'a> = &'a dyn Fn(Pos) -> Option<String>;
+
+/// Room coordinates of the water board levers, in Odin's order.
+const LEVERS: [(&str, Pos); 7] = [
+    ("coal_block", [20, 61, 10]),
+    ("gold_block", [20, 61, 15]),
+    ("quartz_block", [20, 61, 20]),
+    ("diamond_block", [10, 61, 20]),
+    ("emerald_block", [10, 61, 15]),
+    ("hardened_clay", [10, 61, 10]),
+    ("water", [15, 60, 5]),
+];
+const WATER_LEVER: usize = 6;
+
+/// Teleport pads, four to a small room; the last two are the start and end.
+const PADS: [[i32; 2]; 30] = [
+    [4, 12], [4, 6], [10, 12], [10, 6], [4, 20], [4, 14], [10, 20], [10, 14], [4, 28], [4, 22],
+    [10, 28], [10, 22], [12, 28], [12, 22], [18, 28], [18, 22], [20, 28], [20, 22], [26, 28], [26, 22],
+    [26, 20], [26, 14], [20, 20], [20, 14], [26, 12], [26, 6], [20, 12], [20, 6], [15, 14], [15, 12],
+];
+
+#[derive(Default)]
+struct Water {
+    /// Times in seconds for each lever, in `LEVERS` order.
+    times: [Vec<f32>; 7],
+    clicked: [usize; 7],
+    opened: Option<Instant>,
+    found: bool,
+}
+
+impl Water {
+    fn load(&mut self, pattern: u8, slots: &str) {
+        let Some((.., levers)) = WATER.iter().find(|w| w.0 == pattern && w.1 == slots) else { return };
+        for (name, times) in levers.iter() {
+            if let Some(i) = LEVERS.iter().position(|l| l.0 == *name) {
+                self.times[i] = times.to_vec();
+            }
+        }
+        self.found = true;
+    }
+
+    /// Clicks still to make as `(seconds, lever)`, soonest first.
+    fn remaining(&self) -> Vec<(f32, usize)> {
+        let mut out: Vec<(f32, usize)> = (0..7)
+            .flat_map(|i| self.times[i].iter().skip(self.clicked[i]).map(move |&t| (t, i)))
+            .collect();
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        out
+    }
+}
+
+#[derive(Default)]
+pub struct Puzzles {
+    pub config: Config,
+    room: Option<(&'static str, Frame)>,
+    /// Boxes to push as `(box, button)`. Kept for the run so progress stays.
+    boulder: Option<Vec<(Pos, Pos)>>,
+    ice: Vec<Pos>,
+    beams: Vec<(usize, Pos, Pos)>,
+    water: Water,
+    pads: Vec<Pos>,
+    visited: Vec<Pos>,
+    correct: Vec<Pos>,
+    best: Option<Pos>,
+    last: Option<[f64; 3]>,
+    /// Ticks left to look for the jump after a teleport packet.
+    teleport: u8,
+}
+
+fn is_air(id: &str) -> bool {
+    matches!(id, "air" | "cave_air" | "void_air")
+}
+
+/// Whether looking along `yaw`/`pitch` (degrees) from `from` crosses the box
+/// within 32 blocks. Only the horizontal directions matter, as in Odin.
+fn ray_hits(from: [f64; 3], yaw: f64, pitch: f64, min: [f64; 2], max: [f64; 2]) -> bool {
+    let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+    let dir = [-yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos()];
+    let from = [from[0], from[2]];
+    let (mut near, mut far) = (0.0f64, 32.0f64);
+    for i in 0..2 {
+        if dir[i].abs() < 1e-9 {
+            if from[i] < min[i] || from[i] > max[i] {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((min[i] - from[i]) / dir[i], (max[i] - from[i]) / dir[i]);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    near <= far
+}
+
+impl Puzzles {
+    pub fn leave(&mut self) {
+        *self = Self { config: self.config, ..Default::default() };
+    }
+
+    /// The server is about to move the player.
+    pub fn teleport_packet(&mut self) {
+        self.teleport = 3;
+    }
+
+    /// Runs right after packets are handled and again after the tick, so a
+    /// teleport is seen before the player walks on.
+    pub fn follow(&mut self, at: [f64; 3], [yaw, pitch]: [f32; 2]) {
+        let previous = self.last.replace(at);
+        if self.teleport == 0 {
+            return;
+        }
+        self.teleport -= 1;
+        let jumped = previous.is_some_and(|p| (p[0] - at[0]).hypot(p[2] - at[2]) > 1.5);
+        if jumped && (at[1] - 69.5).abs() < 0.6 && self.room.is_some_and(|r| r.0 == "Teleport Maze") {
+            self.teleport = 0;
+            self.teleported(at, f64::from(yaw), f64::from(pitch));
+        }
+    }
+
+    /// Every tick while clearing. `room` is the room the player is in.
+    pub fn tick(&mut self, host: &dyn ClientHost, level: LevelRef, room: Option<(&'static str, Frame)>, ticks: u32) {
+        let entered = self.room != room;
+        self.room = room;
+        // Reading blocks once a second is plenty.
+        if entered || ticks % 20 == 0 {
+            self.read(&|p| {
+                let id = level.block_state(host, p)?.block().id(host)?;
+                Some(id.trim_start_matches("minecraft:").to_string())
+            });
+        }
+    }
+
+    fn read(&mut self, block: Blocks) {
+        let Some((name, frame)) = self.room else { return };
+        match name {
+            "Boulder" if self.boulder.is_none() => self.boulder = read_boulder(block, frame),
+            "Ice Fill" if self.ice.is_empty() => self.ice = read_ice(block, frame).unwrap_or_default(),
+            "Creeper Beams" => {
+                let lit = |p| block(p).is_some_and(|id| id == "sea_lantern");
+                self.beams = BEAMS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (i, frame.real([b[0], b[1], b[2]]), frame.real([b[3], b[4], b[5]])))
+                    .filter(|b| lit(b.1) && lit(b.2))
+                    .collect();
+            }
+            "Water Board" if !self.water.found => {
+                if let Some((pattern, slots)) = read_water(block, frame) {
+                    self.water.load(pattern, &slots);
+                }
+            }
+            "Teleport Maze" if self.pads.is_empty() => {
+                self.pads = PADS.iter().map(|&[x, z]| frame.real([x, 69, z])).collect();
+            }
+            _ => {}
+        }
+    }
+
+    fn teleported(&mut self, at: [f64; 3], yaw: f64, pitch: f64) {
+        let near = |p: &Pos| {
+            let m = draw::middle(*p);
+            (at[0] - m[0]).abs() < 1.8 && (at[2] - m[2]).abs() < 1.8
+        };
+        for &pad in self.pads.iter().filter(|p| near(p)) {
+            if !self.visited.contains(&pad) {
+                self.visited.push(pad);
+            }
+        }
+        // Each landing faces the exit, so only pads in every view stay.
+        let from = if self.correct.is_empty() { &self.pads } else { &self.correct };
+        self.correct = from
+            .iter()
+            .copied()
+            .filter(|p| {
+                let [x, _, z] = p.map(f64::from);
+                !self.visited.contains(p) && ray_hits(at, yaw, pitch, [x - 0.75, z - 0.75], [x + 1.75, z + 1.75])
+            })
+            .collect();
+        self.best = None;
+        let Some(index) = self.pads.iter().position(near).filter(|&i| i < 28) else { return };
+        let start = index / 4 * 4;
+        let turn = |p: &Pos| {
+            let m = draw::middle(*p);
+            let to = (m[2] - at[2]).atan2(m[0] - at[0]).to_degrees() - 90.0;
+            ((to - yaw + 180.0).rem_euclid(360.0) - 180.0).abs()
+        };
+        let open: Vec<Pos> =
+            self.pads[start..start + 4].iter().copied().filter(|p| !self.visited.contains(p)).collect();
+        self.best = open
+            .iter()
+            .find(|p| self.correct.contains(p))
+            .or_else(|| open.iter().min_by(|a, b| turn(a).total_cmp(&turn(b))))
+            .copied();
+    }
+
+    /// The player right-clicked a block.
+    pub fn clicked(&mut self, pos: Pos) {
+        let Some((name, frame)) = self.room else { return };
+        if name == "Boulder" {
+            if let Some(list) = &mut self.boulder {
+                list.retain(|b| b.1 != pos);
+            }
+        } else if name == "Water Board" && self.water.found {
+            if let Some(i) = LEVERS.iter().position(|l| frame.real(l.1) == pos) {
+                if i == WATER_LEVER {
+                    self.water.opened.get_or_insert_with(Instant::now);
+                }
+                self.water.clicked[i] += 1;
+            }
+        }
+    }
+
+    /// What `/odin room` reports about the current puzzle.
+    pub fn status(&self) -> Option<String> {
+        Some(match self.room?.0 {
+            "Boulder" => match &self.boulder {
+                Some(list) => format!("{} boxes left", list.len()),
+                None => "layout not recognised".into(),
+            },
+            "Ice Fill" if self.ice.is_empty() => "layout not recognised".into(),
+            "Ice Fill" => format!("path of {} points", self.ice.len()),
+            "Creeper Beams" => format!("{} lit pairs", self.beams.len()),
+            "Water Board" if !self.water.found => "layout not recognised (already started?)".into(),
+            "Water Board" => format!("{} clicks left", self.water.remaining().len()),
+            "Teleport Maze" => format!("{} pads used, {} possible", self.visited.len(), self.correct.len()),
+            _ => return None,
+        })
+    }
+
+    pub fn draw(&self, draw: &mut dyn WorldDrawContext, eye: [f64; 3]) {
+        let Some((name, frame)) = self.room else { return };
+        let c = self.config;
+        let mut lines: Vec<WorldLine> = Vec::new();
+        let hand = [eye[0], eye[1] - 0.3, eye[2]];
+        match name {
+            "Boulder" if c.boulder => {
+                for (i, &(target, button)) in self.boulder.iter().flatten().enumerate() {
+                    let color = if i == 0 { GREEN } else { GOLD };
+                    draw::cube(target, color, &mut lines);
+                    draw::tag(draw, draw::middle(button), &(i + 1).to_string());
+                }
+            }
+            "Ice Fill" if c.icefill => {
+                let up = |p: Pos| [f64::from(p[0]) + 0.5, f64::from(p[1]) + 0.1, f64::from(p[2]) + 0.5];
+                for pair in self.ice.windows(2) {
+                    draw::line(up(pair[0]), up(pair[1]), GREEN, &mut lines);
+                }
+            }
+            "Creeper Beams" if c.beams => {
+                let colors = [RED, GREEN, 0xFFFF55FF, AQUA, 0xFFFFFF55, GOLD, WHITE, draw::PURPLE];
+                for &(i, a, b) in &self.beams {
+                    let color = colors[i % colors.len()];
+                    draw::cube(a, color, &mut lines);
+                    draw::cube(b, color, &mut lines);
+                    draw::line(draw::middle(a), draw::middle(b), color, &mut lines);
+                }
+            }
+            "Water Board" if c.water => {
+                let steps = self.water.remaining();
+                for (n, &(time, i)) in steps.iter().enumerate() {
+                    let at = draw::middle(frame.real(LEVERS[i].1));
+                    let left = self.water.opened.map_or(time, |t| time - t.elapsed().as_secs_f32());
+                    let label = if left > 0.0 { format!("{left:.1}s") } else { "CLICK ME!".into() };
+                    // Stack the labels of one lever.
+                    let above = steps[..n].iter().filter(|s| s.1 == i).count() as f64;
+                    draw::tag(draw, [at[0], at[1] + 1.0 + above * 0.4, at[2]], &label);
+                    if n < 2 {
+                        let color = if n == 0 { GREEN } else { GOLD };
+                        draw::cube(frame.real(LEVERS[i].1), color, &mut lines);
+                        if n == 0 {
+                            draw::line(hand, at, color, &mut lines);
+                        }
+                    }
+                }
+            }
+            "Teleport Maze" if c.tpmaze => {
+                for pad in &self.pads {
+                    let color = match () {
+                        () if self.correct.contains(pad) && self.correct.len() == 1 => GREEN,
+                        () if self.correct.contains(pad) => GOLD,
+                        () if self.visited.contains(pad) => RED,
+                        () => continue,
+                    };
+                    draw::cube(*pad, color, &mut lines);
+                }
+                if let Some(best) = self.best {
+                    draw::line(hand, draw::middle(best), AQUA, &mut lines);
+                }
+            }
+            _ => {}
+        }
+        if !lines.is_empty() {
+            let _ = draw.lines(&lines);
+        }
+    }
+}
+
+fn read_boulder(block: Blocks, frame: Frame) -> Option<Vec<(Pos, Pos)>> {
+    let mut layout = String::new();
+    for z in [24, 21, 18, 15, 12, 9] {
+        for x in [24, 21, 18, 15, 12, 9, 6] {
+            layout.push(if is_air(&block(frame.real([x, 66, z]))?) { '0' } else { '1' });
+        }
+    }
+    let (_, steps) = BOULDER.iter().find(|b| b.0 == layout)?;
+    Some(steps.iter().map(|s| (frame.real([s[0], 65, s[1]]), frame.real([s[2], 65, s[3]]))).collect())
+}
+
+/// The whole path, or nothing until all three floors are recognised.
+fn read_ice(block: Blocks, frame: Frame) -> Option<Vec<Pos>> {
+    let air = |p: Pos| block(frame.real(p)).map(|id| is_air(&id));
+    let mut path = Vec::new();
+    for floor in 0..3 {
+        let layout =
+            ICE_ID[floor].iter().position(|[a, b]| air(*a) == Some(true) && air(*b) == Some(false))?;
+        path.extend(ICE_EASY[floor][layout].iter().map(|&p| frame.real(p)));
+    }
+    Some(path)
+}
+
+/// The board pattern and which three wool gates are shut.
+fn read_water(block: Blocks, frame: Frame) -> Option<(u8, String)> {
+    let mut slots = String::new();
+    // Purple, orange, blue, green, red.
+    for (i, z) in [19, 18, 17, 16, 15].into_iter().enumerate() {
+        if !is_air(&block(frame.real([15, 56, z]))?) {
+            slots += &i.to_string();
+        }
+    }
+    let is = |p: Pos, wanted: &str| block(frame.real(p)).is_some_and(|id| id == wanted);
+    let pattern = if is([14, 77, 27], "terracotta") {
+        0
+    } else if is([16, 78, 27], "emerald_block") {
+        1
+    } else if is([14, 78, 27], "diamond_block") {
+        2
+    } else if is([14, 78, 27], "quartz_block") {
+        3
+    } else {
+        return None;
+    };
+    (slots.len() == 3).then_some((pattern, slots))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::Rotation::*;
+    use std::collections::HashMap;
+
+    const FRAMES: [Frame; 4] = [
+        Frame { rotation: North, clay: [-138, -138] },
+        Frame { rotation: South, clay: [-168, -168] },
+        Frame { rotation: West, clay: [-138, -168] },
+        Frame { rotation: East, clay: [-168, -138] },
+    ];
+
+    /// Builds a room from room coordinates, turned by `frame`, and enters it.
+    fn enter(name: &'static str, frame: Frame, room: &[(Pos, &str)]) -> Puzzles {
+        let world: HashMap<Pos, String> = room.iter().map(|(p, id)| (frame.real(*p), id.to_string())).collect();
+        let mut p = Puzzles { room: Some((name, frame)), ..Default::default() };
+        p.read(&|at| Some(world.get(&at).cloned().unwrap_or_else(|| "air".into())));
+        p
+    }
+
+    #[test]
+    fn every_boulder_layout_in_every_facing() {
+        for frame in FRAMES {
+            for (layout, steps) in BOULDER {
+                let mut spots = Vec::new();
+                for z in [24, 21, 18, 15, 12, 9] {
+                    for x in [24, 21, 18, 15, 12, 9, 6] {
+                        spots.push([x, 66, z]);
+                    }
+                }
+                assert_eq!(layout.len(), spots.len());
+                let room: Vec<(Pos, &str)> =
+                    spots.into_iter().zip(layout.chars()).filter(|s| s.1 == '1').map(|s| (s.0, "birch_planks")).collect();
+                let mut p = enter("Boulder", frame, &room);
+                assert_eq!(p.boulder.as_ref().map(Vec::len), Some(steps.len()), "{layout}");
+                for s in steps.iter() {
+                    p.clicked(frame.real([s[2], 65, s[3]]));
+                }
+                assert_eq!(p.boulder.as_deref(), Some(&[][..]));
+            }
+        }
+    }
+
+    /// Every block a path passes over.
+    fn walk(path: &[Pos]) -> Vec<Pos> {
+        let mut out = vec![path[0]];
+        for leg in path.windows(2) {
+            let d: [i32; 3] = std::array::from_fn(|i| leg[1][i] - leg[0][i]);
+            assert!(d[0] == 0 || d[2] == 0, "not walkable: {leg:?}");
+            for n in 1..=d[0].abs().max(d[2].abs()) {
+                let last = leg[0];
+                out.push([last[0] + d[0].signum() * n, last[1], last[2] + d[2].signum() * n]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_ice_floor_in_every_facing() {
+        // Everything on a floor that a layout's path avoids is an obstacle.
+        let solid = |floor: usize, layout: usize| -> Vec<(Pos, &'static str)> {
+            let own = walk(ICE_EASY[floor][layout]);
+            let all = ICE_EASY[floor].iter().flat_map(|p| walk(p));
+            all.filter(|p| !own.contains(p)).map(|p| (p, "polished_andesite")).collect()
+        };
+        for frame in FRAMES {
+            for floor in 0..3 {
+                assert_eq!(ICE_ID[floor].len(), ICE_EASY[floor].len());
+                for layout in 0..ICE_ID[floor].len() {
+                    let path = walk(ICE_EASY[floor][layout]);
+                    // Stepping on melted ice fails the puzzle.
+                    assert!(path.iter().enumerate().all(|(i, p)| !path[..i].contains(p)));
+                    // The other floors use their first layout.
+                    let pick = |f: usize| if f == floor { layout } else { 0 };
+                    let room: Vec<_> = (0..3).flat_map(|f| solid(f, pick(f))).collect();
+                    let want: Vec<Pos> =
+                        (0..3).flat_map(|f| ICE_EASY[f][pick(f)].iter().map(|&q| frame.real(q))).collect();
+                    assert_eq!(enter("Ice Fill", frame, &room).ice, want, "floor {floor} layout {layout}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn beams_follow_the_lanterns() {
+        for frame in FRAMES {
+            let all: Vec<(Pos, &str)> = BEAMS
+                .iter()
+                .flat_map(|b| [([b[0], b[1], b[2]], "sea_lantern"), ([b[3], b[4], b[5]], "sea_lantern")])
+                .collect();
+            assert_eq!(enter("Creeper Beams", frame, &all).beams.len(), BEAMS.len());
+            // A shot lantern turns to prismarine and its pair goes away.
+            let mut shot = all.clone();
+            shot[0].1 = "prismarine";
+            assert_eq!(enter("Creeper Beams", frame, &shot).beams.len(), BEAMS.len() - 1);
+        }
+    }
+
+    #[test]
+    fn every_water_board_in_every_facing() {
+        let marks = [([14, 77, 27], "terracotta"), ([16, 78, 27], "emerald_block"), ([14, 78, 27], "diamond_block"), ([14, 78, 27], "quartz_block")];
+        assert_eq!(WATER.len(), 40);
+        for frame in FRAMES {
+            for (pattern, slots, levers) in WATER {
+                let mut room = vec![marks[*pattern as usize]];
+                for c in slots.chars() {
+                    room.push(([15, 56, 19 - c.to_digit(10).unwrap() as i32], "white_wool"));
+                }
+                let mut p = enter("Water Board", frame, &room);
+                let total: usize = levers.iter().map(|l| l.1.len()).sum();
+                let steps = p.water.remaining();
+                assert_eq!(steps.len(), total, "pattern {pattern} {slots}");
+                assert!(steps.windows(2).all(|s| s[0].0 <= s[1].0));
+                for (_, lever) in steps {
+                    p.clicked(frame.real(LEVERS[lever].1));
+                }
+                assert!(p.water.remaining().is_empty());
+                assert!(p.water.opened.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn maze_narrows_to_the_exit_in_every_facing() {
+        for frame in FRAMES {
+            let mut p = enter("Teleport Maze", frame, &[]);
+            let exit = draw::middle(frame.real([26, 69, 6]));
+            // Land on two pads, each time looking at the exit pad, while walking.
+            for [x, z] in [[4, 12], [10, 28]] {
+                p.follow([exit[0], 69.5, exit[2]], [0.0, 0.0]);
+                let mut at = draw::middle(frame.real([x, 69, z]));
+                at[1] = 69.5;
+                at[0] += 0.13;
+                let yaw = (exit[2] - at[2]).atan2(exit[0] - at[0]).to_degrees() - 90.0;
+                p.teleport_packet();
+                p.follow(at, [yaw as f32, 0.0]);
+            }
+            assert_eq!(p.visited.len(), 2);
+            assert!(p.correct.contains(&frame.real([26, 69, 6])), "{frame:?}");
+            assert!(p.correct.len() <= 3, "{:?}", p.correct);
+            let best = p.best.unwrap();
+            assert!(p.pads[8..12].contains(&best) && !p.visited.contains(&best));
+        }
+    }
+}

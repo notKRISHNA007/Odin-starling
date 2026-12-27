@@ -1,0 +1,120 @@
+# Odin Port: To-Do (Starling 0.9.3)
+
+Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
+Features in later phases still need their Sunrise hooks checked, so the order may change.
+
+Current build: 0.9.0
+
+## Next: test 0.9.0 on the phone
+0.8.1 was tested: everything worked except the Quiz solver.
+0.9.0 passes its automatic tests, but has not been played yet. If something is wrong, stand in that
+room, type `/odin room` and send the reply.
+- [ ] It compiles in Starling and the game starts
+- [ ] **Quiz**: the right button gets a green box and beam, and an alert names the answer
+- [ ] `/odin room` names the room you are in (try several rooms, and big ones)
+- [ ] Map box: rooms, doors and your dot are in the right place
+- [ ] Boulder: numbered boxes, the green one first; a box goes away when its button is clicked
+- [ ] Ice Fill: green path on all three floors
+- [ ] Creeper Beams: coloured pairs, a pair goes away when shot
+- [ ] Water Board: lever countdowns (stand in the room before anyone starts it)
+- [ ] Teleport Maze: gold pads narrow down to one green pad
+- [ ] Blaze: numbers in shooting order, 1 is next
+- [ ] Three Weirdos still works
+- [ ] F7/M7: Arrow Align numbers, terminal count, gate and core alerts
+- [ ] F4/M4: Spirit Bear count and timer
+- [ ] M7: dragon spawn alert, timer and health; relic cauldron beam
+- [ ] Blood Camp: boxes where mobs stop, "Kill Mobs" alert, no boxes on pets
+- [ ] Secret waypoints: click a secret, `/odin secret add chest`, and check it is there next run
+
+## Phase 0: Foundation
+- [x] Project files, `.smod` package
+- [x] Location detection (area, zone, floor, lobby, slayer)
+- [x] HUD boxes and `/odin` commands
+- [x] Fix: zone was empty (Hypixel's custom icon)
+- [x] Move boxes by touch (0.7.0 box editor, replaces the 0.3.1 chat buttons)
+- [x] **Test:** compile works and the game starts
+- [x] **Test:** `/odin where` in Hub, a mining island, a dungeon and a slayer quest
+
+## Phase 1: Simple HUDs and chat (built in 0.2.0, tested)
+- [x] Player display (health, defense, mana from the action bar)
+- [x] Performance HUD (FPS, ping when the server reports one)
+- [x] Quiver display
+- [x] Spring Boots height
+- [x] Ragnarock alert
+- [x] Splits and personal bests
+- [x] Tap-to-toggle chat menu (`/odin`, replaced by the 0.7.0 touch menu)
+- [ ] Hide the action bar's own numbers
+- [ ] Spring Boots landing box
+- [ ] TPS
+- [x] **Test:** values match the game, boxes don't cover touch buttons
+
+## Phase 2: Dungeon basics (built in 0.3.0, tested)
+- [x] Dungeon state (floor, boss, team, class)
+- [x] Map info (secrets, crypts, score, `/odin paul`)
+- [x] Blessings, room secrets, puzzle list
+- [x] Invincibility timers, boss tick timers
+- [x] Terminal times, end-of-run summary
+- [x] Terracotta timer (0.5.0)
+- [x] Mimic kill detection (0.5.0, faster in 0.6.0)
+- [ ] Per-player secret counts (needs Hypixel web API: not planned)
+- [x] **Test:** full runs on a low floor, then F7 (terracotta and mimic came later, still to confirm)
+
+## Phase 3: World markers (tested in 0.8.1)
+- [x] Temporary (party chat) and saved waypoints
+- [x] Starred mob boxes
+- [x] Door and key highlights, key spawn alert
+- [x] Etherwarp target preview
+- [x] Secret clicked highlight
+- [x] **Test:** everything works, fairy room door included
+
+## Phase 4: Puzzle and boss solvers (display only, finished in 0.9.0, needs testing)
+- [x] Terminal solver (highlights only, you do the clicking) - tested
+- [x] Simon Says - tested
+- [x] Arrows Device (marked and target blocks) - tested
+- [x] Livid - tested
+- [x] Three Weirdos - tested
+- [x] Quiz (0.9.0 fix: reads the answers from chat, as Odin does)
+- [x] Blaze, full order (0.9.0)
+- [x] Boulder, Ice Fill, Creeper Beams, Water Board, Teleport Maze (0.9.0)
+- [x] Arrow Align (0.9.0)
+- [x] Terminal status, alerts and sound (0.9.0)
+- [x] Spirit Bear, Wither Dragons, King Relics, Blood Camp (0.9.0)
+- [ ] **Test:** list above
+- Not made: Tic Tac Toe and Ice Path (Odin has no solver for them)
+- Left out for now: Arrows Device aim spots, Quiz countdown, optimized Water and Ice Fill routes,
+  custom terminal titles and click sounds, dragon priority and spray messages, puzzle and relic best
+  times, Arrow Align click blocking (it changes your clicks, so it belongs under Parked)
+
+## Phase 5: Dungeon map and secret waypoints (built in 0.9.0, needs testing)
+- [x] Room scanning: names and facing of all 140 rooms Odin knows
+- [x] Dungeon map box (rooms you have been near; Starling cannot read the map item, so no checkmarks,
+  teammates or far rooms)
+- [x] Secret waypoints per room (`/odin secret add [label] | remove | clear`)
+- [x] Import an Odin waypoint pack (`/odin secret import`, file `odin_waypoints.json`)
+- [ ] **Test:** every room facing, map accuracy
+
+## Phase 6: Extras
+- [x] Tap-to-toggle menu screen (0.7.0, tested)
+- [ ] Party finder info, dungeon queue, Croesus helper
+- [ ] Breaker display, room clear alert, extra end-of-run stats
+- [ ] Gyro Wand area and cooldown, mage beam look
+- [ ] Camera, hide players, player size, render optimizer
+- [ ] Custom name replacer
+- [ ] Terminal simulator
+- [ ] **Test:** nothing breaks earlier phases
+
+## Phase 7: Kuudra (last) (only splits exist so far)
+- [ ] Kuudra info and tracker
+- [ ] Supply, build and pearl helpers
+- [ ] Fresh tools, No Pre, Vesuvius
+- [ ] Remove perks, misc Nether features
+- [ ] **Test:** each tier you play
+
+## Parked: check Hypixel rules first (ban risk)
+These send inputs, chat or clicks for you, or change how you click.
+- Auto Sprint
+- Command, pet, wardrobe and loadout keybinds, slot binds
+- Chat commands and auto messages (melody message)
+- Custom terminal GUI, leap menu
+- No Cursor Reset
+- Note: the mimic party message (0.6.0) is already built and sends chat for you. Off by default.
