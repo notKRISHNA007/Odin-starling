@@ -2,6 +2,43 @@
 
 Newest first.
 
+## 0.9.5
+
+not yet play-tested. New:
+
+- HUD: boxes stack in columns and close up when empty. Snapping, docking and Undo in the editor.
+  Up to three alerts at once. New boxes for speed, effective health, overflow mana and vitality, and
+  health and mana bars. 6 colours, 3 backgrounds and 3 text sizes.
+- Menu: every tab is the same size. Solve switches are in groups, and each switch has a help line.
+  New Kuudra and Party tabs.
+- Low-risk mode (World tab) turns off everything most likely to break Hypixel's rules.
+- Held item size, 30 to 150% (More tab, `/odin item <30-150>`, `/odin item reset`).
+- More tab: hide vanilla hearts, armour, food and XP bars.
+- Map shows the direction you face and the room's secrets.
+- Prices are built into the mod, with their date. `/odin prices update` loads a newer
+  `odin_prices.json`, and the newer of the two is used.
+- Kuudra: health box and tag (Kuudra is found by its size), supply, build and pearl helpers,
+  Fresh timers, a missing pre alert, reward chest profit, Vesuvius colours, a perk menu that dims
+  unused perks, and a run tracker (off by default).
+- Dungeons: route points of route packs load (run `/odin secret import` again for old imports),
+  trapped chests, a secret chime, a leap helper, a server lag lost line, hiding of mob names, and
+  Melody practice in `/odin sim melody`.
+- Party tab, both masters off by default: party messages, replies to party chat commands, auto
+  requeue, auto kick (by minimum level, a second player of the same class, or a player kicked
+  before), leader commands (!warp, !kick, !allinvite, !f1 to !t5, !pt, !promote, !demote, !reinv,
+  !kickoffline), !boop, !invite, and extra stats at the end of a run.
+- `/odin coords [text]` sends your coordinates to party chat. `/odin stop` cancels a waiting requeue.
+
+Fixed:
+
+- Dragging in the editor no longer loses the box when it is near the bottom of the screen.
+- Dead zones at the edges of the screen are gone.
+- One tap can no longer delete a waypoint.
+- Saving no longer stutters.
+- Croesus cost is no longer read as 0.
+- An empty custom name no longer hides your own name.
+- Alerts no longer replace each other.
+
 ## 0.9.4
 
 not yet play-tested. New, all display only:
