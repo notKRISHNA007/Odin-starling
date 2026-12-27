@@ -67,7 +67,7 @@ use mod_api::{
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientStoppingEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
     ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay, ScreenClosingEvent,
-    InteractionKeyMappingTriggeredEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    InteractionKeyMappingTriggeredEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenRenderPreEvent, ScreenInitPostEvent,
 };
 use std::path::PathBuf;
 use std::collections::HashSet;
@@ -78,7 +78,7 @@ use ui::{Ui, prefixed};
 
 const SAVE_FILE: &str = "odin_port.txt";
 /// The Solve tab: switch name and label. The first seven are the solvers' own.
-const SOLVE: [(&str, &str); 39] = [
+const SOLVE: [(&str, &str); 40] = [
     ("terminals", "Terminals"),
     ("simon", "Simon Says"),
     ("sharp", "Sharp Shooter"),
@@ -114,6 +114,7 @@ const SOLVE: [(&str, &str); 39] = [
     ("quiz-timer", "Quiz countdown"),
     ("aim", "Shooter aim spots"),
     ("inactive", "Unfinished terminals"),
+    ("term-gui", "Terminal look: Custom"),
     ("block-terms", "Block wrong terminal clicks"),
     ("block-align", "Block wrong Arrow Align clicks"),
     ("block-simon", "Block wrong Simon Says clicks"),
@@ -121,7 +122,8 @@ const SOLVE: [(&str, &str); 39] = [
 ];
 /// What low-risk mode switches off: the features most likely to break
 /// Hypixel's rules.
-const RISKY: [Action; 44] = [
+const RISKY: [Action; 45] = [
+    Action::Solver("term-gui"),
     Action::Solver("block-terms"),
     Action::Solver("block-align"),
     Action::Solver("block-simon"),
@@ -170,7 +172,7 @@ const RISKY: [Action; 44] = [
 /// The Solve tab's groups, by switch name.
 const GROUPS: [(&str, &[&str]); 5] = [
     ("Puzzles", &["weirdos", "quiz", "blaze", "boulder", "icefill", "beams", "water", "tpmaze", "tictactoe", "icepath", "water-opt", "ice-opt", "quiz-timer"]),
-    ("Floor 7", &["terminals", "simon", "sharp", "align", "dragons", "relics", "terms", "lag-lost", "aim", "inactive", "block-terms", "block-align", "block-simon", "block-start"]),
+    ("Floor 7", &["terminals", "simon", "sharp", "align", "dragons", "relics", "terms", "lag-lost", "aim", "inactive", "term-gui", "block-terms", "block-align", "block-simon", "block-start"]),
     ("Other bosses", &["livid", "bear", "camp"]),
     ("Secrets", &["waypoints", "route", "trapped", "chime"]),
     ("Other", &["croesus", "gyro", "beam", "leap", "plain-names"]),
@@ -430,8 +432,15 @@ impl State {
                 for (title, names) in GROUPS {
                     rows.push(Row { label: title.into(), heading: true, ..Row::default() });
                     for (name, label) in names.iter().filter_map(|n| SOLVE.iter().find(|s| s.0 == *n)) {
-                        rows.push(switch(label, self.solver_on(name), Action::Solver(name)));
                         let c = self.termui.config;
+                        let label = if *name == "term-gui" && !c.term_gui { "Terminal look: Overlay" } else { label };
+                        rows.push(switch(label, self.solver_on(name), Action::Solver(name)));
+                        if *name == "term-gui" {
+                            let size = usize::from(c.size);
+                            let down = (size > 0).then_some(Action::TermSize(false));
+                            let up = (size + 1 < clicks::SIZES.len()).then_some(Action::TermSize(true));
+                            rows.push(stepper("Terminal size", clicks::SIZES[size].0.into(), down, up));
+                        }
                         if *name == "block-start" && c.block_start {
                             let down = (c.starts > 1).then_some(Action::StartClicks(false));
                             let up = (c.starts < 10).then_some(Action::StartClicks(true));
@@ -556,7 +565,8 @@ impl State {
             let label = selected.map(|(name, _)| menu::label(name));
             self.menu.editor(size, label, low, self.ui.can_undo());
         } else if self.sim.active {
-            let (panel, buttons) = self.sim.layout(size);
+            let c = self.termui.config;
+            let (panel, buttons) = self.sim.layout(size, c.term_gui.then(|| c.cell()));
             self.menu.show(panel, buttons);
         } else {
             let rows = self.rows();
@@ -648,6 +658,10 @@ impl State {
             }
             Action::Undo => self.ui.undo(),
             Action::Idle => {}
+            Action::TermSize(up) => {
+                self.termui.config.step_size(up);
+                self.dirty = true;
+            }
             Action::StartClicks(up) => {
                 self.termui.config.step(up);
                 self.dirty = true;
@@ -696,6 +710,7 @@ impl State {
         let (p, b) = (&mut self.puzzles.config, &mut self.boss.config);
         let c = &mut self.termui.config;
         Some(match name {
+            "term-gui" => &mut c.term_gui,
             "block-terms" => &mut c.block_terms,
             "block-align" => &mut c.block_align,
             "block-simon" => &mut c.block_simon,
@@ -734,6 +749,7 @@ impl State {
         let (p, b) = (self.puzzles.config, self.boss.config);
         let c = self.termui.config;
         match name {
+            "term-gui" => c.term_gui,
             "block-terms" => c.block_terms,
             "block-align" => c.block_align,
             "block-simon" => c.block_simon,
@@ -1471,6 +1487,12 @@ impl State {
 }
 
 /// A panic elsewhere must not disable the whole mod.
+/// The terminal a screen's title names, and the title as read.
+fn terminal_of(title: Option<&mod_api::Text>) -> Option<(terminals::Kind, String)> {
+    let title = text::strip_codes(&text::raw(title?));
+    Some((terminals::kind(&title)?, title))
+}
+
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -1507,6 +1529,7 @@ struct OdinPort {
     counting: AtomicBool,
     /// A terminal screen or a right click in the world may need judging.
     term_screen: AtomicBool,
+    term_custom: AtomicBool,
     judging: AtomicBool,
     /// The own entity id while player size is on, else `NO_ID`. Kept outside
     /// the lock: the model hook runs for every model drawn.
@@ -1764,6 +1787,7 @@ impl Hooks for OdinPort {
         self.counting.store(count, Ordering::Relaxed);
         let c = s.termui.config;
         self.term_screen.store(c.block_terms, Ordering::Relaxed);
+        self.term_custom.store(c.term_gui, Ordering::Relaxed);
         self.judging.store(c.block_align || c.block_simon || c.block_start, Ordering::Relaxed);
         s.announce.at = host
             .local_player()
@@ -2356,6 +2380,30 @@ impl Hooks for OdinPort {
         }
     }
 
+    fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+        if !self.term_custom.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some((kind, title)) = terminal_of(event.screen.title) {
+            termui::mount_early(&self.state, &mut *event.widgets, &title, kind);
+        }
+    }
+    fn screen_render_pre(&self, host: &dyn ClientHost, event: &mut ScreenRenderPreEvent<'_>) -> Flow {
+        if !self.term_custom.load(Ordering::Relaxed) {
+            return Flow::Continue;
+        }
+        let terminal = terminal_of(event.screen.title);
+        let mut s = lock(&self.state);
+        let Some((kind, title)) = terminal else {
+            s.termui.not_a_terminal();
+            return Flow::Continue;
+        };
+        // The panel is drawn after the screen, in the post hook.
+        if s.term_custom(host, &title, &kind, event.draw.size()) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
     fn screen_mouse_button_pressed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
         if self.term_screen.load(Ordering::Relaxed) && lock(&self.state).term_press(host, event.screen.mouse, event.button) {
             return Flow::Cancel;
@@ -2409,12 +2457,16 @@ impl Hooks for OdinPort {
             }
             if let Some(kind) = terminals::kind(&title) {
                 let mut s = lock(&self.state);
-                s.term_watch(host, &title, &kind);
+                if s.termui.drawn() {
+                    s.termui.draw(&mut *event.draw);
+                } else {
+                    s.term_watch(host, &title, &kind);
+                }
                 let goldor = s.location.island == Island::Dungeon && s.dungeon.in_boss && s.dungeon.floor_number() == 7;
                 if kind == terminals::Kind::Melody && goldor && (s.announce.live("a-melody") || s.announce.live("a-melody-at")) {
                     s.announce.melody(melody_row(host), Instant::now());
                 }
-                if s.location.island == Island::Dungeon && s.solvers.config.terminals {
+                if s.location.island == Island::Dungeon && s.solvers.config.terminals && !s.termui.drawn() {
                     let State { solvers, term_cache, .. } = &mut *s;
                     mark_terminal(host, &title, &kind, term_cache, &mut solvers.rubix, &mut *event.draw);
                 }
@@ -2657,7 +2709,7 @@ mod tests {
             // The mage beam starts off, as its particles stay, and so do
             // the lag line and hidden names.
             let was = s.solver_on(name);
-            let off = ["beam", "lag-lost", "plain-names", "water-opt", "ice-opt", "aim", "inactive", "block-terms", "block-align", "block-simon", "block-start"];
+            let off = ["beam", "lag-lost", "plain-names", "water-opt", "ice-opt", "aim", "inactive", "term-gui", "block-terms", "block-align", "block-simon", "block-start"];
             assert_eq!(was, !off.contains(&name), "{name}");
             *s.flag(name).unwrap() = !was;
             assert_eq!(s.solver_on(name), !was, "{name}");

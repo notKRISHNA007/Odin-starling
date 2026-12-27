@@ -112,6 +112,32 @@ const DIM: u32 = 0x8000A0A0;
 const RED: u32 = 0xB0C83232;
 
 /// `goal` keeps the Rubix target colour between frames.
+/// Rubix by left clicks alone: the colour that takes the fewest, and how
+/// many each pane needs.
+pub fn solve_left(slots: &[Stack], goal: &mut Option<usize>) -> Vec<Mark> {
+    let panes: Vec<(usize, usize)> = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let color = s.id.strip_suffix("_stained_glass_pane")?;
+            Some((i, RUBIX.iter().position(|c| *c == color)?))
+        })
+        .collect();
+    if panes.len() < 9 {
+        return Vec::new();
+    }
+    let clicks = |to: usize, from: usize| (to + 5 - from) % 5;
+    let target = *goal
+        .get_or_insert_with(|| (0..5).min_by_key(|&g| panes.iter().map(|p| clicks(g, p.1)).sum::<usize>()).unwrap_or(0));
+    panes
+        .into_iter()
+        .filter_map(|(i, color)| {
+            let n = clicks(target, color);
+            (n != 0).then(|| (i, GREEN, Some(n.to_string())))
+        })
+        .collect()
+}
+
 pub fn solve(kind: &Kind, slots: &[Stack], goal: &mut Option<usize>) -> Vec<Mark> {
     let found = |test: &dyn Fn(&Stack) -> bool| -> Vec<Mark> {
         (0..slots.len()).filter(|&i| test(&slots[i])).map(|i| (i, GREEN, None)).collect()

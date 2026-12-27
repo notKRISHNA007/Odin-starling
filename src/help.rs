@@ -78,6 +78,7 @@ const HELP: &[(&str, &str)] = &[
     ("quiz-timer", "Counts down to Oruo's next question. Uses Boss timers."),
     ("aim", "Where to aim at Sharp Shooter to hit two targets."),
     ("inactive", "Boxes on F7 terminals, devices and levers not done."),
+    ("term-gui", "F7 terminals as big squares. A wrong square does nothing, by touch too."),
     ("block-terms", "Drops wrong terminal taps and too-early last ones. Touch may miss some."),
     ("block-align", "Drops a click on an arrow that is already right. Sneak to click anyway."),
     ("block-simon", "Drops a press on the wrong Simon Says button. Sneak to press anyway."),
