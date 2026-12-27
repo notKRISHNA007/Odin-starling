@@ -6,6 +6,7 @@ use crate::text::{raw, strip_codes};
 use mod_api::{BlockState, ClientHost, EntityRef, LevelRef};
 use mod_api::WorldDrawContext;
 use std::ops::ControlFlow;
+use std::time::{Duration, Instant};
 
 type Pos = [i32; 3];
 
@@ -59,6 +60,18 @@ pub struct Solvers {
     /// Three Weirdos chests and whether each holds the reward.
     chests: Vec<(Pos, bool)>,
     answers: Vec<String>,
+    /// The current question as seen in chat, known or not.
+    question: Option<String>,
+    /// The last line that was no question, in case the next one wraps from it.
+    lead: String,
+    /// The ⓐ ⓑ ⓒ texts seen for this question, and when the last one came.
+    options: [Option<String>; 3],
+    options_at: Option<Instant>,
+    /// Oruo has spoken, so lines ending in "?" may be questions.
+    asking: bool,
+    reported: bool,
+    /// The last question nothing matched, for `/odin room`.
+    unmatched: Option<String>,
     quiz_marks: Vec<[f64; 3]>,
     /// The right button: 0, 1 or 2 for ⓐ, ⓑ, ⓒ.
     correct: Option<usize>,
@@ -126,6 +139,28 @@ impl Simon {
             }
         }
     }
+}
+
+/// Single spaces and plain apostrophes.
+fn tidy(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").replace(['’', '‘'], "'")
+}
+
+/// The letter and text of an answer line.
+fn option(line: &str) -> Option<(usize, &str)> {
+    let (at, i) = LETTERS.iter().enumerate().find_map(|(i, &c)| line.find(c).map(|at| (at, i)))?;
+    Some((i, line[at + LETTERS[i].len_utf8()..].trim()))
+}
+
+/// The answers to a question in this line.
+fn known(line: &str) -> Option<Vec<String>> {
+    let line = tidy(line).to_ascii_lowercase();
+    if line.contains("what skyblock year is it?") {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        return Some(vec![format!("Year {}", now.saturating_sub(1_560_276_000) / 446_400 + 1)]);
+    }
+    let (_, answers) = ANSWERS.iter().find(|a| line.contains(&tidy(a.0).to_ascii_lowercase()))?;
+    Some(answers.iter().map(|a| a.to_string()).collect())
 }
 
 fn id_of(host: &dyn ClientHost, state: BlockState) -> String {
@@ -275,7 +310,7 @@ impl Solvers {
                 // The blaze room is tall.
                 let reach = if self.room.is_some_and(|r| r.0.ends_with(" Blaze")) { 64.0 } else { 24.0 };
                 for (entity, name) in around(host, level, at, reach) {
-                    if self.right_option(&name).is_some() {
+                    if option(&name).is_some_and(|(_, text)| self.right(text)) {
                         self.quiz_marks.extend(entity.position(host));
                     }
                     if let Some(hp) = blaze_health(&name) {
@@ -308,46 +343,117 @@ impl Solvers {
                 }
             }
         }
-        self.quiz(message)
+        self.quiz(message, Instant::now())
     }
 
-    /// Reads Oruo's questions and the ⓐ ⓑ ⓒ answer lines from chat, as Odin does.
-    fn quiz(&mut self, message: &str) -> Option<String> {
+    /// Reads Oruo's questions and the ⓐ ⓑ ⓒ answer lines from chat, as Odin
+    /// does, in whichever order they come.
+    fn quiz(&mut self, message: &str, now: Instant) -> Option<String> {
         let mut alert = None;
         for line in message.lines().map(str::trim) {
-            if line.starts_with("[STATUE] Oruo the Omniscient: ") && line.ends_with("correctly!") {
-                self.answers.clear();
-                self.correct = None;
-                self.quiz_marks.clear();
-                continue;
+            if line.starts_with("[STATUE] Oruo the Omniscient: ") {
+                self.asking = true;
+                if line.ends_with("correctly!") {
+                    self.clear_question();
+                    continue;
+                }
             }
-            if line == "What SkyBlock year is it?" {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                self.answers = vec![format!("Year {}", now.saturating_sub(1_560_276_000) / 446_400 + 1)];
-                self.correct = None;
-            } else if let Some((_, answers)) = ANSWERS.iter().find(|a| line.contains(a.0)) {
-                self.answers = answers.iter().map(|a| a.to_string()).collect();
-                self.correct = None;
+            if line.starts_with(LETTERS) {
+                if let Some((i, text)) = option(line) {
+                    self.add_option(i, tidy(text), now);
+                }
+            } else {
+                self.read_question(line, now);
             }
-            if let Some((i, option)) = self.right_option(line) {
-                self.correct = Some(i);
-                if self.config.quiz {
-                    alert = Some(format!("Quiz: {} {option}", LETTERS[i]));
+            if self.correct.is_none() {
+                self.correct = self.options.iter().position(|o| o.as_deref().is_some_and(|o| self.right(o)));
+                if let Some(i) = self.correct.filter(|_| self.config.quiz) {
+                    let text = self.options[i].as_deref().unwrap_or_default();
+                    alert = Some(format!("Quiz: {} {text}", LETTERS[i]));
                 }
             }
         }
         alert
     }
 
-    /// The letter and text of an answer line, if it is a right one.
-    fn right_option<'a>(&self, line: &'a str) -> Option<(usize, &'a str)> {
-        let (at, i) = LETTERS.iter().enumerate().find_map(|(i, &c)| line.find(c).map(|at| (at, i)))?;
-        let option = line[at + LETTERS[i].len_utf8()..].trim();
-        // Whole words only, so "15 Fairy Souls" does not pass for "5 Fairy Souls".
-        let right = |a: &String| {
-            option.strip_suffix(a.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with(' '))
-        };
-        self.answers.iter().any(right).then_some((i, option))
+    fn read_question(&mut self, line: &str, now: Instant) {
+        // Chat from players has a colon; Oruo's questions do not.
+        if line.is_empty() || (line.contains(": ") && !line.starts_with("[STATUE]")) {
+            return;
+        }
+        let joined = format!("{} {line}", self.lead);
+        let found = known(line).or_else(|| known(&joined));
+        let unknown = found.is_none();
+        let asked = line.ends_with('?')
+            && !line.contains(':')
+            && (self.asking || self.room.is_some_and(|r| r.0 == "Quiz"));
+        if unknown && !asked {
+            if !line.contains(['#', ':']) {
+                self.lead = line.into();
+            }
+            return;
+        }
+        let seen = self.options.iter().any(Option::is_some);
+        // An unknown line right after a known question is the rest of it.
+        if unknown && !seen && !self.answers.is_empty() {
+            return;
+        }
+        // Options from an earlier question must not meet this one.
+        let old = self.options_at.is_some_and(|at| now.duration_since(at) > Duration::from_secs(2));
+        let text = tidy(if unknown { &joined } else { line });
+        if self.question.is_some() || old {
+            self.clear_question();
+        }
+        self.lead.clear();
+        self.question = Some(text);
+        self.answers = found.unwrap_or_default();
+    }
+
+    fn add_option(&mut self, i: usize, text: String, now: Instant) {
+        // A letter coming round again with other text is a new question.
+        if self.options[i].as_ref().is_some_and(|old| *old != text) {
+            self.clear_question();
+        }
+        self.options[i] = Some(text);
+        self.options_at = Some(now);
+    }
+
+    fn clear_question(&mut self) {
+        self.answers.clear();
+        self.question = None;
+        self.lead.clear();
+        self.options = Default::default();
+        self.options_at = None;
+        self.correct = None;
+        self.reported = false;
+        self.quiz_marks.clear();
+    }
+
+    /// Whole words only, so "15 Fairy Souls" does not pass for "5 Fairy Souls".
+    fn right(&self, option: &str) -> bool {
+        let option = tidy(option).to_ascii_lowercase();
+        self.answers.iter().any(|a| {
+            let a = tidy(a).to_ascii_lowercase();
+            option.strip_suffix(&a).is_some_and(|rest| rest.is_empty() || rest.ends_with(' '))
+        })
+    }
+
+    /// Says once that a whole question matched nothing, so it can be reported.
+    /// Waits a moment, in case the question line is still to come.
+    pub fn quiz_report(&mut self, now: Instant) -> Option<String> {
+        if !self.config.quiz || self.reported || self.correct.is_some() {
+            return None;
+        }
+        if now.duration_since(self.options_at?) < Duration::from_secs(1) {
+            return None;
+        }
+        let [Some(a), Some(b), Some(c)] = &self.options else { return None };
+        let question = self.question.as_deref().unwrap_or("(question not seen)");
+        let text = format!("{question} | ⓐ {a} | ⓑ {b} | ⓒ {c}");
+        let message = format!("Quiz: no answer matched, please report: {text}");
+        self.reported = true;
+        self.unmatched = Some(text);
+        Some(message)
     }
 
     /// Forgets the run.
@@ -380,9 +486,15 @@ impl Solvers {
 
     /// What `/odin room` reports about the quiz.
     pub fn status(&self) -> Option<String> {
-        (self.room?.0 == "Quiz").then(|| {
+        let quiz = self.room?.0 == "Quiz";
+        let now = quiz.then(|| {
             format!("{} known answers, right one: {}", self.answers.len(), self.correct.map_or('-', |i| LETTERS[i]))
-        })
+        });
+        match (&self.unmatched, now) {
+            (Some(q), Some(now)) => Some(format!("{now}; unmatched: {q}")),
+            (Some(q), None) => Some(format!("Unmatched quiz question: {q}")),
+            (None, now) => now,
+        }
     }
 
     pub fn draw(&self, host: &dyn ClientHost, draw: &mut dyn WorldDrawContext) {
@@ -492,17 +604,106 @@ mod tests {
         assert_eq!(blaze_health("[Lv15]  Blaze 10,000/10,000❤"), Some(10_000));
     }
 
+    fn now() -> Instant {
+        Instant::now()
+    }
+
+    const STATUE: &str = "[STATUE] Oruo the Omniscient: Steve answered Question #1 correctly!";
+
+    #[test]
+    fn quiz_in_any_order_with_odd_text() {
+        let mut s = Solvers::default();
+        assert_eq!(s.quiz("ⓐ Stalker", now()), None);
+        assert_eq!(s.quiz("ⓑ  apprentice   necromancer", now()), None);
+        let alert = s.quiz("   what is the status of Scarf?  ", now());
+        assert_eq!(alert.as_deref(), Some("Quiz: ⓑ apprentice necromancer"));
+        // Said once, not again for the third option.
+        assert_eq!(s.quiz("ⓒ Professor", now()), None);
+        s.quiz(STATUE, now());
+        s.quiz("How many Fairy Souls are there in  Jerry’s Workshop?", now());
+        assert!(s.quiz("ⓒ 5 Fairy Souls", now()).is_some());
+        s.quiz(STATUE, now());
+        s.quiz("Question: What SkyBlock year is it?", now());
+        assert!(s.answers.is_empty());
+        s.quiz("Year check. What SkyBlock year is it?", now());
+        assert_eq!(s.answers.len(), 1);
+    }
+
+    #[test]
+    fn wrapped_questions() {
+        let mut s = Solvers::default();
+        s.quiz(STATUE, now());
+        s.quiz("What is the status of Maxor, Storm,", now());
+        s.quiz("Goldor, and Necron?", now());
+        assert!(s.quiz("ⓐ The Wither Lords", now()).is_some());
+        s.quiz(STATUE, now());
+        // The rest of a known question does not replace it.
+        s.quiz("What is the name of the vendor in the Hub who sells stained", now());
+        s.quiz("glass?", now());
+        assert!(s.quiz("ⓐ Wool Weaver", now()).is_some());
+    }
+
+    #[test]
+    fn unmatched_questions_are_reported_once() {
+        let start = now();
+        let later = start + Duration::from_secs(2);
+        let mut s = Solvers::default();
+        s.quiz("[STATUE] Oruo the Omniscient: One more question!", start);
+        s.quiz("Who is new here?", start);
+        for line in ["ⓐ Alice", "ⓑ Bob"] {
+            s.quiz(line, start);
+        }
+        assert_eq!(s.quiz_report(later), None);
+        s.quiz("ⓒ Carol", start);
+        // Player chat changes nothing.
+        s.quiz("Party > Steve: What is the status of Livid?", start);
+        assert_eq!(s.quiz_report(start), None);
+        let report = s.quiz_report(later).unwrap();
+        assert!(report.ends_with("Who is new here? | ⓐ Alice | ⓑ Bob | ⓒ Carol"), "{report}");
+        assert_eq!(s.quiz_report(later), None);
+        s.room = Some(("Quiz", Frame { rotation: crate::scan::Rotation::South, clay: [0, 0] }));
+        assert!(s.status().unwrap().contains("Who is new here?"));
+        s.config.quiz = false;
+        s.reported = false;
+        assert_eq!(s.quiz_report(later), None);
+    }
+
+    #[test]
+    fn old_options_never_meet_a_new_question() {
+        let start = now();
+        let later = start + Duration::from_secs(20);
+        let mut s = Solvers::default();
+        // No "correctly!" line between the questions.
+        s.quiz("What is the status of Livid?", start);
+        s.quiz("ⓐ Stalker", start);
+        assert_eq!(s.quiz("What is the status of The Watcher?", later), None);
+        assert_eq!(s.correct, None);
+        assert!(s.quiz("ⓑ Stalker", later).is_some());
+        // Options left from a question that was never seen.
+        let mut s = Solvers::default();
+        s.quiz("ⓐ Stalker", start);
+        assert_eq!(s.quiz("What is the status of The Watcher?", later), None);
+        // A letter coming round again drops the previous question.
+        let mut s = Solvers::default();
+        s.quiz("What is the status of Livid?", start);
+        s.quiz("ⓐ Stalker", start);
+        s.quiz("ⓑ Professor", start);
+        assert_eq!(s.quiz("ⓐ Elle", later), None);
+        assert_eq!(s.quiz("ⓑ Master Necromancer", later), None);
+        assert!(s.options[2].is_none() && s.answers.is_empty());
+    }
+
     #[test]
     fn every_quiz_question_finds_its_button() {
         for (question, answers) in ANSWERS {
             for answer in *answers {
                 for (i, letter) in LETTERS.into_iter().enumerate() {
                     let mut s = Solvers::default();
-                    assert_eq!(s.quiz(&format!("          {question}")), None);
+                    assert_eq!(s.quiz(&format!("          {question}"), now()), None);
                     for (k, other) in LETTERS.into_iter().enumerate().filter(|o| o.0 != i) {
-                        assert_eq!(s.quiz(&format!("     {other} Wrong answer {k}")), None);
+                        assert_eq!(s.quiz(&format!("     {other} Wrong answer {k}"), now()), None);
                     }
-                    assert!(s.quiz(&format!("     {letter} {answer}")).is_some(), "{question}");
+                    assert!(s.quiz(&format!("     {letter} {answer}"), now()).is_some(), "{question}");
                     assert_eq!(s.correct, Some(i));
                 }
             }
@@ -512,20 +713,20 @@ mod tests {
     #[test]
     fn quiz_details() {
         let mut s = Solvers::default();
-        s.quiz("What is the status of Livid?");
-        s.quiz("ⓒ Master Necromancer");
+        s.quiz("What is the status of Livid?", now());
+        s.quiz("ⓒ Master Necromancer", now());
         assert_eq!(s.correct, Some(2));
-        s.quiz("[STATUE] Oruo the Omniscient: Steve answered Question #1 correctly!");
+        s.quiz("[STATUE] Oruo the Omniscient: Steve answered Question #1 correctly!", now());
         assert_eq!(s.correct, None);
-        s.quiz("How many Fairy Souls are there in Jerry's Workshop?");
-        assert_eq!(s.quiz("ⓑ 15 Fairy Souls"), None);
-        assert!(s.quiz("ⓐ 5 Fairy Souls").is_some());
+        s.quiz("How many Fairy Souls are there in Jerry's Workshop?", now());
+        assert_eq!(s.quiz("ⓑ 15 Fairy Souls", now()), None);
+        assert!(s.quiz("ⓐ 5 Fairy Souls", now()).is_some());
         // The whole question in one message works too.
-        assert!(s.quiz("What is the status of Scarf?\n ⓐ Stalker\n ⓑ Apprentice Necromancer").is_some());
+        assert!(s.quiz("What is the status of Scarf?\n ⓐ Stalker\n ⓑ Apprentice Necromancer", now()).is_some());
         assert_eq!(s.correct, Some(1));
-        s.quiz("What SkyBlock year is it?");
+        s.quiz("What SkyBlock year is it?", now());
         let year = s.answers[0].clone();
-        assert!(s.quiz(&format!("ⓒ {year}")).is_some());
+        assert!(s.quiz(&format!("ⓒ {year}"), now()).is_some());
     }
 
     #[test]

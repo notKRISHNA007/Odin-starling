@@ -47,6 +47,29 @@ impl Frame {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DoorKind {
+    Normal,
+    Wither,
+    Blood,
+}
+
+/// A door between two rooms. A wither or blood door turns normal once opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Door {
+    pub cells: [Cell; 2],
+    pub kind: DoorKind,
+}
+
+/// Two per cell: the gap to the east and the gap to the south.
+const PAIRS: usize = 72;
+/// Door gaps looked at in one step.
+const LOOKS: u32 = 2;
+/// Steps before a cell matching no room is read again. The player's own is
+/// sooner, for `/odin room`.
+const RETRY_HERE: u32 = 8;
+const RETRY_OTHER: u32 = 120;
+
 pub struct Room {
     pub def: &'static RoomDef,
     pub cells: Vec<Cell>,
@@ -62,16 +85,71 @@ pub struct Scanner {
     next: usize,
     /// The player's cell when no known room matches it, for `/odin room`.
     pub unknown: Option<i32>,
+    /// Doors found, kept for the run.
+    pub doors: Vec<Door>,
+    /// Gaps known to have no door.
+    walls: [bool; PAIRS],
+    next_pair: usize,
+    /// Unmatched cells: the signature, and the step it was last read.
+    misses: [Option<(Option<i32>, u32)>; 36],
+    last_here: Option<Cell>,
+    steps: u32,
 }
 
 impl Default for Scanner {
     fn default() -> Self {
-        Self { rooms: Vec::new(), owner: [None; 36], current: None, next: 0, unknown: None }
+        Self {
+            rooms: Vec::new(),
+            owner: [None; 36],
+            current: None,
+            next: 0,
+            unknown: None,
+            doors: Vec::new(),
+            walls: [false; PAIRS],
+            next_pair: 0,
+            misses: [None; 36],
+            last_here: None,
+            steps: 0,
+        }
     }
 }
 
 fn center(c: i32) -> i32 {
     -185 + 32 * c
+}
+
+fn index([x, z]: Cell) -> usize {
+    (z * 6 + x) as usize
+}
+
+/// The two cells on either side of a gap.
+fn pair(i: usize) -> Option<[Cell; 2]> {
+    let a = [(i / 2 % 6) as i32, (i / 12) as i32];
+    let b = if i % 2 == 0 { [a[0] + 1, a[1]] } else { [a[0], a[1] + 1] };
+    (b[0] < 6 && b[1] < 6).then_some([a, b])
+}
+
+/// What is in the middle of the gap between two cells: a door, or nothing
+/// (`Some(None)`). Unknown while the column is not loaded.
+fn gap([a, b]: [Cell; 2], block: &dyn Fn(Pos) -> Option<String>) -> Option<Option<DoorKind>> {
+    let [x, z] = [0, 1].map(|i| (center(a[i]) + center(b[i])) / 2);
+    let (mut loaded, mut solid, mut kind) = (false, false, DoorKind::Normal);
+    for y in 66..=73 {
+        match block([x, y, z])?.as_str() {
+            "minecraft:void_air" => continue,
+            "minecraft:air" | "minecraft:cave_air" => {}
+            id => {
+                solid = true;
+                if (69..=72).contains(&y) && id == "minecraft:coal_block" {
+                    kind = DoorKind::Wither;
+                } else if (69..=72).contains(&y) && id == "minecraft:red_terracotta" {
+                    kind = DoorKind::Blood;
+                }
+            }
+        }
+        loaded = true;
+    }
+    loaded.then_some(solid.then_some(kind))
 }
 
 fn size(shape: &str) -> usize {
@@ -145,7 +223,12 @@ impl Scanner {
 
     /// Index of the room at a map cell.
     pub fn at(&self, [x, z]: Cell) -> Option<usize> {
-        self.owner[(z * 6 + x) as usize]
+        self.owner[index([x, z])]
+    }
+
+    /// The Fairy room's cell, once scanned.
+    pub fn fairy(&self) -> Option<Cell> {
+        self.rooms.iter().find(|r| r.def.name == "Fairy").map(|r| r.cells[0])
     }
 
     fn add(&mut self, cell: Cell, def: &'static RoomDef, roof: i32) {
@@ -155,18 +238,26 @@ impl Scanner {
             self.rooms.len() - 1
         });
         self.rooms[i].cells.push(cell);
-        self.owner[(cell[1] * 6 + cell[0]) as usize] = Some(i);
+        self.owner[index(cell)] = Some(i);
     }
 
-    /// Reads a cell. False when it is not loaded or empty.
-    fn read(&mut self, cell: Cell, here: bool, block: &dyn Fn(Pos) -> Option<String>) -> bool {
+    /// Whether an unmatched cell has waited long enough to be read again.
+    fn due(&self, cell: Cell, wait: u32) -> bool {
+        self.misses[index(cell)].is_none_or(|(_, read)| self.steps.wrapping_sub(read) >= wait)
+    }
+
+    /// Reads a cell. False when nothing was fully read.
+    fn read(&mut self, cell: Cell, block: &dyn Fn(Pos) -> Option<String>) -> bool {
         let [x, z] = cell.map(center);
         let column = |y| block([x, y, z]);
         // Skip empty or unloaded cells cheaply.
         if column(69).is_none_or(|id| id == "minecraft:void_air") {
             return false;
         }
-        let Some(core) = rooms::core(column) else { return false };
+        let Some(core) = rooms::core(column) else {
+            self.misses[index(cell)] = Some((None, self.steps));
+            return true;
+        };
         let mut defs = ROOMS.iter().filter(|r| r.cores.contains(&core));
         let mut def = defs.next();
         if let Some(other) = defs.next() {
@@ -176,18 +267,24 @@ impl Scanner {
                 def = Some(other);
             }
         }
-        if here {
-            self.unknown = if def.is_none() { Some(core) } else { None };
-        }
-        let roof = (12..=140).rev().find(|&y| {
-            column(y).is_some_and(|id| {
-                !matches!(id.as_str(), "minecraft:air" | "minecraft:cave_air" | "minecraft:gold_block")
+        let roof = || {
+            (12..=140).rev().find(|&y| {
+                column(y).is_some_and(|id| {
+                    !matches!(id.as_str(), "minecraft:air" | "minecraft:cave_air" | "minecraft:gold_block")
+                })
             })
-        });
-        if let (Some(def), Some(roof)) = (def, roof) {
+        };
+        if let Some((def, roof)) = def.and_then(|d| Some((d, roof()?))) {
             self.add(cell, def, roof);
+        } else {
+            self.misses[index(cell)] = Some((def.is_none().then_some(core), self.steps));
         }
         true
+    }
+
+    #[cfg(test)]
+    pub fn test_add(&mut self, cell: Cell, def: &'static RoomDef) {
+        self.add(cell, def, 90);
     }
 
     fn face(&mut self, block: &dyn Fn(Pos) -> Option<String>) {
@@ -208,6 +305,39 @@ impl Scanner {
         }
     }
 
+    /// Looks at a few gaps between known rooms, and now and then at a shut
+    /// door, which may have opened.
+    fn find_doors(&mut self, block: &dyn Fn(Pos) -> Option<String>) {
+        let mut looked = 0;
+        for _ in 0..PAIRS {
+            if looked == LOOKS {
+                break;
+            }
+            self.next_pair = (self.next_pair + 1) % PAIRS;
+            let Some(cells) = pair(self.next_pair).filter(|_| !self.walls[self.next_pair]) else { continue };
+            let (Some(a), Some(b)) = (self.at(cells[0]), self.at(cells[1])) else { continue };
+            if a == b || self.doors.iter().any(|d| d.cells == cells) {
+                continue;
+            }
+            looked += 1;
+            match gap(cells, block) {
+                Some(Some(kind)) => self.doors.push(Door { cells, kind }),
+                Some(None) => self.walls[self.next_pair] = true,
+                None => {}
+            }
+        }
+        if self.steps % 4 != 0 {
+            return;
+        }
+        let shut: Vec<usize> =
+            (0..self.doors.len()).filter(|&i| self.doors[i].kind != DoorKind::Normal).collect();
+        if let Some(&i) = shut.get((self.steps / 4) as usize % shut.len().max(1)) {
+            if let Some(Some(kind)) = gap(self.doors[i].cells, block) {
+                self.doors[i].kind = kind;
+            }
+        }
+    }
+
     /// Reads a few unknown cells and finds the player's room.
     pub fn tick(&mut self, host: &dyn ClientHost, level: LevelRef, at: [f64; 3]) {
         self.step(at, &|p| level.block_state(host, p).and_then(|s| s.block().id(host)).map(String::from));
@@ -215,19 +345,25 @@ impl Scanner {
 
     fn step(&mut self, at: [f64; 3], block: &dyn Fn(Pos) -> Option<String>) {
         let here = rooms::cell(at[0], at[2]);
+        self.steps = self.steps.wrapping_add(1);
+        let entered = std::mem::replace(&mut self.last_here, here) != here;
         // The player's own cell first, then the rest in turn.
         if let Some(cell) = here.filter(|&c| self.at(c).is_none()) {
-            self.read(cell, true, block);
+            if entered || self.due(cell, RETRY_HERE) {
+                self.read(cell, block);
+            }
         }
         for _ in 0..36 {
             self.next = (self.next + 1) % 36;
             let cell = [self.next as i32 % 6, self.next as i32 / 6];
             // One full read per step keeps this light on a phone.
-            if self.at(cell).is_none() && Some(cell) != here && self.read(cell, false, block) {
+            if self.at(cell).is_none() && Some(cell) != here && self.due(cell, RETRY_OTHER) && self.read(cell, block) {
                 break;
             }
         }
         self.face(block);
+        self.find_doors(block);
+        self.unknown = here.filter(|&c| self.at(c).is_none()).and_then(|c| self.misses[index(c)]?.0);
         self.current = here.and_then(|c| self.at(c));
         if let Some(i) = self.current {
             self.rooms[i].visited = true;
@@ -281,6 +417,85 @@ mod tests {
             });
             assert_eq!(s.room().unwrap().frame, Some(frame));
         }
+    }
+
+    fn room(name: &str) -> &'static RoomDef {
+        ROOMS.iter().find(|r| r.name == name).unwrap()
+    }
+
+    fn steps(s: &mut Scanner, n: usize, block: &dyn Fn(Pos) -> Option<String>) {
+        for _ in 0..n {
+            s.step([0.0, 70.0, 0.0], block);
+        }
+    }
+
+    #[test]
+    fn doors_are_classified_and_remembered() {
+        let mut s = Scanner::default();
+        for (cell, name) in [([0, 0], "Quiz"), ([1, 0], "Altar"), ([2, 0], "Fairy"), ([3, 0], "Blood")] {
+            s.add(cell, room(name), 90);
+        }
+        // Two cells of one room are never a door.
+        s.add([3, 1], room("Blood"), 90);
+        assert_eq!(s.fairy(), Some([2, 0]));
+        let gap_x = |c: i32| center(c) + 16;
+        let world = |wither: &'static str, loaded: bool| {
+            move |p: Pos| {
+                let id = match p {
+                    _ if !loaded => "void_air",
+                    [x, 68, -185] if x == gap_x(0) || x == gap_x(1) => "stone",
+                    [x, 70, -185] if x == gap_x(1) => wither,
+                    [x, 70, -185] if x == gap_x(2) => "red_terracotta",
+                    _ => "air",
+                };
+                Some(format!("minecraft:{id}"))
+            }
+        };
+        // Nothing is decided while unloaded.
+        steps(&mut s, 80, &world("coal_block", false));
+        assert!(s.doors.is_empty() && s.walls.iter().all(|w| !w));
+        steps(&mut s, 80, &world("coal_block", true));
+        let kind = |s: &Scanner, x: i32| s.doors.iter().find(|d| d.cells == [[x, 0], [x + 1, 0]]).map(|d| d.kind);
+        assert_eq!(s.doors.len(), 3);
+        assert_eq!(kind(&s, 0), Some(DoorKind::Normal));
+        assert_eq!(kind(&s, 1), Some(DoorKind::Wither));
+        assert_eq!(kind(&s, 2), Some(DoorKind::Blood));
+        steps(&mut s, 80, &world("air", false));
+        assert_eq!(kind(&s, 1), Some(DoorKind::Wither));
+        steps(&mut s, 80, &world("air", true));
+        assert_eq!(kind(&s, 1), Some(DoorKind::Normal));
+        assert_eq!(s.doors.len(), 3);
+    }
+
+    #[test]
+    fn empty_gaps_settle_without_a_door() {
+        let mut s = Scanner::default();
+        s.add([0, 0], room("Quiz"), 90);
+        s.add([0, 1], room("Altar"), 90);
+        steps(&mut s, 80, &|_| Some("minecraft:air".into()));
+        assert!(s.doors.is_empty());
+        assert!(s.walls[1]);
+    }
+
+    #[test]
+    fn unmatched_cells_back_off() {
+        let reads = std::cell::Cell::new(0);
+        let block = |p: Pos| {
+            // Count the tops of full column reads.
+            reads.set(reads.get() + u32::from(p[1] == 140));
+            Some("minecraft:stone".to_string())
+        };
+        let mut s = Scanner::default();
+        let at = [f64::from(center(0)), 70.0, f64::from(center(0))];
+        for _ in 0..36 {
+            s.step(at, &block);
+        }
+        // Every cell once, and the player's own a few times more.
+        assert_eq!(reads.get(), 36 + 4);
+        assert!(s.unknown.is_some());
+        // Walking into another unmatched cell reports it at once.
+        s.step([f64::from(center(1)), 70.0, at[2]], &block);
+        assert!(s.unknown.is_some());
     }
 
     #[test]

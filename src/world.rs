@@ -69,6 +69,7 @@ pub struct World {
     /// The cells of the room being stood in.
     room: Vec<rooms::Cell>,
     scanned: Option<(rooms::Cell, u32)>,
+    /// Set from the room scanner.
     pub fairy: Option<rooms::Cell>,
     /// The secret block under the crosshair at the last tick.
     aimed: Option<[i32; 3]>,
@@ -225,9 +226,6 @@ impl World {
         if self.config.doors {
             if ticks % 20 == 0 {
                 self.marks.scan_doors(host, level);
-                if self.fairy.is_none() {
-                    self.fairy = rooms::find_fairy(host, level);
-                }
             }
             // Rescan on entering a cell, and now and then as chunks arrive.
             if let Some(cell) = rooms::cell(x, z) {

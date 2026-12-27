@@ -37,11 +37,14 @@ The solvers only **show** you the answer. The clicking is still your job.
 | `/odin pb` | Your best times |
 | `/odin paul` | Add Paul's +10 to the score |
 | `/odin where` / `/odin room` / `/odin doors` | What the mod thinks it sees, handy for bug reports |
+| `/odin lag` / `/odin lag reset` | Worst frame and slowest mod hooks, to tell whether a freeze is the mod |
 
 ## Where the saga stands
 
-**Version 0.9.0.** Most features up to 0.8.1 have been tested on a phone.
-The 0.9.0 additions (dungeon map, secret waypoints and the newest solvers) are **not yet play-tested**.
+**Version 0.9.1.** Most features up to 0.8.1 have been tested on a phone.
+A first play test of 0.9.0 found that the map showed the whole dungeon without its doors, the first
+quiz question was not solved and shot Creeper Beams seemed to stay. The 0.9.1 fixes for these, and
+the rest of the 0.9.0 additions, are **not yet play-tested**.
 If something looks wrong, stand in that room, type `/odin room` and send the reply.
 
 See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md). Kuudra helpers are saved for last.

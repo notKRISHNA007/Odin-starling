@@ -36,9 +36,6 @@ pub fn flood(start: Cell, joined: impl Fn(Cell, Cell) -> bool) -> Vec<Cell> {
     room
 }
 
-/// Odin's room signature for the fairy room (rooms.json).
-const FAIRY: i32 = -645_035_252;
-
 /// Java's `String.hashCode`, which Odin's signatures use.
 fn java_hash(text: &str) -> i32 {
     text.encode_utf16().fold(0, |h: i32, c| h.wrapping_mul(31).wrapping_add(i32::from(c)))
@@ -77,20 +74,6 @@ pub fn core(block: impl Fn(i32) -> Option<String>) -> Option<i32> {
         }
     }
     found.then(|| java_hash(&out))
-}
-
-/// Looks through the loaded cells for the fairy room.
-pub fn find_fairy(host: &dyn ClientHost, level: LevelRef) -> Option<Cell> {
-    (0..36).map(|i| [i % 6, i / 6]).find(|&[cx, cz]| {
-        let block = |y| {
-            level
-                .block_state(host, [center(cx), y, center(cz)])
-                .and_then(|s| s.block().id(host))
-                .map(String::from)
-        };
-        // Skip empty or unloaded cells cheaply.
-        block(69).is_some_and(|id| id != "minecraft:void_air") && core(block) == Some(FAIRY)
-    })
 }
 
 /// Whether the door belongs to the fairy room and the player is next to it.

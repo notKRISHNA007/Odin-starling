@@ -3,23 +3,28 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.0
+Current build: 0.9.1
 
-## Next: test 0.9.0 on the phone
-0.8.1 was tested: everything worked except the Quiz solver.
-0.9.0 passes its automatic tests, but has not been played yet. If something is wrong, stand in that
+## Next: test 0.9.1 on the phone
+0.9.0 was partly played: it starts, Three Weirdos and quiz questions 2 and 3 worked, and beams drew.
+0.9.1 fixes what was found but has not been played yet. If something is wrong, stand in that
 room, type `/odin room` and send the reply.
-- [ ] It compiles in Starling and the game starts
+- [x] It compiles in Starling and the game starts (0.9.0)
+- [ ] Map unlocking: only rooms you walked into show, with a grey square behind their doors
+- [ ] Map doors: normal, wither and blood doors in the right gaps; a wither door turns normal once opened
+- [ ] Quiz, first question: it is solved, or the question and options are printed in chat (send that line)
+- [ ] Creeper Beams: a shot pair goes at once, and nothing is left after the chest appears
+- [ ] `/odin lag` after a freeze (for example opening a chest): send the reply
 - [ ] **Quiz**: the right button gets a green box and beam, and an alert names the answer
 - [ ] `/odin room` names the room you are in (try several rooms, and big ones)
-- [ ] Map box: rooms, doors and your dot are in the right place
+- [ ] Map box: rooms and your dot are in the right place
 - [ ] Boulder: numbered boxes, the green one first; a box goes away when its button is clicked
 - [ ] Ice Fill: green path on all three floors
-- [ ] Creeper Beams: coloured pairs, a pair goes away when shot
+- [ ] Creeper Beams: coloured pairs on the right lanterns
 - [ ] Water Board: lever countdowns (stand in the room before anyone starts it)
 - [ ] Teleport Maze: gold pads narrow down to one green pad
 - [ ] Blaze: numbers in shooting order, 1 is next
-- [ ] Three Weirdos still works
+- [x] Three Weirdos still works (0.9.0)
 - [ ] F7/M7: Arrow Align numbers, terminal count, gate and core alerts
 - [ ] F4/M4: Spirit Bear count and timer
 - [ ] M7: dragon spawn alert, timer and health; relic cauldron beam

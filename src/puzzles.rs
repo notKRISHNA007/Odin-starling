@@ -81,6 +81,10 @@ pub struct Puzzles {
     boulder: Option<Vec<(Pos, Pos)>>,
     ice: Vec<Pos>,
     beams: Vec<(usize, Pos, Pos)>,
+    /// A lantern was lit, so the blocks are read again on the next tick.
+    reread: bool,
+    /// Creeper Beams is finished for this run.
+    beams_done: bool,
     water: Water,
     pads: Vec<Pos>,
     visited: Vec<Pos>,
@@ -145,8 +149,9 @@ impl Puzzles {
     pub fn tick(&mut self, host: &dyn ClientHost, level: LevelRef, room: Option<(&'static str, Frame)>, ticks: u32) {
         let entered = self.room != room;
         self.room = room;
+        let reread = std::mem::take(&mut self.reread);
         // Reading blocks once a second is plenty.
-        if entered || ticks % 20 == 0 {
+        if entered || reread || ticks % 20 == 0 {
             self.read(&|p| {
                 let id = level.block_state(host, p)?.block().id(host)?;
                 Some(id.trim_start_matches("minecraft:").to_string())
@@ -159,7 +164,7 @@ impl Puzzles {
         match name {
             "Boulder" if self.boulder.is_none() => self.boulder = read_boulder(block, frame),
             "Ice Fill" if self.ice.is_empty() => self.ice = read_ice(block, frame).unwrap_or_default(),
-            "Creeper Beams" => {
+            "Creeper Beams" if !self.beams_done => {
                 let lit = |p| block(p).is_some_and(|id| id == "sea_lantern");
                 self.beams = BEAMS
                     .iter()
@@ -217,6 +222,21 @@ impl Puzzles {
             .copied();
     }
 
+    /// A block changed. The level may not show it yet, so go by `new`.
+    pub fn block_changed(&mut self, pos: Pos, old: &str, new: &str) {
+        let Some(("Creeper Beams", frame)) = self.room else { return };
+        let [old, new] = [old, new].map(|id| id.trim_start_matches("minecraft:"));
+        if new == "chest" && is_air(old) && pos == frame.real([15, 69, 15]) {
+            // The reward chest: the puzzle is done.
+            self.beams_done = true;
+            self.beams.clear();
+        } else if new == "sea_lantern" {
+            self.reread = true;
+        } else {
+            self.beams.retain(|b| b.1 != pos && b.2 != pos);
+        }
+    }
+
     /// The player right-clicked a block.
     pub fn clicked(&mut self, pos: Pos) {
         let Some((name, frame)) = self.room else { return };
@@ -243,6 +263,7 @@ impl Puzzles {
             },
             "Ice Fill" if self.ice.is_empty() => "layout not recognised".into(),
             "Ice Fill" => format!("path of {} points", self.ice.len()),
+            "Creeper Beams" if self.beams_done => "solved".into(),
             "Creeper Beams" => format!("{} lit pairs", self.beams.len()),
             "Water Board" if !self.water.found => "layout not recognised (already started?)".into(),
             "Water Board" => format!("{} clicks left", self.water.remaining().len()),
@@ -462,6 +483,34 @@ mod tests {
             let mut shot = all.clone();
             shot[0].1 = "prismarine";
             assert_eq!(enter("Creeper Beams", frame, &shot).beams.len(), BEAMS.len() - 1);
+        }
+    }
+
+    #[test]
+    fn beams_go_at_once_and_stay_gone_when_solved() {
+        for frame in FRAMES {
+            let all: Vec<(Pos, &str)> = BEAMS
+                .iter()
+                .flat_map(|b| [([b[0], b[1], b[2]], "sea_lantern"), ([b[3], b[4], b[5]], "sea_lantern")])
+                .collect();
+            let mut p = enter("Creeper Beams", frame, &all);
+            let (_, a, b) = p.beams[0];
+            p.block_changed(b, "minecraft:sea_lantern", "minecraft:prismarine");
+            assert_eq!(p.beams.len(), BEAMS.len() - 1);
+            assert!(p.beams.iter().all(|x| x.1 != a));
+            p.block_changed(b, "minecraft:prismarine", "minecraft:sea_lantern");
+            assert!(p.reread);
+            let chest = frame.real([15, 69, 15]);
+            p.block_changed(chest, "minecraft:stone", "minecraft:chest");
+            assert!(!p.beams_done);
+            p.block_changed(chest, "minecraft:air", "minecraft:chest");
+            assert!(p.beams.is_empty());
+            // Lanterns still lit are not drawn again.
+            p.read(&|_| Some("sea_lantern".into()));
+            assert!(p.beams.is_empty());
+            assert_eq!(p.status().as_deref(), Some("solved"));
+            p.leave();
+            assert!(!p.beams_done);
         }
     }
 

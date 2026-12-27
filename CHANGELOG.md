@@ -2,6 +2,15 @@
 
 Newest first.
 
+## 0.9.1
+
+fixes from the first 0.9.0 play test, not yet play-tested themselves. The map shows only rooms you
+have walked into, with a grey square behind each of their doors, and now draws normal, wither and
+blood doors. Quiz: answers match despite different apostrophes, spacing or case, in either order,
+and a question nothing matches is printed in chat for you to report. Creeper Beams: a shot pair goes
+at once and all are cleared once the reward chest appears. /odin lag shows the worst frame and the
+slowest mod hooks of the last minute (/odin lag reset). The room scanner does less repeated reading.
+
 ## 0.9.0
 
 fixed the Quiz solver (it now reads the answers from chat and marks the button). Room scanning
