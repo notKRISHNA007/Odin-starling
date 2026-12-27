@@ -39,7 +39,7 @@ Fixed:
 - An empty custom name no longer hides your own name.
 - Alerts no longer replace each other.
 - A box you drag in the editor is drawn on top of the others.
-- Prices are read at startup, not when a chest opens.
+- Prices are read at startup.
 - A change made just before you quit the game is saved.
 
 ## 0.9.4
@@ -72,8 +72,6 @@ Fixed:
 - `/odin secret add` no longer uses a block clicked in another room.
 - Terminal slots are read again only when they change.
 - Gyro Wand cooldown only counts still particles, as Odin does.
-- `/odin lag` says how much of the worst frame was spent in the mod, and whether a chest had just
-  opened. The chest freeze reported on 0.9.0 is not fixed: this is to find its cause.
 
 ## 0.9.3
 
@@ -94,8 +92,7 @@ fixes from the first 0.9.0 play test, not yet play-tested themselves. The map sh
 have walked into, with a grey square behind each of their doors, and now draws normal, wither and
 blood doors. Quiz: answers match despite different apostrophes, spacing or case, in either order,
 and a question nothing matches is printed in chat for you to report. Creeper Beams: a shot pair goes
-at once and all are cleared once the reward chest appears. /odin lag shows the worst frame and the
-slowest mod hooks of the last minute (/odin lag reset). The room scanner does less repeated reading.
+at once and all are cleared once the reward chest appears. The room scanner does less repeated reading.
 
 ## 0.9.0
 

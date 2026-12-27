@@ -9,7 +9,6 @@ Nothing in 0.9.5 has been tried on a phone yet.
 ## Next: test 0.9.5 on the phone
 - [ ] Builds and starts in Starling (0.9.5, needs testing)
 - [ ] HUD and menu readable, easy to tap, in a good place (0.9.5, needs testing)
-- [ ] Chest freeze: type `/odin lag` right after it happens and note what it shows (0.9.5, needs testing)
 - [ ] Kuudra found by size, its health, and "Pick Up!" beacons on the supply spots (0.9.5, needs testing)
 - [ ] Party tab: `!ping` gets a reply with Send party messages on (0.9.5, needs testing)
 - [ ] Party tab: `!warp` as leader works with Party actions on (0.9.5, needs testing)
@@ -74,7 +73,6 @@ room, type `/odin room` and send the reply.
 - [ ] Secret waypoints: click a secret, `/odin secret add chest`, and check it is there next run
 
 ## Known problems
-- [ ] 1 to 2 second freeze when opening chests; cause not found, waiting for `/odin lag` from the phone
 - [ ] First quiz question not confirmed: the mod prints an unmatched question in chat
 - [ ] Kuudra tracker box can overlap the middle boxes
 - [ ] On very small screens the dungeon column covers the end of the hotbar, and the Party tab has many pages

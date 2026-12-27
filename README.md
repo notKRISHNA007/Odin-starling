@@ -52,7 +52,6 @@ Each switch in the menu has a short line that says what it does.
 | `/odin pb` | Your best times |
 | `/odin paul` | Add Paul's +10 to the score |
 | `/odin where` / `/odin room` / `/odin doors` | What the mod thinks it sees, handy for bug reports |
-| `/odin lag` / `/odin lag reset` | Worst frame and slowest mod hooks, to tell whether a freeze is the mod |
 
 ## Waypoint packs
 

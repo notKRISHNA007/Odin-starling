@@ -19,7 +19,6 @@ mod hud;
 mod items;
 mod json;
 mod kuudra;
-mod lag;
 mod leap;
 mod location;
 mod map;
@@ -1405,7 +1404,7 @@ impl State {
                     Some(name) => self.ui.toggle(name).map(|on| {
                         format!("{name} {}", if on { "on" } else { "off" })
                     }),
-                    None => Err("/odin | hud | hud reset | toggle <name> | way | coords | stop | pb | paul | where | doors | room | secret | sim | prices | name | size | lag | lag reset".into()),
+                    None => Err("/odin | hud | hud reset | toggle <name> | way | coords | stop | pb | paul | where | doors | room | secret | sim | prices | name | size".into()),
                 };
                 match reply {
                     Ok(reply) => vec![prefixed(&reply, "green")],
@@ -1433,8 +1432,6 @@ struct OdinPort {
     /// Witch particles show a Gyro Wand cast, fireworks a mage beam.
     witch: OnceLock<ParticleKey>,
     firework: OnceLock<ParticleKey>,
-    /// Hook and frame times, behind a lock of their own.
-    lag: Arc<lag::Lag>,
     /// Vanilla HUD layers to stop, as `extras::hides` reads them. Kept outside
     /// the lock: the layer hook runs for every layer of every frame.
     hidden_layers: AtomicU8,
@@ -1455,16 +1452,9 @@ struct OdinPort {
     explosion: OnceLock<[ParticleKey; 2]>,
 }
 
-/// The reply to the text after `/odin`. Lag needs only its own lock.
-fn command(state: &Mutex<State>, lag: &lag::Lag, args: &str) -> Vec<Text> {
-    match args.trim() {
-        "lag" => lag.report(Instant::now()).iter().map(|l| prefixed(l, "white")).collect(),
-        "lag reset" => {
-            lag.reset(Instant::now());
-            vec![prefixed("Lag times reset", "green")]
-        }
-        args => lock(state).run(args),
-    }
+/// The reply to the text after `/odin`.
+fn command(state: &Mutex<State>, args: &str) -> Vec<Text> {
+    lock(state).run(args.trim())
 }
 
 fn reply(host: &mut dyn ClientHost, lines: Vec<Text>) {
@@ -1599,7 +1589,7 @@ impl Hooks for OdinPort {
         let mut paths: Vec<String> =
             [
                 "", "menu", "hud", "hud reset", "paul", "pb", "where", "doors", "room", "secret add",
-                "secret remove", "secret clear", "secret clear all", "secret import", "lag", "lag reset",
+                "secret remove", "secret clear", "secret clear all", "secret import",
                 "sim", "prices", "prices update", "name off", "item reset", "coords", "stop",
             ]
             .map(String::from)
@@ -1607,18 +1597,18 @@ impl Hooks for OdinPort {
         paths.extend(ui::names().map(|n| format!("toggle {n}")));
         paths.extend(termsim::NAMES.iter().map(|(n, _)| format!("sim {n}")));
         for path in paths {
-            let (state, lag) = (self.state.clone(), self.lag.clone());
+            let state = self.state.clone();
             let usage = format!("odin {path}").trim_end().to_string();
             event.commands.push(Command::new(&usage).executes_client(move |host, _| {
-                let lines = command(&state, &lag, &path);
+                let lines = command(&state, &path);
                 reply(host, lines);
                 Some(1)
             }));
         }
-        let (state, lag) = (self.state.clone(), self.lag.clone());
+        let state = self.state.clone();
         event.commands.push(Command::new("odin <args:text>").executes_client(move |host, inv| {
             if let Some(CommandArgumentValue::String(args)) = inv.argument("args") {
-                let lines = command(&state, &lag, args);
+                let lines = command(&state, args);
                 reply(host, lines);
             }
             Some(1)
@@ -1626,7 +1616,6 @@ impl Hooks for OdinPort {
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
-        let _timer = self.lag.time(lag::Hook::TickPost);
         let mut s = lock(&self.state);
         if s.save_path.is_none() {
             s.open(host.config_dir().join(SAVE_FILE));
@@ -1851,7 +1840,6 @@ impl Hooks for OdinPort {
         host: &mut dyn ClientHost,
         event: &mut ClientChatReceivedEvent<'_>,
     ) -> Flow {
-        let _timer = self.lag.time(lag::Hook::Chat);
         if !event.system {
             return Flow::Continue;
         }
@@ -1921,7 +1909,6 @@ impl Hooks for OdinPort {
     }
 
     fn play_sound(&self, host: &mut dyn ClientHost, event: &mut PlaySoundEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::Sound);
         if !event.starting {
             return;
         }
@@ -1942,7 +1929,6 @@ impl Hooks for OdinPort {
     }
 
     fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::Geometry);
         let s = lock(&self.state);
         if s.location.in_skyblock {
             s.world.draw(host, event.view.partial_tick, &mut *event.draw);
@@ -1977,7 +1963,6 @@ impl Hooks for OdinPort {
     }
 
     fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
-        let _timer = self.lag.time(lag::Hook::PacketSend);
         let id = event.packet.id.to_string();
         if id == "minecraft:use_item_on" {
             let mut s = lock(&self.state);
@@ -2005,7 +1990,6 @@ impl Hooks for OdinPort {
     }
 
     fn right_click_block(&self, _host: HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
-        let _timer = self.lag.time(lag::Hook::RightClick);
         let click = event.click;
         // One click per hand arrives; the main hand is enough.
         if click.side == LogicalSide::Client && click.hand == Hand::Main {
@@ -2034,9 +2018,7 @@ impl Hooks for OdinPort {
     /// Teleport pads are followed from the moment the server moves the player.
     /// The server's time packets give its tick rate.
     fn client_packet(&self, _host: &mut dyn ClientHost, event: &mut ClientPacketEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::Packet);
         match event.packet.id.to_string().as_str() {
-            "minecraft:open_screen" => self.lag.container(Instant::now()),
             "minecraft:player_position" => {
                 let mut s = lock(&self.state);
                 s.puzzles.teleport_packet();
@@ -2048,7 +2030,6 @@ impl Hooks for OdinPort {
     }
 
     fn client_tick_pre(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
-        let _timer = self.lag.time(lag::Hook::TickPre);
         let mut s = lock(&self.state);
         if s.location.island != Island::Dungeon {
             return;
@@ -2061,7 +2042,6 @@ impl Hooks for OdinPort {
     }
 
     fn client_particle_add(&self, event: &mut ClientParticleAddEvent<'_>) -> Flow {
-        let _timer = self.lag.time(lag::Hook::ParticleAdd);
         let key = event.options.key();
         if self.explosion.get().is_some_and(|keys| keys.contains(&key)) {
             let s = lock(&self.state);
@@ -2106,7 +2086,6 @@ impl Hooks for OdinPort {
     }
 
     fn render_player_pre(&self, _host: &dyn ClientHost, event: &mut RenderPlayerPreEvent<'_>) -> Flow {
-        let _timer = self.lag.time(lag::Hook::PlayerPre);
         if !event.who.local && lock(&self.state).hidden.ids.contains(&event.player.id) {
             return Flow::Cancel;
         }
@@ -2114,7 +2093,6 @@ impl Hooks for OdinPort {
     }
 
     fn render_living_pre(&self, _host: &dyn ClientHost, event: &mut RenderLivingPreEvent<'_>) -> Flow {
-        let _timer = self.lag.time(lag::Hook::LivingPre);
         if event.entity.death_time > 0 {
             let s = lock(&self.state);
             if s.location.in_skyblock && s.extras.on("death-anim") {
@@ -2129,7 +2107,6 @@ impl Hooks for OdinPort {
         if own == NO_ID || event.entity.id != own || !event.layer.starts_with("minecraft:player") {
             return;
         }
-        let _timer = self.lag.time(lag::Hook::ModelPosed);
         let scale = lock(&self.state).extras.size;
         let root = event.model.root();
         let (index, pose) = (root.index, root.pose());
@@ -2137,7 +2114,6 @@ impl Hooks for OdinPort {
     }
 
     fn render_hand(&self, host: &dyn ClientHost, event: &mut RenderHandEvent<'_, '_>) -> Flow {
-        let _timer = self.lag.time(lag::Hook::RenderHand);
         // Runs every frame for both hands: no lock, and the bare arm and maps are left alone.
         let percent = self.held_size.load(Ordering::Relaxed);
         if percent == 0 || percent == 100 {
@@ -2157,7 +2133,6 @@ impl Hooks for OdinPort {
     }
 
     fn camera_type_cycle(&self, _host: &mut dyn ClientHost, event: &mut CameraTypeCycleEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::CameraCycle);
         if *event.next == CameraType::ThirdPersonFront && lock(&self.state).extras.on("no-front-cam") {
             *event.next = CameraType::FirstPerson;
         }
@@ -2168,7 +2143,6 @@ impl Hooks for OdinPort {
         _host: &dyn ClientHost,
         event: &mut ExtractBlockScreenEffectEvent<'_>,
     ) -> Flow {
-        let _timer = self.lag.time(lag::Hook::ScreenEffect);
         if event.effect == BlockScreenEffect::Fire {
             let s = lock(&self.state);
             if s.location.in_skyblock && s.extras.on("fire-overlay") {
@@ -2179,7 +2153,6 @@ impl Hooks for OdinPort {
     }
 
     fn render_name_tag_can_render(&self, _host: &dyn ClientHost, event: &mut RenderNameTagCanRenderEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::NameTag);
         if event.kind == "minecraft:armor_stand" && self.hiding_names.load(Ordering::Relaxed) {
             if lock(&self.state).world.plain_tags.contains(&event.entity_id) {
                 event.visible = false;
@@ -2213,7 +2186,6 @@ impl Hooks for OdinPort {
     }
 
     fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelUnloadEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::LevelUnload);
         let mut s = lock(&self.state);
         s.world.leave();
         s.performance.tps = Default::default();
@@ -2229,7 +2201,6 @@ impl Hooks for OdinPort {
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::BlockChanged);
         let mut s = lock(&self.state);
         if s.location.island != Island::Dungeon {
             return;
@@ -2256,13 +2227,10 @@ impl Hooks for OdinPort {
     }
 
     fn render_frame_post(&self, _host: &mut dyn ClientHost, event: &mut RenderFramePostEvent) {
-        self.lag.frame(event.elapsed, Instant::now());
-        let _timer = self.lag.time(lag::Hook::FramePost);
         lock(&self.state).performance.frame(event.elapsed);
     }
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::Gui);
         if host.hud_mode() != HudMode::AllVisible
             || host.debug_overlay_visible()
             || host.mod_screen() == Some(MOD_ID)
@@ -2274,7 +2242,6 @@ impl Hooks for OdinPort {
 
     /// An "Odin" button on the pause menu.
     fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::ScreenInit);
         if event.screen.mod_screen == Some(MOD_ID) {
             // The game has dropped the widgets, and any drag with them.
             let mut s = lock(&self.state);
@@ -2296,7 +2263,6 @@ impl Hooks for OdinPort {
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
-        let _timer = self.lag.time(lag::Hook::ScreenRender);
         if let Some(title) = event.screen.title {
             let title = text::strip_codes(&text::raw(title));
             if croesus::is_menu(&title) {
@@ -2800,7 +2766,7 @@ mod tests {
         let folder = save::test_folder("quit");
         let mut s = State::default();
         s.open(folder.join(SAVE_FILE));
-        // Not left for the first chest, which would stall it.
+        // Read at startup, not on first use.
         assert!(s.profit.read());
         s.run("paul");
         s.dirty = true;
