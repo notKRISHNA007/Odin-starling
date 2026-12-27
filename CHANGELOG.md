@@ -2,6 +2,40 @@
 
 Newest first.
 
+## 0.9.6
+
+not yet play-tested. New:
+
+- Dungeon map: a white check means the room is cleared, a green check means cleared with all secrets
+  (or with none to find), and a red cross means a failed puzzle. A `?` marks rooms you have not seen.
+  Doors have their own colours: wither doors are plain black, blood doors are red. Teammates show on
+  the map too.
+- The map checks are worked out by the mod, because it cannot read the real map picture. One may be
+  missing, and in a big room you must have walked through it.
+- "Map arrow" on the Dungeon tab picks one of four arrows. White is the default.
+- "Secrets on map" and "Names on map" on the Dungeon tab.
+- Softer world markers, with "Marker style" and "Marker colours" on the World tab.
+- New solvers: Tic Tac Toe and Ice Path.
+- New Solve options: Faster Water Board, Faster Ice Fill, Quiz countdown, Shooter aim spots,
+  Unfinished terminals, the Livid safe countdown (with the Livid switch), a dragon line and dragon
+  best times (with Wither Dragons).
+- Wrong-click blocking, all off by default: Block wrong terminal clicks, Block wrong Arrow Align
+  clicks, Block wrong Simon Says clicks and Block wrong on start. Sneaking lets a click through in
+  Arrow Align, Simon Says and on the start button.
+- "Terminal look: Custom" draws F7 terminals as big squares, with "Terminal size" for the square size.
+  It is off by default.
+- `/odin players` says whether Hide players is on, its distance, and how many players it sees.
+
+Changed:
+
+- Less lag: screens are no longer drawn twice as they open, the pause menu's Odin button is added from
+  the game tick, and there is less work per frame and per tick in dungeons. Hide players no longer
+  searches the whole world.
+- Hide players hides every real player at any distance by default. The old distance setting is reset
+  to all. It also hides players whose name is not known, and it never hides you.
+- Own player size is removed, to cut lag. Held item size stays. Old settings files still load.
+- Hide dying mobs is unchanged.
+
 ## 0.9.5
 
 not yet play-tested. New:

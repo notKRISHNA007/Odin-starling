@@ -3,8 +3,20 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.5 (released on GitHub; all tests pass, builds against the real SDK).
-Nothing in 0.9.5 has been tried on a phone yet.
+Current build: 0.9.6 (all tests pass, builds against the real SDK).
+Nothing in 0.9.5 or 0.9.6 has been tried on a phone yet.
+
+## Next: test 0.9.6 on the phone
+- [ ] Opening menus and standing near chests: no lag spike (0.9.6, needs testing)
+- [ ] The pause menu's Odin button still shows after turning the phone (0.9.6, needs testing)
+- [ ] Hide players in the hub and in a dungeon; if players still show, type `/odin players` twice while looking at them (0.9.6, needs testing)
+- [ ] Hide dying mobs (0.9.6, needs testing)
+- [ ] Map checks (white, green, red), `?` rooms and doors (0.9.6, needs testing)
+- [ ] Marker look: style and colours on the World tab (0.9.6, needs testing)
+- [ ] Wrong terminal taps are blocked, on the normal window and on the custom screen (0.9.6, needs testing)
+- [ ] Arrow Align and Simon Says, with and without sneaking (0.9.6, needs testing)
+- [ ] Tic Tac Toe and Ice Path (0.9.6, needs testing)
+- [ ] Three Weirdos, Quiz, the blaze room and F5 Livid (0.9.6, needs testing)
 
 ## Next: test 0.9.5 on the phone
 - [ ] Builds and starts in Starling (0.9.5, needs testing)
@@ -29,8 +41,7 @@ Nothing in 0.9.5 has been tried on a phone yet.
 - [ ] `!f7` join from party chat (0.9.5, needs testing)
 - [ ] Tap-to-invite line: tapping it sends the invite (0.9.5, needs testing)
 - [ ] Requeue: waits for the set delay, and `/odin stop` cancels it (0.9.5, needs testing)
-- Not possible in Sunrise: map checkmarks, room clear, party finder stats from the web, custom name in
-  the tab list.
+- Not possible in Sunrise: room clear, party finder stats from the web, custom name in the tab list.
 
 ## Still to test from older versions
 0.9.0 was partly played: it starts, Three Weirdos and quiz questions 2 and 3 worked, and beams drew.
@@ -45,7 +56,6 @@ room, type `/odin room` and send the reply.
 - [ ] More tab: each switch does what it says, and nothing changes while all are off
 - [ ] Hide bar numbers: health, mana and defense go; secrets and skill XP stay; our boxes still update
 - [ ] Croesus profit: with `odin_prices.json` saved, the two best chests are highlighted
-- [ ] Own size: feet stay on the ground, held items and armour follow
 - [ ] Sharp Shooter: marks stay while shooting, go on completion and after stepping off
 - [x] It compiles in Starling and the game starts (0.9.0)
 - [ ] Spring Boots: a red box shows where you land while charging, and goes after the jump (0.9.3)
@@ -84,7 +94,6 @@ room, type `/odin room` and send the reply.
 - [ ] Hide the name tags of build piles, terminals and devices
 - [ ] Text on the ballista
 - [ ] Kuudra profit options "Use Salvaged" and bonus sliders
-- [ ] Dragon best times
 - [ ] Odin's own extra stats summary (only the command is sent)
 - [ ] Chat emotes
 
@@ -149,15 +158,12 @@ room, type `/odin room` and send the reply.
 - [x] Terminal status, alerts and sound (0.9.0)
 - [x] Spirit Bear, Wither Dragons, King Relics, Blood Camp (0.9.0)
 - [ ] **Test:** list above
-- Not made: Tic Tac Toe and Ice Path (Odin has no solver for them)
-- Left out for now: Arrows Device aim spots, Quiz countdown, optimized Water and Ice Fill routes,
-  custom terminal titles and click sounds, dragon priority and spray messages, puzzle and relic best
-  times, Arrow Align click blocking (it changes your clicks, so it belongs under Parked)
+- Left out for now: custom terminal titles and click sounds, spray messages, puzzle and relic best times
 
 ## Phase 5: Dungeon map and secret waypoints (built in 0.9.0, needs testing)
 - [x] Room scanning: names and facing of all 140 rooms Odin knows
-- [x] Dungeon map box (rooms you have been near; Starling cannot read the map item, so no checkmarks,
-  teammates or far rooms)
+- [x] Dungeon map box (rooms you have been near; Starling cannot read the map item, so the checks are
+  worked out by the mod, see 0.9.6)
 - [x] Secret waypoints per room (`/odin secret add [label] | remove | clear`)
 - [x] Import Odin waypoint packs and export strings (`/odin secret import [file name]`)
 - [x] Route support: route packs load and show their steps, etherwarp ticks them (0.9.5, needs testing)
@@ -177,7 +183,7 @@ room, type `/odin room` and send the reply.
 - [x] Gyro Wand area and cooldown (0.9.4, needs testing)
 - [x] Mage beam line (0.9.4, needs testing)
 - [x] Mage beam: hide the particles (0.9.4, needs testing)
-- [x] Camera, hide teammates, own player size (0.9.4, needs testing)
+- [x] Camera, hide teammates (0.9.4, needs testing)
 - [x] Render optimizer: dying mobs, explosion particles, fire overlay (0.9.4, needs testing)
 - [x] Trapped chests, secret chime, server lag lost (0.9.5, needs testing)
 - [x] Leap helper, hide mob names (0.9.5, needs testing)
@@ -216,6 +222,5 @@ room, type `/odin room` and send the reply.
 These send inputs, chat or clicks for you, or change how you click.
 - Auto Sprint
 - Command, pet, wardrobe and loadout keybinds, slot binds
-- Custom terminal GUI, custom leap menu (the leap helper itself is built)
+- Custom leap menu (the leap helper itself is built)
 - No Cursor Reset
-- Arrow Align click blocking
