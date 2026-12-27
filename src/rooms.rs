@@ -11,7 +11,7 @@ pub fn cell(x: f64, z: f64) -> Option<Cell> {
     c.iter().all(|v| (0..6).contains(v)).then_some(c)
 }
 
-fn center(c: i32) -> i32 {
+pub fn center(c: i32) -> i32 {
     -185 + 32 * c
 }
 

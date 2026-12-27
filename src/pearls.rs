@@ -29,18 +29,18 @@ pub fn square_target(missing: Spot) -> Option<[i32; 3]> {
 }
 
 pub const LINEUPS: [Lineup; 7] = [
-    Lineup { supply: Spot::Shop, from: &[[-71, 79, -135], [-86, 78, -129]], to: &[[-146, 107, -60], [-147, 111, -69]], color: 0xFFFF5555 },
-    Lineup { supply: Spot::Triangle, from: &[[-68, 77, -123]], to: &[[-149, 104, -70]], color: 0xFFFF55FF },
-    Lineup { supply: Spot::X, from: &[[-135, 77, -139]], to: &[[-59, 115, -71]], color: 0xFFFFFF55 },
-    Lineup { supply: Spot::XCannon, from: &[[-131, 79, -114]], to: &[[-59, 106, -59], [-51, 108, -67], [-39, 93, -76]], color: 0xFFFFFFFF },
+    Lineup { supply: Spot::Shop, from: &[[-71, 79, -135], [-86, 78, -129]], to: &[[-146, 107, -60], [-147, 111, -69]], color: crate::draw::RED },
+    Lineup { supply: Spot::Triangle, from: &[[-68, 77, -123]], to: &[[-149, 104, -70]], color: crate::draw::PINK },
+    Lineup { supply: Spot::X, from: &[[-135, 77, -139]], to: &[[-59, 115, -71]], color: crate::draw::YELLOW },
+    Lineup { supply: Spot::XCannon, from: &[[-131, 79, -114]], to: &[[-59, 106, -59], [-51, 108, -67], [-39, 93, -76]], color: crate::draw::WHITE },
     Lineup {
         supply: Spot::Square,
         from: &[[-141, 78, -91]],
         to: &[[-59, 106, -59], [-58, 127, -148], [-146, 107, -60], [-149, 104, -70], [-168, 124, -118], [-65, 109, -162]],
-        color: 0xFF55FFFF,
+        color: crate::draw::AQUA,
     },
-    Lineup { supply: Spot::Equals, from: &[[-66, 76, -88]], to: &[[-168, 124, -118]], color: 0xFF55FF55 },
-    Lineup { supply: Spot::Slash, from: &[[-115, 77, -69]], to: &[[-65, 109, -162]], color: 0xFF5555FF },
+    Lineup { supply: Spot::Equals, from: &[[-66, 76, -88]], to: &[[-168, 124, -118]], color: crate::draw::GREEN },
+    Lineup { supply: Spot::Slash, from: &[[-115, 77, -69]], to: &[[-65, 109, -162]], color: crate::draw::BLUE },
 ];
 
 /// The lineups, the one with the nearest standing block first.

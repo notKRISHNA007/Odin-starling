@@ -36,6 +36,12 @@ const HELP: &[(&str, &str)] = &[
     ("map", "A small map of the dungeon rooms you have walked into."),
     ("breaker", "Dungeon Breaker charges left, hidden when full."),
     ("chests", "Unclaimed chests from the tab list, in dungeon or hub."),
+    ("map-secrets", "Shows on the map how many secrets you found in a room."),
+    ("map-names", "Puts a teammate's first letter by their dot on the map."),
+    ("map-arrow", "Your marker on the map: two arrows, chevron or beam."),
+    // Marker settings (World tab)
+    ("marker-style", "Markers as corners, full box edges or filled faces."),
+    ("marker-colors", "Soft colours, the old bright ones, or white waypoints."),
     // Dungeon score bonus (lib.rs "paul")
     ("paul", "Adds Mayor Paul's +10 to the dungeon score."),
     // World flags (menu.rs WORLD)
@@ -92,14 +98,13 @@ const HELP: &[(&str, &str)] = &[
     ("explosions", "Hides explosion particles in SkyBlock."),
     ("fire-overlay", "Hides the fire shown on screen when you burn."),
     ("own-name", "Shows your name as the text set with /odin name."),
-    ("size", "Your own player size in SkyBlock, set with /odin size."),
     ("profit", "Shows the profit of each Croesus chest."),
     ("hide-hearts", "Hides Minecraft's hearts in SkyBlock."),
     ("hide-armor", "Hides Minecraft's armour bar in SkyBlock."),
     ("hide-food", "Hides the food bar in SkyBlock. Mount and air bar stay."),
     ("hide-xp", "Hides the XP bar and level, horse jump bar too."),
     // Solve tab, secrets, leaping and lag (lib.rs SOLVE)
-    ("route", "Gold boxes from route packs; etherwarp ticks them."),
+    ("route", "Boxes from route packs; etherwarp ticks them off."),
     ("trapped", "Red box on trapped secret chests until Mimic dies."),
     ("chime", "A sound when you click a secret."),
     ("leap", "Class colours and names on the leap menu heads."),

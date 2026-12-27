@@ -6,20 +6,20 @@ use mod_api::DrawContext;
 
 const WHITE: u32 = 0xFFFFFFFF;
 const BLACK: u32 = 0xFF101010;
-const RED: u32 = 0xFFCC2222;
+const RED: u32 = 0xFFB05454;
 
 pub fn is_menu(title: &str) -> bool {
     matches!(title, "Spirit Leap" | "Teleport to Player")
 }
 
-/// Odin's class colours.
-fn color(class: &str) -> u32 {
+/// Odin's class colours, softened.
+pub fn color(class: &str) -> u32 {
     match class {
-        "Archer" => 0xFFFFAA00,
-        "Berserk" => 0xFFAA0000,
-        "Healer" => 0xFFFF55FF,
-        "Mage" => 0xFF55FFFF,
-        "Tank" => 0xFF00AA00,
+        "Archer" => 0xFFE8B45A,
+        "Berserk" => 0xFFC25A5A,
+        "Healer" => 0xFFE09AC8,
+        "Mage" => 0xFF8EC5E8,
+        "Tank" => 0xFF6FAF80,
         _ => 0xFF777777,
     }
 }

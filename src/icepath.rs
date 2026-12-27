@@ -328,7 +328,7 @@ impl IcePath {
         draw::line(point(-1.8, 0.0), point(-0.5, 0.0), GOLD, &mut lines);
         draw::line(point(-0.9, 0.3), point(-0.5, 0.0), GOLD, &mut lines);
         draw::line(point(-0.9, -0.3), point(-0.5, 0.0), GOLD, &mut lines);
-        draw::tag(draw, point(-1.8, 0.0), "Hit");
+        draw::tag_far(draw, point(-1.8, 0.0), "Hit");
         let _ = draw.lines(&lines);
     }
 }

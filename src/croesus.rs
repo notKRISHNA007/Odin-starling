@@ -53,8 +53,8 @@ pub fn lore_status(lore: &[String]) -> Status {
 /// Translucent, so the item stays visible.
 fn color(status: Status) -> u32 {
     match status {
-        Status::Unopened => 0x6055FF55,
-        Status::Opened => 0x70FFAA00,
+        Status::Unopened => 0x704C9A70,
+        Status::Opened => 0x80B8863C,
         Status::Done => 0x80801010,
     }
 }

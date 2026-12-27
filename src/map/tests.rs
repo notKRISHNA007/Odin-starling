@@ -1,0 +1,454 @@
+use super::*;
+use crate::data::ROOMS;
+use crate::scan::Door;
+
+fn scanner(rooms: &[(&str, &[[i32; 2]], bool)]) -> Scanner {
+    let mut s = Scanner::default();
+    for &(name, cells, seen) in rooms {
+        let def = ROOMS.iter().find(|r| r.name == name).unwrap();
+        for &cell in cells {
+            s.test_add(cell, def);
+        }
+        s.rooms.last_mut().unwrap().visited = seen;
+    }
+    s
+}
+
+/// A normal room with secrets.
+fn normal(skip: usize) -> &'static str {
+    ROOMS.iter().filter(|r| r.kind == "NORMAL" && r.shape == "1x1" && r.secrets > 1).nth(skip).unwrap().name
+}
+
+fn bare() -> &'static str {
+    ROOMS.iter().find(|r| r.kind == "NORMAL" && r.shape == "1x1" && r.secrets == 0).unwrap().name
+}
+
+const PLAYER: [f64; 3] = [-185.0, 70.0, -185.0];
+
+fn view(map: &mut Map, s: &Scanner) -> View {
+    map.view(s, "F7", PLAYER, 0.0, None, &[])
+}
+
+fn painted(view: &View, color: u32) -> Vec<[f32; 4]> {
+    view.base.0.iter().filter(|f| f.1 == color).map(|f| f.0).collect()
+}
+
+/// The stubs between rooms, without a wither door's rim.
+fn stubs(view: &View) -> Vec<u32> {
+    let width = |w| w == DOOR || w == LOCK;
+    let stub = |f: &&Fill| f.0[2] == GAP && width(f.0[3]) || width(f.0[2]) && f.0[3] == GAP;
+    view.base.0.iter().filter(stub).map(|f| f.1).filter(|&c| c != SHADE).collect()
+}
+
+fn cell(x: i32, z: i32) -> [f32; 4] {
+    [PAD + x as f32 * PITCH, PAD + z as f32 * PITCH, CELL, CELL]
+}
+
+fn facts<'a>(ticks: u32, here: Option<usize>, mates: &'a [Option<usize>], starred: &'a [usize]) -> Facts<'a> {
+    Facts { ticks, puzzles: &[], blood_done: false, percent: 10, here, at: PLAYER, secrets: None, mates, starred }
+}
+
+/// Has been in the room a while, then "Cleared" rises and settles.
+fn rise(map: &mut Map, s: &mut Scanner, ticks: u32, here: Option<usize>, mates: &[Option<usize>], starred: &[usize]) {
+    let percent = map.percent.unwrap_or(10);
+    map.update(s, &Facts { percent, ..facts(ticks, here, mates, starred) });
+    for at in [ticks + INSIDE, ticks + INSIDE + SETTLE] {
+        map.update(s, &Facts { percent: percent + 5, ..facts(at, here, mates, starred) });
+    }
+}
+
+fn marks(map: &Map, s: &Scanner) -> Vec<Option<Mark>> {
+    (0..s.rooms.len()).map(|i| map.mark_of(i, &s.rooms[i])).collect()
+}
+
+const WHITE: Option<Mark> = Some(Mark::White);
+const GREEN: Option<Mark> = Some(Mark::Green);
+
+#[test]
+fn a_wither_door_is_plain_black() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true), (normal(1), &[[1, 0]], false)]);
+    s.doors.push(Door { cells: [[0, 0], [1, 0]], kind: DoorKind::Wither });
+    let v = view(&mut Map::default(), &s);
+    assert_eq!(painted(&v, LOCKED), [[PAD + CELL, PAD + 3.0, GAP, LOCK]]);
+    // Nothing else is drawn in the gap.
+    assert_eq!(v.base.0.iter().filter(|f| f.0[0] == PAD + CELL && f.0[2] == GAP).count(), 1);
+}
+
+#[test]
+fn a_blood_door_is_red() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true), ("Blood", &[[1, 0]], false)]);
+    s.doors.push(Door { cells: [[0, 0], [1, 0]], kind: DoorKind::Blood });
+    let v = view(&mut Map::default(), &s);
+    assert_eq!(stubs(&v), [BLOOD]);
+}
+
+#[test]
+fn an_opened_wither_door_is_a_normal_door() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true), (normal(1), &[[1, 0]], true)]);
+    s.doors.push(Door { cells: [[0, 0], [1, 0]], kind: DoorKind::Wither });
+    let mut map = Map::default();
+    assert_eq!(stubs(&view(&mut map, &s)), [LOCKED]);
+    // The scanner does this once the coal blocks are gone.
+    s.doors[0].kind = DoorKind::Normal;
+    let v = view(&mut map, &s);
+    assert_eq!(stubs(&v), [NORMAL]);
+    assert!(painted(&v, LOCKED).is_empty());
+}
+
+#[test]
+fn a_cleared_room_gets_a_white_check() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let mut map = Map::default();
+    rise(&mut map, &mut s, 0, Some(0), &[], &[]);
+    assert_eq!(marks(&map, &s), [WHITE]);
+    let v = view(&mut map, &s);
+    assert_eq!((painted(&v, DONE).len(), painted(&v, FULL).len()), (7, 0));
+}
+
+#[test]
+fn all_secrets_turn_the_white_check_green() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let max = u64::from(s.rooms[0].def.secrets);
+    let mut map = Map::default();
+    let read = |map: &mut Map, s: &mut Scanner, ticks, here, found, max| {
+        let percent = map.percent.unwrap_or(10);
+        map.update(s, &Facts { percent, secrets: Some((found, max)), ..facts(ticks, here, &[], &[]) });
+    };
+    // Just walked in: the bar may still show the last room.
+    read(&mut map, &mut s, 0, Some(0), 1, max);
+    // Another room's count.
+    read(&mut map, &mut s, ARRIVED, Some(0), 1, max + 1);
+    assert_eq!(map.known[0].found, None);
+    read(&mut map, &mut s, ARRIVED, Some(0), 1, max);
+    rise(&mut map, &mut s, ARRIVED + 4, Some(0), &[], &[]);
+    assert_eq!(marks(&map, &s), [WHITE]);
+    // Not in the room you stand in: the arrow would cover it.
+    assert!(view(&mut map, &s).base.1.is_empty());
+    read(&mut map, &mut s, 400, None, 0, 0);
+    assert_eq!(view(&mut map, &s).base.1[0].1, format!("1/{max}"));
+    map.secrets = false;
+    assert!(view(&mut map, &s).base.1.is_empty());
+    map.secrets = true;
+    // A later visit, after a teammate found the rest.
+    read(&mut map, &mut s, 500, None, 0, 0);
+    read(&mut map, &mut s, 600, Some(0), max, max);
+    read(&mut map, &mut s, 600 + ARRIVED, Some(0), max, max);
+    assert_eq!(marks(&map, &s), [GREEN]);
+    let v = view(&mut map, &s);
+    assert_eq!((painted(&v, FULL).len(), painted(&v, DONE).len(), v.base.1.len()), (7, 0, 0));
+    // All secrets alone do not clear a room.
+    let mut map = Map::default();
+    read(&mut map, &mut s, 0, Some(0), max, max);
+    read(&mut map, &mut s, ARRIVED, Some(0), max, max);
+    assert_eq!(marks(&map, &s), [None]);
+}
+
+#[test]
+fn a_cleared_room_without_secrets_is_green_at_once() {
+    let mut s = scanner(&[(bare(), &[[0, 0]], true)]);
+    let mut map = Map::default();
+    rise(&mut map, &mut s, 0, Some(0), &[], &[]);
+    assert_eq!(marks(&map, &s), [GREEN]);
+}
+
+#[test]
+fn your_room_is_settled_even_when_you_leave_early() {
+    let two = || scanner(&[(normal(0), &[[0, 0]], true), (normal(1), &[[1, 0]], true)]);
+    // Yours before a teammate's, whether they are seen or not.
+    for mates in [&[Some(1)][..], &[None]] {
+        let (mut s, mut map) = (two(), Map::default());
+        rise(&mut map, &mut s, 0, Some(0), mates, &[]);
+        assert_eq!(marks(&map, &s), [WHITE, None]);
+    }
+    // A mob left while the number moves: it waits, then the next visit settles it.
+    let (mut s, mut map) = (two(), Map::default());
+    rise(&mut map, &mut s, 0, Some(0), &[None], &[0]);
+    assert_eq!(marks(&map, &s), [None, None]);
+    map.update(&mut s, &Facts { percent: 15, ..facts(200, Some(0), &[], &[]) });
+    map.update(&mut s, &Facts { percent: 15, ..facts(200 + ARRIVED, Some(0), &[], &[]) });
+    assert_eq!(marks(&map, &s), [WHITE, None]);
+    // Its last mob dies and you are gone before the number moves.
+    let (mut s, mut map) = (two(), Map::default());
+    map.update(&mut s, &facts(0, Some(0), &[], &[0]));
+    map.update(&mut s, &facts(100, Some(0), &[], &[]));
+    map.update(&mut s, &facts(104, None, &[], &[]));
+    rise(&mut map, &mut s, 110, None, &[None], &[]);
+    assert_eq!(marks(&map, &s), [WHITE, None]);
+}
+
+#[test]
+fn a_teammates_room_needs_to_be_certain() {
+    let two = || scanner(&[(normal(0), &[[0, 0]], false), (normal(1), &[[1, 0]], false)]);
+    let (mut s, mut map) = (two(), Map::default());
+    rise(&mut map, &mut s, 0, None, &[Some(1)], &[]);
+    assert_eq!(marks(&map, &s), [None, WHITE]);
+    assert!(s.rooms[1].visited && !s.rooms[0].visited);
+    // Two places it could be, someone out of sight, or a mob left.
+    for (mates, starred) in [(&[Some(0), Some(1)][..], &[][..]), (&[Some(1), None], &[]), (&[Some(1)], &[1])] {
+        let (mut s, mut map) = (two(), Map::default());
+        rise(&mut map, &mut s, 0, None, mates, starred);
+        assert_eq!(marks(&map, &s), [None, None], "{mates:?} {starred:?}");
+    }
+    // The first reading and a rejoin's jump are no rise.
+    let (mut s, mut map) = (scanner(&[("Old Trap", &[[0, 0]], false), (normal(1), &[[1, 0]], false)]), Map::default());
+    for (ticks, percent) in [(0, 0), (30, 60), (100, 60)] {
+        map.update(&mut s, &Facts { percent, ..facts(ticks, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
+}
+
+#[test]
+fn puzzles_blood_and_entrance_are_marked_from_what_the_game_says() {
+    let mut s = scanner(&[("Higher Blaze", &[[0, 0]], false), ("Quiz", &[[1, 0]], false), ("Blood", &[[2, 0]], true), ("Entrance", &[[3, 0]], true), ("Fairy", &[[4, 0]], true)]);
+    let mut map = Map::default();
+    map.update(&mut s, &facts(0, None, &[], &[]));
+    assert_eq!(marks(&map, &s), [None, None, None, GREEN, None]);
+    let puzzle = |name: &str, mark| Puzzle { name: name.into(), mark, by: String::new() };
+    let puzzles = [puzzle("Higher Or Lower", '✔'), puzzle("Quiz", '✖')];
+    map.update(&mut s, &Facts { puzzles: &puzzles, blood_done: true, ..facts(4, None, &[], &[]) });
+    // Blaze has a secret still to get; blood has none.
+    assert_eq!(marks(&map, &s), [WHITE, Some(Mark::Failed), GREEN, GREEN, None]);
+    assert!(s.rooms[0].visited);
+    assert_eq!(painted(&view(&mut map, &s), CROSS).len(), 12);
+    // A puzzle finishing explains a rise: your room is not marked for it.
+    let mut s = scanner(&[("Old Trap", &[[0, 0]], true), ("Quiz", &[[1, 0]], false)]);
+    let mut map = Map::default();
+    let done = [puzzle("Quiz", '✔')];
+    map.update(&mut s, &facts(0, Some(0), &[], &[]));
+    for (at, percent) in [(30, 15), (30 + SETTLE, 15)] {
+        map.update(&mut s, &Facts { puzzles: &done, percent, ..facts(at, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, GREEN]);
+}
+
+#[test]
+fn only_explored_rooms_show_and_doors_hint_the_rest() {
+    let mut s = scanner(&[("Quiz", &[[0, 0]], true), ("Altar", &[[1, 0], [2, 0]], false), ("Blood", &[[4, 4]], false)]);
+    let mut map = Map::default();
+    let v = view(&mut map, &s);
+    // Without a door, the unexplored rooms are not there at all.
+    assert_eq!(painted(&v, PUZZLE), [cell(0, 0)]);
+    assert!(painted(&v, UNKNOWN).is_empty() && painted(&v, QUESTION).is_empty());
+    s.doors.push(Door { cells: [[0, 0], [1, 0]], kind: DoorKind::Normal });
+    let v = view(&mut map, &s);
+    // A grey square with a "?", and a grey door to it: not the room's shape.
+    assert_eq!(painted(&v, UNKNOWN), [cell(1, 0), [PAD + CELL, PAD + 4.0, GAP, DOOR]]);
+    assert_eq!(painted(&v, QUESTION).len(), 5);
+    assert!(painted(&v, NORMAL).is_empty());
+}
+
+#[test]
+fn doors_into_special_rooms_take_their_colour() {
+    let mut s = scanner(&[
+        (normal(0), &[[0, 0]], true),
+        (normal(1), &[[1, 0]], true),
+        ("Quiz", &[[2, 0]], true),
+        ("Fairy", &[[3, 0]], true),
+        ("Blood", &[[4, 0]], true),
+        ("Old Trap", &[[0, 1]], true),
+        ("Dragon", &[[1, 1]], true),
+        ("Entrance", &[[2, 1]], true),
+        (normal(2), &[[3, 1]], true),
+    ]);
+    let cases = [
+        ([0, 0], [1, 0], NORMAL),
+        ([1, 0], [2, 0], PUZZLE),
+        ([2, 0], [3, 0], PUZZLE),
+        ([3, 0], [4, 0], BLOOD),
+        ([0, 0], [0, 1], TRAP),
+        ([1, 0], [1, 1], MINIBOSS),
+        ([2, 1], [3, 1], ENTRANCE),
+    ];
+    for (a, b, want) in cases {
+        s.doors = vec![Door { cells: [a, b], kind: DoorKind::Normal }];
+        assert_eq!(stubs(&view(&mut Map::default(), &s)), [want], "{a:?} {b:?}");
+    }
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true), ("Fairy", &[[1, 0]], true)]);
+    s.doors = vec![Door { cells: [[0, 0], [1, 0]], kind: DoorKind::Normal }];
+    assert_eq!(stubs(&view(&mut Map::default(), &s)), [FAIRY]);
+}
+
+#[test]
+fn rooms_merge_into_their_shape_with_one_mark() {
+    let s = scanner(&[(normal(0), &[[0, 0], [1, 0], [2, 0]], true), ("Quiz", &[[0, 1], [1, 1], [0, 2], [1, 2]], true)]);
+    let v = view(&mut Map::default(), &s);
+    assert_eq!(painted(&v, NORMAL), [[PAD, PAD, 3.0 * PITCH - GAP, CELL]]);
+    assert_eq!(painted(&v, PUZZLE), [[PAD, PAD + PITCH, 2.0 * PITCH - GAP, 2.0 * PITCH - GAP]]);
+    let mut s = scanner(&[(normal(0), &[[0, 0], [0, 1], [1, 1]], true)]);
+    let mut map = Map::default();
+    // Its mobs were seen, so the rise is safe to take as yours.
+    map.update(&mut s, &facts(0, Some(0), &[], &[0]));
+    rise(&mut map, &mut s, 4, Some(0), &[], &[]);
+    let v = view(&mut map, &s);
+    assert_eq!(painted(&v, NORMAL), [[PAD, PAD + PITCH, PITCH + CELL, CELL], [PAD, PAD, CELL, PITCH + CELL]]);
+    let check = painted(&v, DONE);
+    assert!(check.len() == 7 && check.iter().all(|r| r[0] < PAD + CELL && r[1] < PAD + CELL));
+}
+
+#[test]
+fn small_floors_sit_in_the_middle() {
+    let s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let v = Map::default().view(&s, "F1", PLAYER, 0.0, None, &[]);
+    assert_eq!(painted(&v, NORMAL)[0][..2], [PAD + PITCH, PAD + PITCH / 2.0]);
+    // A room outside the expected size widens it.
+    let s = scanner(&[(normal(0), &[[5, 0]], true)]);
+    let v = Map::default().view(&s, "F1", PLAYER, 0.0, None, &[]);
+    assert_eq!(painted(&v, NORMAL)[0][0], PAD + 5.0 * PITCH);
+}
+
+#[test]
+fn rectangles_are_rebuilt_only_on_a_change() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true), ("Quiz", &[[1, 0]], false)]);
+    let mut map = Map::default();
+    let first = view(&mut map, &s).base;
+    assert!(Arc::ptr_eq(&first, &map.view(&s, "F7", [-150.0, 70.0, -185.0], 90.0, None, &[]).base));
+    s.rooms[1].visited = true;
+    assert!(!Arc::ptr_eq(&first, &view(&mut map, &s).base));
+}
+
+#[test]
+fn teammates_are_dots() {
+    let s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let mates = [
+        Mate { at: Some([-153.0, 70.0, -185.0]), color: 0xFF123456, initial: "S".into() },
+        Mate { at: None, color: 0xFF654321, initial: "T".into() },
+    ];
+    let mut map = Map::default();
+    let v = map.view(&s, "F7", PLAYER, 0.0, None, &mates);
+    let dot = v.fills.iter().find(|f| f.1 == 0xFF123456).unwrap().0;
+    // In the middle of the second cell.
+    assert_eq!(dot, [PAD + PITCH + 4.5, PAD + 4.5, 3.0, 3.0]);
+    assert!(v.labels.is_empty() && !v.fills.iter().any(|f| f.1 == 0xFF654321));
+    map.names = true;
+    assert_eq!(map.view(&s, "F7", PLAYER, 0.0, None, &mates).labels[0].1, "S");
+}
+
+#[test]
+fn every_arrow_points_where_you_look_and_stays_small() {
+    for (style, _) in Arrow::ALL {
+        for yaw in [0.0f32, 30.0, 135.0, 250.0] {
+            let mut quads = Vec::new();
+            arrow::shapes(style, [50.0, 40.0], yaw, &mut quads);
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            // How far the shapes reach ahead, behind and to the sides.
+            let (mut ahead, mut behind, mut side) = (0.0f32, 0.0f32, 0.0f32);
+            for [x, y] in quads.iter().flat_map(|q| q.0) {
+                let [dx, dy] = [x - 50.0, y - 40.0];
+                let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin);
+                (ahead, behind, side) = (ahead.max(v), behind.max(-v), side.max(u.abs()));
+            }
+            assert!(ahead > behind + 0.5, "{style:?} {yaw}: {ahead} {behind}");
+            // Under half a room square each way from the middle.
+            assert!(ahead < 5.0 && behind < 4.0 && side < 4.0, "{style:?}: {ahead} {behind} {side}");
+        }
+    }
+}
+
+#[test]
+fn the_arrow_follows_every_frame() {
+    let s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let mut map = Map::default();
+    map.arrow = Arrow::Chevron;
+    let mut v = view(&mut map, &s);
+    assert_eq!(v.arrow, Some((Arrow::Chevron, [9.0, 9.0], 0.0)));
+    v.turn([-153.0, 70.0, -185.0], 31.5);
+    assert_eq!(v.arrow, Some((Arrow::Chevron, [24.0, 9.0], 31.5)));
+}
+
+#[test]
+fn settings_save_and_load() {
+    let mut a = Map::default();
+    a.secrets = false;
+    a.names = true;
+    a.arrow = a.arrow.next().next();
+    let mut b = Map::default();
+    b.load(&a.serialize());
+    assert!(!b.secrets && b.names && b.arrow == Arrow::Chevron);
+    b.reset();
+    assert!(!b.secrets && b.names && b.arrow == Arrow::Chevron);
+    let mut old = Map::default();
+    old.load("map true 0.8 0.14 1\n");
+    assert!(old.secrets && !old.names && old.arrow == Arrow::Mint);
+}
+
+fn shaped(shape: &str) -> &'static str {
+    ROOMS.iter().find(|r| r.kind == "NORMAL" && r.shape == shape && r.secrets > 1).unwrap().name
+}
+
+/// A long room over cells 0 to 2, and a small one far from it.
+fn long() -> (Scanner, Map) {
+    let s = scanner(&[(shaped("1x3"), &[[0, 0], [1, 0], [2, 0]], true), (normal(0), &[[4, 0]], true)]);
+    (s, Map::default())
+}
+
+/// Through all three cells of the long room.
+const WALK: [[f64; 3]; 3] = [[-185.0, 70.0, -185.0], [-153.0, 70.0, -185.0], [-121.0, 70.0, -185.0]];
+
+#[test]
+fn a_big_room_is_not_yours_until_all_of_it_was_seen() {
+    // A teammate clears theirs while the far end of yours is unseen.
+    let (mut s, mut map) = long();
+    rise(&mut map, &mut s, 0, Some(0), &[Some(1)], &[]);
+    assert_eq!(marks(&map, &s), [None, WHITE]);
+    // With them out of sight nobody gets it, and a later rise still does not.
+    let (mut s, mut map) = long();
+    rise(&mut map, &mut s, 0, Some(0), &[None], &[]);
+    rise(&mut map, &mut s, 100, None, &[None], &[]);
+    assert_eq!(marks(&map, &s), [None, None]);
+    // From the middle, mobs at both far ends can still be out of reach.
+    for ticks in [200, 200 + ARRIVED] {
+        map.update(&mut s, &Facts { percent: 20, at: WALK[1], ..facts(ticks, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
+    // Walking through all of it settles it.
+    for (i, at) in WALK.into_iter().enumerate() {
+        map.update(&mut s, &Facts { percent: 20, at, ..facts(300 + 20 * i as u32, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [WHITE, None]);
+    // Once its mobs were seen, it is yours without the walk.
+    let (mut s, mut map) = long();
+    map.update(&mut s, &facts(0, Some(0), &[], &[0]));
+    rise(&mut map, &mut s, 4, Some(0), &[None], &[]);
+    assert_eq!(marks(&map, &s), [WHITE, None]);
+}
+
+#[test]
+fn a_room_cleared_before_you_came_gets_its_check() {
+    let stay = |name: &str, cells: &[[i32; 2]], walk: &[[f64; 3]], until, starred: &[usize]| {
+        let mut s = scanner(&[(name, cells, true)]);
+        let mut map = Map::default();
+        for &at in walk {
+            map.update(&mut s, &Facts { at, ..facts(0, Some(0), &[], starred) });
+        }
+        map.update(&mut s, &Facts { at: walk[0], ..facts(until, Some(0), &[], &[]) });
+        marks(&map, &s)[0]
+    };
+    let rare = ROOMS.iter().find(|r| r.kind == "RARE" && r.shape == "1x1" && r.secrets > 0).unwrap().name;
+    for name in [normal(0), rare] {
+        assert_eq!(stay(name, &[[0, 0]], &[PLAYER], BEFORE, &[]), WHITE, "{name}");
+    }
+    assert_eq!(stay(normal(0), &[[0, 0]], &[PLAYER], BEFORE - 1, &[]), None);
+    // A star was there.
+    assert_eq!(stay(normal(0), &[[0, 0]], &[PLAYER], BEFORE, &[0]), None);
+    let champion = ROOMS.iter().find(|r| r.kind == "CHAMPION" && r.shape == "1x1").unwrap().name;
+    for name in [champion, "Old Trap", "Fairy", "Blood", "Quiz"] {
+        assert_eq!(stay(name, &[[0, 0]], &[PLAYER], BEFORE, &[]), None, "{name}");
+    }
+    let cells = [[0, 0], [1, 0], [2, 0]];
+    assert_eq!(stay(shaped("1x3"), &cells, &WALK[..2], BEFORE, &[]), None);
+    assert_eq!(stay(shaped("1x3"), &cells, &WALK, BEFORE, &[]), WHITE);
+    // Part of it has not been read yet.
+    assert_eq!(stay(shaped("1x3"), &cells[..2], &WALK, BEFORE, &[]), None);
+}
+
+#[test]
+fn switching_the_map_back_on_is_no_rise() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], false), (normal(1), &[[1, 0]], false)]);
+    let mut map = Map::default();
+    map.update(&mut s, &facts(0, None, &[], &[]));
+    map.pause();
+    for at in [900, 900 + SETTLE] {
+        map.update(&mut s, &Facts { percent: 60, ..facts(at, None, &[Some(1)], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
+}

@@ -304,15 +304,15 @@ fn health(host: &dyn ClientHost, e: EntityRef) -> Option<f32> {
 
 /// A box, a line up into the sky and a name.
 fn beacon(out: &mut dyn WorldDrawContext, at: [i32; 3], color: u32, label: &str, lines: &mut Vec<WorldLine>) {
-    draw::cube(at, color, lines);
+    draw::cube_far(at, color, lines);
     let [x, y, z] = draw::middle(at);
     draw::line([x, y + 0.5, z], [x, y + 40.0, z], color, lines);
-    draw::tag(out, [x, y + 1.0, z], label);
+    draw::tag_far(out, [x, y + 1.0, z], label);
 }
 
 /// A see-through filled box.
 fn solid(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldQuad>) {
-    let color = color & 0x00FF_FFFF | 0x8000_0000;
+    let color = color & 0x00FF_FFFF | 0x5000_0000;
     let corner = |bits: usize| std::array::from_fn(|i| if bits >> i & 1 == 0 { min[i] } else { max[i] });
     for face in [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]] {
         out.push(WorldQuad::new(face.map(corner), color, WorldDepth::ThroughWalls));
@@ -610,7 +610,7 @@ impl Kuudra {
         let mut quads = Vec::new();
         if let Some((boss, hp)) = self.boss.filter(|b| b.1 > 0.0) {
             if let Some([min, max]) = boss.bounding_box(host).filter(|_| self.on("k-box")) {
-                draw::outline(min, max, RED, &mut lines);
+                draw::mob_far(min, max, RED, &mut lines);
             }
             if let (Some([x, y, z]), Some([yaw, pitch]), true) =
                 (boss.position(host), boss.rotation(host), self.on("k-hp"))
@@ -632,7 +632,7 @@ impl Kuudra {
         }
         if self.phase == 2 && self.on("k-piles") {
             for (at, name) in &self.piles {
-                beacon(out, *at, 0xFFAA0000, name, &mut lines);
+                beacon(out, *at, RED, name, &mut lines);
             }
         }
         if !lines.is_empty() {
@@ -648,18 +648,18 @@ impl Kuudra {
             for spot in Spot::ALL {
                 if let Some(at) = spot.drop_off().filter(|_| !self.filled[spot as usize]) {
                     let color = if self.missing == Some(spot) { GREEN } else { RED };
-                    beacon(out, at, color, "§ePlace Here!", lines);
+                    beacon(out, at, color, "Place Here!", lines);
                 }
             }
         }
         if self.on("k-pickup") {
             for (_, at) in &self.giants {
-                beacon(out, *at, 0xFFFFFF55, "Pick Up!", lines);
+                beacon(out, *at, draw::GOLD, "Pick Up!", lines);
             }
         }
         if self.on("k-names") {
             for spot in Spot::ALL {
-                draw::tag(out, draw::middle(spot.pickup()), &format!("§e{}", spot.name()));
+                draw::tag_far(out, draw::middle(spot.pickup()), spot.name());
             }
         }
     }
@@ -679,7 +679,7 @@ impl Kuudra {
         for (i, lineup) in pearls::ordered(feet.map(|v| v.floor() as i32)).into_iter().enumerate() {
             if preset {
                 for &from in lineup.from {
-                    draw::cube(from, lineup.color, lines);
+                    draw::cube_far(from, lineup.color, lines);
                 }
             }
             if near_only && i > 0 {
@@ -694,10 +694,10 @@ impl Kuudra {
             // A double pearl goes to whichever spot is missing.
             let goal = if lineup.supply == Spot::Square { self.missing } else { Some(lineup.supply) };
             let Some(drop) = goal.and_then(Spot::drop_off).filter(|_| aim) else { continue };
-            draw::cube([drop[0], drop[1] + 1, drop[2]], 0xFFAA00AA, lines);
+            draw::cube_far([drop[0], drop[1] + 1, drop[2]], draw::PURPLE, lines);
             let Some(throw) = pearls::throw(feet, drop) else { continue };
             for (at, ticks) in [throw.high, throw.flat].into_iter().flatten() {
-                solid(at.map(|v| v - 0.06), at.map(|v| v + 0.06), 0xFFAA00AA, quads);
+                solid(at.map(|v| v - 0.06), at.map(|v| v + 0.06), draw::PURPLE, quads);
                 let text = Text::literal(&format!("{ticks}t"));
                 let _ = out.name_tag(at, &text, NameTagOptions::new(true, false, 0xF0).with_scale(0.012));
             }

@@ -339,7 +339,7 @@ fn list(chests: &[&Chest], stale: Option<&str>, detail: bool) -> Vec<Line> {
             (false, false) => " + ?",
             (false, true) => "",
         };
-        let color = if c.profit >= 0.0 { 0xFF55FF55 } else { 0xFFFF5555 };
+        let color = if c.profit >= 0.0 { crate::draw::GREEN } else { crate::draw::RED };
         out.push((format!("{} {}{more}", c.name, coins(c.profit)), color));
         if detail {
             out.extend(c.unknown.iter().take(SHOWN).map(|item| (format!(" ? {item}"), GRAY)));
@@ -461,7 +461,7 @@ impl Profit {
         // A chest of unknown cost is never called the best.
         let profits: Vec<Option<f64>> =
             self.seen.iter().map(|s| s.1.as_ref().filter(|c| !c.cost_unknown).map(|c| c.profit)).collect();
-        for (&slot, color) in best(&profits).iter().zip([0x8000AA00, 0x80FFFF55]) {
+        for (&slot, color) in best(&profits).iter().zip([0x80468F68, 0x80B8863C]) {
             if let Some(Some(rect)) = boxes.get(slot) {
                 draw.fill(*rect, color);
             }

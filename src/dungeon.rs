@@ -134,6 +134,11 @@ impl Dungeon {
         }
     }
 
+    /// The Watcher has let the party pass.
+    pub fn watcher_done(&self) -> bool {
+        self.watcher_done
+    }
+
     /// Boss rooms sit beyond fixed coordinates.
     pub fn update_boss(&mut self, x: f64, z: f64) {
         self.in_boss = match self.floor_number() {

@@ -266,12 +266,12 @@ impl Tracker {
             let worth = worth.map_or("?".into(), coins);
             out.push(row(format!("{name} x{count} "), GRAY, worth));
         }
-        out.push(row("Key costs ".into(), 0xFFFF5555, coins(cost)));
-        out.push(row("Profit ".into(), 0xFF55FF55, format!("{}{mark}", coins(total - cost))));
+        out.push(row("Key costs ".into(), crate::draw::RED, coins(cost)));
+        out.push(row("Profit ".into(), crate::draw::GREEN, format!("{}{mark}", coins(total - cost))));
         let chests = self.free + self.paid;
-        out.push(row(format!("Chests {} free, {} paid ", self.free, self.paid), 0xFFFFFF55, String::new()));
+        out.push(row(format!("Chests {} free, {} paid ", self.free, self.paid), crate::draw::WHITE, String::new()));
         if chests > 0 {
-            out.push(row("Per chest ".into(), 0xFFFFAA00, coins((total - cost) / chests as f64)));
+            out.push(row("Per chest ".into(), crate::draw::GOLD, coins((total - cost) / chests as f64)));
         }
         self.shown = out;
     }

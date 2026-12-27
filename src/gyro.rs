@@ -81,15 +81,13 @@ impl Gyro {
         let color = if self.remaining(Instant::now()).is_some() { draw::RED } else { draw::PURPLE };
         let [cx, cz] = [f64::from(x) + 0.5, f64::from(z) + 0.5];
         let mut lines = Vec::new();
-        const SIDES: u32 = 48;
-        for height in [1.05, 1.35] {
-            let point = |i: u32| {
-                let a = f64::from(i) / f64::from(SIDES) * std::f64::consts::TAU;
-                [cx + RADIUS * a.cos(), f64::from(y) + height, cz + RADIUS * a.sin()]
-            };
-            for i in 0..SIDES {
-                line(point(i), point(i + 1), color, &mut lines);
-            }
+        const SIDES: u32 = 24;
+        let point = |i: u32| {
+            let a = f64::from(i) / f64::from(SIDES) * std::f64::consts::TAU;
+            [cx + RADIUS * a.cos(), f64::from(y) + 1.1, cz + RADIUS * a.sin()]
+        };
+        for i in 0..SIDES {
+            line(point(i), point(i + 1), color, &mut lines);
         }
         let _ = out.lines(&lines);
     }

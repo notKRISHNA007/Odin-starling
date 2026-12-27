@@ -78,6 +78,11 @@ impl Players {
         self.read().contains_key(&id)
     }
 
+    /// Every real player seen, hidden or not.
+    pub fn entities(&self) -> Vec<EntityRef> {
+        self.read().values().map(|p| p.entity).collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.read().is_empty()
     }

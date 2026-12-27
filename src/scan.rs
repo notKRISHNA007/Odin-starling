@@ -152,7 +152,7 @@ fn gap([a, b]: [Cell; 2], block: &dyn Fn(Pos) -> Option<String>) -> Option<Optio
     loaded.then_some(solid.then_some(kind))
 }
 
-fn size(shape: &str) -> usize {
+pub fn size(shape: &str) -> usize {
     match shape {
         "1x1" => 1,
         "1x2" => 2,
