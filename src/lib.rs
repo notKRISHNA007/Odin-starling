@@ -13,12 +13,14 @@ mod hits;
 mod hud;
 mod items;
 mod json;
+mod kuudra;
 mod lag;
 mod location;
 mod map;
 mod marks;
 mod menu;
 mod name;
+mod pearls;
 mod players;
 mod prices_data;
 mod profit;
@@ -40,6 +42,7 @@ mod text;
 mod timers;
 mod ui;
 mod unpack;
+mod vesuvius;
 mod world;
 
 use location::{Island, Location, Snapshot};
@@ -115,6 +118,15 @@ struct State {
     hidden: players::Hidden,
     profit: profit::Profit,
     term_cache: terminals::Cache<ItemStack>,
+    kuudra: kuudra::Kuudra,
+    tracker: vesuvius::Tracker,
+    /// The reward chest the tracker last read.
+    reward: Option<ItemStack>,
+    /// Marks of the Vesuvius list and the perk menu.
+    vesuvius: croesus::Croesus,
+    perks: croesus::Croesus,
+    /// "Reset tracker" was tapped once.
+    reset_armed: bool,
     /// The settings file could not be read: never write over it.
     read_only: bool,
     /// Said in chat once the player is there.
@@ -173,6 +185,8 @@ impl State {
             chests: self.croesus.chests,
             room,
             alert: self.alert.as_ref(),
+            kuudra: &self.kuudra,
+            tracker: &self.tracker.shown,
         };
         self.lines = ui::names()
             .map(|n| if self.ui.enabled(n) { hud::lines(n, &data) } else { Vec::new() })
@@ -252,6 +266,17 @@ impl State {
                 rows.push(Row { label: self.extras.range_label(), on: None, action: Some(Action::NextRange) });
                 rows
             }
+            Tab::Kuudra => {
+                let mut rows = widgets(&menu::KUUDRA);
+                rows.extend(
+                    kuudra::SWITCHES
+                        .iter()
+                        .map(|&(name, label, _)| switch(label, self.kuudra.on(name), Action::Kuudra(name))),
+                );
+                let label = if self.reset_armed { "Tap again to reset" } else { "Reset tracker" };
+                rows.push(Row { label: label.into(), on: None, action: Some(Action::KuudraReset) });
+                rows
+            }
         }
     }
 
@@ -282,7 +307,15 @@ impl State {
             }
             return false;
         };
+        let armed = std::mem::take(&mut self.reset_armed);
         match action {
+            Action::Kuudra(name) => {
+                self.kuudra.toggle(name);
+                self.perks.forget();
+                self.dirty = true;
+            }
+            Action::KuudraReset if armed => self.tracker.reset(),
+            Action::KuudraReset => self.reset_armed = true,
             Action::Tab(tab) => self.menu.switch(tab),
             Action::Page(by) => self.menu.turn(by),
             Action::Widget(name) => {
@@ -487,7 +520,7 @@ impl State {
     }
 
     fn save(&mut self) {
-        if !(self.ui.dirty || self.dirty || self.world.dirty || self.solvers.dirty || self.secrets.dirty) {
+        if !(self.ui.dirty || self.dirty || self.world.dirty || self.solvers.dirty || self.secrets.dirty || self.tracker.dirty) {
             return;
         }
         if let Some(path) = self.save_path.as_ref().filter(|_| !self.read_only) {
@@ -496,7 +529,8 @@ impl State {
             let data = self.ui.serialize() + &self.splits.serialize() + &self.world.serialize() + &self.solvers.serialize() + &paul
                 + &self.flags() + &self.secrets.serialize()
                 + &self.sim.serialize()
-                + &self.extras.serialize();
+                + &self.extras.serialize()
+                + &self.kuudra.serialize() + &self.tracker.serialize();
             let _ = save::write(path, &data);
         }
         self.ui.dirty = false;
@@ -504,6 +538,7 @@ impl State {
         self.world.dirty = false;
         self.solvers.dirty = false;
         self.secrets.dirty = false;
+        self.tracker.dirty = false;
     }
 
     /// Loads the settings file and remembers where to write them.
@@ -548,6 +583,11 @@ impl State {
         self.ticks_boss = Default::default();
         self.terminals = Default::default();
         self.room = None;
+        self.kuudra.leave();
+        self.tracker.open = None;
+        self.reward = None;
+        self.vesuvius.forget();
+        self.perks.forget();
     }
 
     fn load(&mut self, data: &str) {
@@ -558,6 +598,8 @@ impl State {
         self.secrets.load(data);
         self.sim.load(data);
         self.extras.load(data);
+        self.kuudra.load(data);
+        self.tracker.load(data);
         for line in data.lines() {
             if let Some((name, on)) = line.strip_prefix("flag\t").and_then(|l| l.split_once('\t')) {
                 if let Some(flag) = self.flag(name) {
@@ -650,6 +692,82 @@ impl State {
         lines
     }
 
+    /// A server chat line for the Kuudra features. `at` is the player's block.
+    fn kuudra_chat(&mut self, message: &str, at: Option<[i32; 3]>) -> Vec<Text> {
+        let now = Instant::now();
+        let tracking = self.ui.enabled("ktracker");
+        if tracking {
+            self.tracker.chat(message, now);
+        }
+        if self.location.island != Island::Kuudra {
+            return Vec::new();
+        }
+        if tracking && kuudra::parse(message) == Some(kuudra::Said::Done) {
+            self.tracker.run(self.kuudra.elapsed(now));
+        }
+        let own = self.own.as_ref().map_or("You", |o| o.0.as_str());
+        let news = self.kuudra.chat(message, own, at, now);
+        if let Some(alert) = news.alert {
+            self.alert(&alert);
+            self.chime = true;
+        }
+        news.lines
+    }
+
+    /// The tracker box's lines, when they changed and can be seen.
+    fn refresh_tracker(&mut self) {
+        let here = matches!(self.location.island, Island::Kuudra | Island::CrimsonIsle);
+        if !self.tracker.stale || !here || !self.ui.enabled("ktracker") {
+            return;
+        }
+        if let Some(folder) = self.save_path.as_ref().and_then(|p| p.parent()) {
+            self.tracker.rebuild(self.profit.prices(folder));
+        }
+    }
+
+    /// Remembers the reward chest on screen, for the click that claims it.
+    fn see_reward(&mut self, host: &dyn ClientHost, paid: bool) {
+        let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
+        // Empty while the chest is on the cursor: keep what was read.
+        let Some(stack) = menu.slot(host, 31).flatten() else { return };
+        let now = Instant::now();
+        let fresh = self.tracker.open.as_ref().is_some_and(|o| now.duration_since(o.seen).as_secs() < 1);
+        if !fresh || self.reward.as_ref() != Some(&stack) {
+            let lore = profit::lore(host, &stack);
+            self.reward = Some(stack);
+            self.tracker.open = Some(vesuvius::Open { paid, lore, seen: now, claimed: false });
+        } else if let Some(open) = &mut self.tracker.open {
+            open.seen = now;
+        }
+    }
+
+    /// Kuudra's own container screens: perks, the run list and reward chests.
+    fn draw_kuudra_screen(&mut self, host: &dyn ClientHost, title: &str, draw: &mut dyn mod_api::DrawContext) {
+        if title == "Perk Menu" && self.kuudra.on("k-perks") {
+            let keep = self.kuudra.on("k-stunperks");
+            self.perks.mark_with(host, draw, &|name, _| {
+                kuudra::unused_perk(name, keep).then_some(croesus::Status::Done)
+            });
+        }
+        if vesuvius::is_list(title) && self.kuudra.on("k-vesuvius") {
+            self.vesuvius.mark_with(host, draw, &vesuvius::status);
+        }
+        let Some(slots) = vesuvius::chest_slots(title) else { return };
+        if self.ui.enabled("ktracker") && slots.len() == 1 {
+            self.see_reward(host, title == "Paid Chest");
+        }
+        if self.kuudra.on("k-chests") {
+            let count = slots.last().map_or(0, |s| s + 1);
+            self.profit.draw_chests(host, draw, count, &|prices, i, stack| {
+                if !slots.contains(&i) {
+                    return None;
+                }
+                let name = stack.custom_name(host).ok().flatten().map(|t| text::strip_codes(&text::raw(&t)));
+                vesuvius::read(title, i, name, &profit::lore(host, stack), prices)
+            });
+        }
+    }
+
     /// The chat reply to the text after `/odin`.
     fn run(&mut self, args: &str) -> Vec<Text> {
         match args.trim() {
@@ -727,6 +845,7 @@ impl State {
             }
             "prices" => {
                 let Some(folder) = self.save_path.as_ref().and_then(|p| p.parent()) else { return Vec::new() };
+                self.tracker.stale = true;
                 vec![prefixed(&self.profit.load(folder), "white")]
             }
             "prices update" => {
@@ -1028,6 +1147,16 @@ impl Hooks for OdinPort {
         } else {
             s.map = None;
         }
+        if s.location.island == Island::Kuudra {
+            let State { kuudra, location, ticks, .. } = &mut *s;
+            if let Some(alert) = kuudra.tick(host, *ticks, location.floor.as_deref()) {
+                s.alert(alert);
+                s.chime = true;
+            }
+        }
+        if s.ticks % POLL_TICKS == 0 {
+            s.refresh_tracker();
+        }
         if std::mem::take(&mut s.chime) {
             // Our own sound hook takes the lock, so let go of it first.
             drop(s);
@@ -1097,6 +1226,8 @@ impl Hooks for OdinPort {
             let added = s.world.chat(&message, own.as_deref());
             let mut lines = s.chat(&message);
             lines.extend(added.map(|m| prefixed(&m, "green")));
+            let at = host.local_player().and_then(|p| p.entity().position_at(host, 1.0));
+            lines.extend(s.kuudra_chat(&message, at.map(|p| p.map(|v| v.floor() as i32))));
             if s.location.island == Island::Dungeon {
                 if let Some(answer) = s.solvers.chat(host, &message) {
                     s.alert = Some((answer, Instant::now() + Duration::from_secs(6)));
@@ -1159,13 +1290,34 @@ impl Hooks for OdinPort {
                 }
                 s.boss.draw(&mut *event.draw);
             }
+            if s.location.island == Island::Kuudra {
+                let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
+                s.kuudra.draw(host, &mut *event.draw, feet);
+            }
         }
     }
 
-    fn client_packet_send(&self, _host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
+    fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
         let _timer = self.lag.time(lag::Hook::PacketSend);
-        if event.packet.id.to_string() == "minecraft:use_item_on" {
+        let id = event.packet.id.to_string();
+        if id == "minecraft:use_item_on" {
             lock(&self.state).world.clicked();
+        }
+        // Only read, never changed: a click on a reward chest is followed by
+        // the chest showing on the cursor.
+        if id == "minecraft:container_click" {
+            let mut s = lock(&self.state);
+            let open = s.tracker.open.as_ref();
+            if open.is_some_and(|o| !o.claimed && o.seen.elapsed() < Duration::from_secs(1)) {
+                let carried = host
+                    .local_player()
+                    .and_then(|p| p.container_menu(host))
+                    .and_then(|m| m.carried(host))
+                    .flatten();
+                if carried.is_some_and(|c| c.item().id(host) == Some("minecraft:chest")) {
+                    s.tracker.claim(Instant::now());
+                }
+            }
         }
         Flow::Continue
     }
@@ -1316,6 +1468,7 @@ impl Hooks for OdinPort {
         s.performance.tps = Default::default();
         s.gyro.reset();
         s.beams.clear();
+        s.kuudra.leave();
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
@@ -1394,6 +1547,12 @@ impl Hooks for OdinPort {
                 let mut s = lock(&self.state);
                 if s.location.in_skyblock && s.extras.on("profit") {
                     s.profit.draw(host, &mut *event.draw);
+                }
+            }
+            if title == "Perk Menu" || vesuvius::is_list(&title) || vesuvius::chest_slots(&title).is_some() {
+                let mut s = lock(&self.state);
+                if s.location.in_skyblock {
+                    s.draw_kuudra_screen(host, &title, &mut *event.draw);
                 }
             }
             if let Some(kind) = terminals::kind(&title) {
@@ -1511,9 +1670,34 @@ mod tests {
     }
 
     #[test]
+    fn kuudra_settings_and_tracker_survive_old_saves() {
+        let mut s = State::default();
+        s.load("paul\ttrue\nflag\tbeam\ttrue\nchests false 0.6 0.44 1\n");
+        assert!(s.kuudra.on("k-box") && !s.kuudra.on("k-crate") && !s.ui.enabled("ktracker"));
+        assert!(s.ui.enabled("kuudra") && s.ui.enabled("build") && s.ui.enabled("fresh"));
+        s.location.island = Island::Kuudra;
+        s.kuudra_chat("[NPC] Elle: Okay adventurers, I will go and fish up Kuudra!", None);
+        assert_eq!(s.ui.toggle("ktracker"), Ok(true));
+        s.kuudra_chat(
+            "[NPC] Elle: Good job everyone. A hard fought battle come to an end. Let's get out of here before we run into any more trouble!",
+            None,
+        );
+        s.kuudra.toggle("k-crate");
+        let data = s.ui.serialize() + &s.kuudra.serialize() + &s.tracker.serialize();
+        let mut other = State::default();
+        other.load(&data);
+        assert!(other.kuudra.on("k-crate") && other.ui.enabled("ktracker"));
+        assert_eq!(other.tracker.serialize(), s.tracker.serialize());
+        assert!(!other.tracker.serialize().is_empty());
+        // Resetting takes two taps.
+        other.menu.switch(Tab::Kuudra);
+        assert_eq!(other.rows().last().unwrap().label, "Reset tracker");
+    }
+
+    #[test]
     fn menu_rows_match_their_switches_and_paul_is_saved() {
         let mut s = State::default();
-        for tab in [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More] {
+        for tab in [Tab::Hud, Tab::Dungeon, Tab::World, Tab::Solve, Tab::Waypoints, Tab::Times, Tab::More, Tab::Kuudra] {
             s.menu.switch(tab);
             for row in s.rows() {
                 if let (Some(on), Some(Action::World(name))) = (row.on, row.action) {
@@ -1524,7 +1708,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(menu::HUD.len() + menu::DUNGEON.len(), ui::COUNT);
+        assert_eq!(menu::HUD.len() + menu::DUNGEON.len() + menu::KUUDRA.len(), ui::COUNT);
         s.load("paul\ttrue\n");
         assert!(s.dungeon.paul);
         // Every Solve switch works and survives a restart.

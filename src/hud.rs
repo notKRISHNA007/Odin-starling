@@ -1,6 +1,7 @@
 //! What each widget shows.
 use crate::dungeon::Dungeon;
 use crate::items::{Gear, Spring};
+use crate::kuudra::Kuudra;
 use crate::location::{Island, Location};
 use crate::splits::{self, Splits};
 use crate::stats::{Performance, Stats};
@@ -27,6 +28,9 @@ pub struct Data<'a> {
     /// Secrets found and total in this room.
     pub room: Option<(u64, u64)>,
     pub alert: Option<&'a (String, Instant)>,
+    pub kuudra: &'a Kuudra,
+    /// The Kuudra tracker's lines.
+    pub tracker: &'a [Line],
 }
 
 /// 1234567 to "1,234,567".
@@ -71,6 +75,10 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
             .filter(|(_, until)| *until > Instant::now())
             .map_or(Vec::new(), |(text, _)| vec![vec![(text.clone(), 0xFFFF5555)]]),
         _ if !in_game => Vec::new(),
+        "kuudra" | "build" | "fresh" => d.kuudra.lines(name, loc.island, Instant::now()),
+        // Out of the way while a run is on.
+        "ktracker" if loc.island == Island::CrimsonIsle
+            || (loc.island == Island::Kuudra && !matches!(d.kuudra.phase, 1..=3)) => d.tracker.to_vec(),
         "area" => {
             let kind = if loc.island.is_mining() { " (mining)" } else { "" };
             pair("Area", format!("{}{kind}", loc.island.name()))

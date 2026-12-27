@@ -17,7 +17,12 @@ pub enum Status {
 
 /// "Croesus" or "(1/3) Croesus".
 pub fn is_menu(title: &str) -> bool {
-    let name = title.strip_suffix("Croesus");
+    is_paged(title, "Croesus")
+}
+
+/// `name`, or `(1/3) name`.
+pub fn is_paged(title: &str, name: &str) -> bool {
+    let name = title.strip_suffix(name);
     name.is_some_and(|rest| {
         rest.is_empty()
             || rest.strip_prefix('(').and_then(|r| r.strip_suffix(") ")).is_some_and(|pages| {
@@ -31,13 +36,18 @@ pub fn status(name: &str, lore: &[String]) -> Option<Status> {
     if !matches!(name, "The Catacombs" | "Master Mode The Catacombs") {
         return None;
     }
-    Some(if lore.iter().any(|l| l == "No more chests to open!") {
+    Some(lore_status(lore))
+}
+
+/// What a run's lore says about its chests.
+pub fn lore_status(lore: &[String]) -> Status {
+    if lore.iter().any(|l| l == "No more chests to open!") {
         Status::Done
     } else if lore.iter().any(|l| l.strip_prefix("Opened Chest: ").is_some_and(|c| !c.is_empty())) {
         Status::Opened
     } else {
         Status::Unopened
-    })
+    }
 }
 
 /// Translucent, so the item stays visible.
@@ -77,6 +87,21 @@ impl Croesus {
     }
 
     pub fn mark(&mut self, host: &dyn ClientHost, draw: &mut dyn DrawContext) {
+        self.mark_with(host, draw, &status);
+    }
+
+    /// Reads every slot again on the next draw.
+    pub fn forget(&mut self) {
+        self.seen.clear();
+    }
+
+    /// Fills the slots `status` gives a state, from each item's name and lore.
+    pub fn mark_with(
+        &mut self,
+        host: &dyn ClientHost,
+        draw: &mut dyn DrawContext,
+        status: &dyn Fn(&str, &[String]) -> Option<Status>,
+    ) {
         let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
         let Some(boxes) = menu.slot_boxes(host) else { return };
         self.seen.resize(SLOTS, (None, None));

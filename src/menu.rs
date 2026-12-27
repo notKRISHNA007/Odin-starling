@@ -15,9 +15,10 @@ pub enum Tab {
     Waypoints,
     Times,
     More,
+    Kuudra,
 }
 
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 8] = [
     (Tab::Hud, "HUD"),
     (Tab::Dungeon, "Dungeon"),
     (Tab::World, "World"),
@@ -25,6 +26,7 @@ const TABS: [(Tab, &str); 7] = [
     (Tab::Waypoints, "Points"),
     (Tab::Times, "Times"),
     (Tab::More, "More"),
+    (Tab::Kuudra, "Kuudra"),
 ];
 
 /// Widget name and menu label.
@@ -59,6 +61,9 @@ pub const DUNGEON: [(&str, &str); 10] = [
     ("chests", "Chests"),
 ];
 
+pub const KUUDRA: [(&str, &str); 4] =
+    [("kuudra", "Health box"), ("build", "Build box"), ("fresh", "Fresh box"), ("ktracker", "Tracker box")];
+
 /// World flag name and menu label.
 pub const WORLD: [(&str, &str); 10] = [
     ("mobs", "Starred mobs"),
@@ -80,6 +85,8 @@ pub enum Action {
     World(&'static str),
     Solver(&'static str),
     Extra(&'static str),
+    Kuudra(&'static str),
+    KuudraReset,
     NextRange,
     NextBox,
     Paul,
@@ -271,7 +278,13 @@ impl Menu {
             } else if is_tab {
                 let back = if b.on.is_some() { ACCENT } else { 0xFF2A2A30 };
                 draw.fill(b.rect, back);
-                centered(draw, &b.label, b.rect, WHITE);
+                // Shrunk on narrow screens, where eight tabs are tight.
+                let scale = ((bw - 2.0) / draw.text_width(&b.label).max(1.0)).min(1.0);
+                if scale < 1.0 {
+                    draw.text_scaled(&b.label, [bx + 1.0, by + (bh - 8.0 * scale) / 2.0], scale, WHITE, true);
+                } else {
+                    centered(draw, &b.label, b.rect, WHITE);
+                }
             } else if let Some(on) = b.on {
                 draw.fill(b.rect, if hover { 0xFF34343C } else { 0xFF26262C });
                 draw.text(&b.label, [bx + 4.0, by + 5.0], if on { WHITE } else { GRAY }, true);

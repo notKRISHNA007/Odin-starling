@@ -9,7 +9,7 @@ pub const GRAY: u32 = 0xFFAAAAAA;
 
 /// Name, on by default, default position as screen fractions, edit-mode sample.
 /// Positions keep clear of the chat's first lines and common touch buttons.
-const WIDGETS: [(&str, bool, f32, f32, &str); 25] = [
+const WIDGETS: [(&str, bool, f32, f32, &str); 29] = [
     ("area", true, 0.01, 0.16, "Area: Hub"),
     ("zone", true, 0.01, 0.23, "Zone: Village"),
     ("floor", true, 0.01, 0.30, "Floor: F7"),
@@ -35,6 +35,10 @@ const WIDGETS: [(&str, bool, f32, f32, &str); 25] = [
     ("map", true, 0.80, 0.14, "Map"),
     ("breaker", false, 0.45, 0.70, "17/20⸕"),
     ("chests", false, 0.60, 0.44, "Chests: 12"),
+    ("kuudra", true, 0.40, 0.09, "Kuudra 99.97K/100k"),
+    ("build", true, 0.72, 0.09, "Build: 50%"),
+    ("fresh", true, 0.72, 0.26, "Player 9.0s"),
+    ("ktracker", false, 0.62, 0.46, "Kuudra tracker"),
 ];
 pub const COUNT: usize = WIDGETS.len();
 
