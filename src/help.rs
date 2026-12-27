@@ -71,6 +71,13 @@ const HELP: &[(&str, &str)] = &[
     ("croesus", "Colours Croesus chests by unopened, opened or done."),
     ("gyro", "Draws a ring on the wand's target, red while recharging."),
     ("beam", "Draws a line along each Mage beam in dungeons."),
+    ("tictactoe", "Boxes the best square. Join early, ideally move one."),
+    ("icepath", "Draws where to hit the silverfish, and which way."),
+    ("water-opt", "Water Board uses the quicker, harder lever times."),
+    ("ice-opt", "Ice Fill shows the optimized, harder paths."),
+    ("quiz-timer", "Counts down to Oruo's next question. Uses Boss timers."),
+    ("aim", "Where to aim at Sharp Shooter to hit two targets."),
+    ("inactive", "Boxes on F7 terminals, devices and levers not done."),
     // More tab switches (extras.rs SWITCHES)
     ("bar-numbers", "Hides health, mana and defense numbers on the action bar."),
     ("beam-particles", "Hides all firework sparks in dungeons. Needs Mage beam on."),

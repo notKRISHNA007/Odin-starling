@@ -2,6 +2,7 @@
 //! Dragons, King Relics, Blood Camp and terminal progress. Display only.
 use crate::data::BLOOD_MOBS;
 use crate::draw::{self, AQUA, GOLD, GREEN, RED};
+use crate::text::{raw, strip_codes};
 use crate::ui::{ACCENT, Line, WHITE};
 use mod_api::{ClientHost, EntityRef, LevelRef, Tag, WorldDrawContext, WorldLine};
 use std::ops::ControlFlow;
@@ -15,11 +16,13 @@ pub struct Config {
     pub relics: bool,
     pub camp: bool,
     pub terms: bool,
+    /// Boxes on F7 terminals, devices and levers not yet done.
+    pub inactive: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { align: true, bear: true, dragons: true, relics: true, camp: true, terms: true }
+        Self { align: true, bear: true, dragons: true, relics: true, camp: true, terms: true, inactive: true }
     }
 }
 
@@ -163,11 +166,14 @@ pub struct Boss {
     alive: Vec<Alive>,
     /// Chat lines for the player only, taken by the caller.
     pub notes: Vec<String>,
+    /// How long each dragon that died was alive, taken by the caller.
+    pub lived: Vec<(&'static str, f32)>,
     watcher: Option<Instant>,
     later_spawns: bool,
     mobs: Vec<Mob>,
     camp: Vec<([f64; 3], f32)>,
     terms: Option<(u32, u32)>,
+    inactive: Vec<(&'static str, [f64; 3])>,
     gate: bool,
     floor: String,
     in_boss: bool,
@@ -213,6 +219,17 @@ fn frame(host: &dyn ClientHost, e: EntityRef) -> Option<([i32; 3], i8)> {
         _ => e.position(host)?.map(|v| v.floor() as i32),
     };
     Some((at, turned))
+}
+
+/// What a stand's name marks as still to do, and the box for it: its lowest
+/// corner. Odin's names and offsets.
+fn still_to_do(name: &str, [x, y, z]: [f64; 3]) -> Option<(&'static str, [f64; 3])> {
+    Some(match name {
+        "Inactive Terminal" => ("Terminal", [x - 0.5, y, z - 0.5]),
+        "Inactive" => ("Device", [x.floor(), y + 1.5, z.floor()]),
+        "Not Activated" => ("Lever", [x - 0.5, y + 2.0, z - 0.5]),
+        _ => return None,
+    })
 }
 
 /// `None` until the stand has a head item.
@@ -267,6 +284,20 @@ impl Boss {
                 self.dragon(e, p, health, Instant::now());
             }
         }
+        if now.ticks % 10 == 5 {
+            self.inactive.clear();
+            // The Goldor phase is the only one this high up.
+            let goldor = now.in_boss && matches!(now.floor, "F7" | "M7") && (100.0..160.0).contains(&at[1]);
+            if self.config.inactive && goldor {
+                for e in entities(host, level, [-10.0, 100.0, 20.0], [130.0, 160.0, 150.0], "minecraft:armor_stand") {
+                    let Some(name) = e.custom_name(host).ok().flatten() else { continue };
+                    let name = strip_codes(&raw(&name));
+                    if let Some(p) = e.position(host) {
+                        self.inactive.extend(still_to_do(&name, p));
+                    }
+                }
+            }
+        }
         self.relic = RELICS.iter().position(|r| r.0 == now.ninth).filter(|_| arena);
         if self.relic.is_some() && !self.placed {
             self.picked.get_or_insert_with(Instant::now);
@@ -287,6 +318,7 @@ impl Boss {
                 let a = self.alive.remove(i);
                 let lived = now.saturating_duration_since(a.since).as_secs_f32();
                 self.notes.push(format!("{} dragon was alive for {lived:.1}s", DRAGONS[a.dragon].name));
+                self.lived.push((DRAGONS[a.dragon].name, lived));
                 // A dead body stays a while, so it must not count as new.
                 self.spawning[a.dragon] = None;
             }
@@ -471,8 +503,19 @@ impl Boss {
         out
     }
 
-    pub fn draw(&self, draw: &mut dyn WorldDrawContext) {
+    /// The dragon to hit next: the one whose flames came first.
+    fn first_due(&self) -> Option<usize> {
+        let due = self.spawning.iter().enumerate().filter_map(|(i, t)| Some((i, (*t)?)));
+        due.filter(|d| d.1.elapsed().as_secs_f32() < 5.0).min_by_key(|d| d.1).map(|d| d.0)
+    }
+
+    pub fn draw(&self, draw: &mut dyn WorldDrawContext, eye: Option<[f64; 3]>) {
         let mut lines: Vec<WorldLine> = Vec::new();
+        for &(label, min) in &self.inactive {
+            let height = if label == "Terminal" { 2.0 } else { 1.0 };
+            draw::outline(min, [min[0] + 1.0, min[1] + height, min[2] + 1.0], GOLD, &mut lines);
+            draw::tag(draw, [min[0] + 0.5, min[1] + height + 0.3, min[2] + 0.5], label);
+        }
         for &(at, clicks) in &self.align {
             let color = if clicks < 3 { "§a" } else if clicks < 5 { "§6" } else { "§c" };
             draw::tag(draw, draw::middle(at), &format!("{color}{clicks}"));
@@ -483,6 +526,10 @@ impl Boss {
                     draw::outline(d.min, d.max, d.color, &mut lines);
                     draw::tag(draw, draw::middle(d.spawn), d.name);
                 }
+            }
+            if let (Some(i), Some([x, y, z])) = (self.first_due(), eye) {
+                let d = &DRAGONS[i];
+                draw::line([x, y - 0.3, z], draw::middle(d.spawn), d.color, &mut lines);
             }
             for &([x, y, z], health) in &self.health {
                 draw::tag(draw, [x, y + 1.0, z], &format!("{:.0}M", health / 1e6));
@@ -534,6 +581,7 @@ mod tests {
         b.dragon(e, at, 0.0, later(9));
         b.dragon(e, at, 0.0, later(10));
         assert_eq!(b.notes, ["Red dragon spawned", "Red dragon was alive for 4.0s"]);
+        assert_eq!(b.lived, [("Red", 4.0)]);
     }
 
     #[test]
@@ -548,6 +596,20 @@ mod tests {
         let clicks = align_clicks(&frames).unwrap();
         assert_eq!((clicks[0], clicks[5], clicks[1]), (2, 6, 0));
         assert!(align_clicks(&[-1; 25]).is_none());
+    }
+
+    #[test]
+    fn inactive_stands_and_the_first_dragon() {
+        assert_eq!(still_to_do("Inactive Terminal", [2.5, 100.0, 3.5]), Some(("Terminal", [2.0, 100.0, 3.0])));
+        assert_eq!(still_to_do("Inactive", [2.5, 100.0, 3.5]), Some(("Device", [2.0, 101.5, 3.0])));
+        assert_eq!(still_to_do("Not Activated", [2.5, 100.0, 3.5]).map(|w| w.0), Some("Lever"));
+        assert_eq!(still_to_do("Active", [0.0; 3]), None);
+        let mut b = Boss::default();
+        assert_eq!(b.first_due(), None);
+        let now = Instant::now();
+        b.spawning[3] = Some(now);
+        b.spawning[1] = now.checked_sub(std::time::Duration::from_secs(1));
+        assert_eq!(b.first_due(), Some(1));
     }
 
     #[test]

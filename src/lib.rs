@@ -16,6 +16,7 @@ mod helditem;
 mod help;
 mod hits;
 mod hud;
+mod icepath;
 mod items;
 mod json;
 mod kuudra;
@@ -33,6 +34,7 @@ mod profit;
 mod puzzles;
 mod quiz;
 mod solvers;
+mod tictactoe;
 mod terminals;
 mod termsim;
 mod rooms;
@@ -72,7 +74,7 @@ use ui::{Ui, prefixed};
 
 const SAVE_FILE: &str = "odin_port.txt";
 /// The Solve tab: switch name and label. The first seven are the solvers' own.
-const SOLVE: [(&str, &str); 28] = [
+const SOLVE: [(&str, &str); 35] = [
     ("terminals", "Terminals"),
     ("simon", "Simon Says"),
     ("sharp", "Sharp Shooter"),
@@ -101,6 +103,13 @@ const SOLVE: [(&str, &str); 28] = [
     ("leap", "Leap helper"),
     ("lag-lost", "Server lag lost"),
     ("plain-names", "Hide mob names"),
+    ("tictactoe", "Tic Tac Toe"),
+    ("icepath", "Ice Path"),
+    ("water-opt", "Faster Water Board"),
+    ("ice-opt", "Faster Ice Fill"),
+    ("quiz-timer", "Quiz countdown"),
+    ("aim", "Shooter aim spots"),
+    ("inactive", "Unfinished terminals"),
 ];
 /// What low-risk mode switches off: the features most likely to break
 /// Hypixel's rules.
@@ -148,8 +157,8 @@ const RISKY: [Action; 40] = [
 ];
 /// The Solve tab's groups, by switch name.
 const GROUPS: [(&str, &[&str]); 5] = [
-    ("Puzzles", &["weirdos", "quiz", "blaze", "boulder", "icefill", "beams", "water", "tpmaze"]),
-    ("Floor 7", &["terminals", "simon", "sharp", "align", "dragons", "relics", "terms", "lag-lost"]),
+    ("Puzzles", &["weirdos", "quiz", "blaze", "boulder", "icefill", "beams", "water", "tpmaze", "tictactoe", "icepath", "water-opt", "ice-opt", "quiz-timer"]),
+    ("Floor 7", &["terminals", "simon", "sharp", "align", "dragons", "relics", "terms", "lag-lost", "aim", "inactive"]),
     ("Other bosses", &["livid", "bear", "camp"]),
     ("Secrets", &["waypoints", "route", "trapped", "chime"]),
     ("Other", &["croesus", "gyro", "beam", "leap", "plain-names"]),
@@ -325,6 +334,7 @@ impl State {
         if self.location.island == Island::Dungeon && self.ui.enabled("ticks") {
             if let Some(i) = ui::names().position(|n| n == "ticks") {
                 self.lines[i].extend(self.boss.lines());
+                self.lines[i].extend(self.solvers.lines(Instant::now()));
                 let lost = self.performance.tps.lost();
                 if self.lag_line && lost >= 0.1 {
                     self.lines[i].extend(ui::pair("Server lag", format!("{lost:.1}s")));
@@ -666,6 +676,11 @@ impl State {
             "beams" => &mut p.beams,
             "water" => &mut p.water,
             "tpmaze" => &mut p.tpmaze,
+            "tictactoe" => &mut p.tictactoe,
+            "icepath" => &mut p.icepath,
+            "water-opt" => &mut p.water_opt,
+            "ice-opt" => &mut p.ice_opt,
+            "inactive" => &mut b.inactive,
             "align" => &mut b.align,
             "bear" => &mut b.bear,
             "dragons" => &mut b.dragons,
@@ -694,6 +709,11 @@ impl State {
             "beams" => p.beams,
             "water" => p.water,
             "tpmaze" => p.tpmaze,
+            "tictactoe" => p.tictactoe,
+            "icepath" => p.icepath,
+            "water-opt" => p.water_opt,
+            "ice-opt" => p.ice_opt,
+            "inactive" => b.inactive,
             "align" => b.align,
             "bear" => b.bear,
             "dragons" => b.dragons,
@@ -1778,6 +1798,12 @@ impl Hooks for OdinPort {
         }
         let State { boss, notes, .. } = &mut *s;
         notes.append(&mut boss.notes);
+        for (dragon, secs) in std::mem::take(&mut s.boss.lived) {
+            let State { splits, notes, dirty, .. } = &mut *s;
+            let before = notes.len();
+            splits.record(format!("Dragon {dragon}"), secs, notes);
+            *dirty |= notes.len() != before;
+        }
         if !s.notes.is_empty() {
             let notes = std::mem::take(&mut s.notes);
             // Printing takes the chat path, which locks the state.
@@ -1953,7 +1979,8 @@ impl Hooks for OdinPort {
                 if let Some((name, frame)) = s.room() {
                     s.secrets.draw(&mut *event.draw, name, frame);
                 }
-                s.boss.draw(&mut *event.draw);
+                let eye = feet.map(|[x, y, z]| [x, y + 1.62, z]);
+                s.boss.draw(&mut *event.draw, eye);
             }
             if s.location.island == Island::Kuudra {
                 let feet = host.local_player().and_then(|p| p.entity().position_at(host, event.view.partial_tick));
@@ -2539,7 +2566,8 @@ mod tests {
             // The mage beam starts off, as its particles stay, and so do
             // the lag line and hidden names.
             let was = s.solver_on(name);
-            assert_eq!(was, !matches!(name, "beam" | "lag-lost" | "plain-names"), "{name}");
+            let off = ["beam", "lag-lost", "plain-names", "water-opt", "ice-opt", "aim"];
+            assert_eq!(was, !off.contains(&name), "{name}");
             *s.flag(name).unwrap() = !was;
             assert_eq!(s.solver_on(name), !was, "{name}");
             let mut other = State::default();

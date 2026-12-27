@@ -2,6 +2,7 @@
 use crate::draw::{self, outline};
 use crate::quiz::ANSWERS;
 use crate::scan::Frame;
+use crate::ui::{Line, pair};
 use crate::text::{raw, strip_codes};
 use mod_api::{BlockState, ClientHost, EntityRef, LevelRef};
 use mod_api::WorldDrawContext;
@@ -21,11 +22,14 @@ pub struct Config {
     pub weirdos: bool,
     pub quiz: bool,
     pub blaze: bool,
+    /// Sharp Shooter aim spots.
+    pub aim: bool,
+    pub quiz_timer: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { terminals: true, simon: true, sharp: true, livid: true, weirdos: true, quiz: true, blaze: true }
+        Self { terminals: true, simon: true, sharp: true, livid: true, weirdos: true, quiz: true, blaze: true, aim: false, quiz_timer: true }
     }
 }
 
@@ -43,6 +47,8 @@ impl Config {
             "weirdos" => &mut self.weirdos,
             "quiz" => &mut self.quiz,
             "blaze" => &mut self.blaze,
+            "aim" => &mut self.aim,
+            "quiz-timer" => &mut self.quiz_timer,
             _ => return None,
         })
     }
@@ -81,6 +87,10 @@ pub struct Solvers {
     /// Count them even with the Blaze solver off.
     pub count_blazes: bool,
     pub rubix: Option<usize>,
+    /// The wait before Oruo's next question: when it ends and which of three.
+    quiz_wait: Option<(Instant, u8)>,
+    /// Until when the F5 Livids cannot be hurt.
+    livid_safe: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -335,6 +345,40 @@ impl Solvers {
         self.blazes.len()
     }
 
+    /// Countdowns for the boss timer box.
+    pub fn lines(&self, now: Instant) -> Vec<Line> {
+        let left = |end: Instant| Some(end.saturating_duration_since(now).as_secs_f32()).filter(|&s| s > 0.0);
+        let mut out = Vec::new();
+        if let Some((end, stage)) = self.quiz_wait.filter(|_| self.config.quiz_timer) {
+            if let Some(secs) = left(end) {
+                out.extend(pair(&format!("Quiz {stage}/3"), format!("{secs:.1}s")));
+            }
+        }
+        if let Some(secs) = self.livid_safe.and_then(left).filter(|_| self.config.livid) {
+            out.extend(pair("Livid safe", format!("{secs:.1}s")));
+        }
+        out
+    }
+
+    /// Starts and stops the countdowns, on Odin's lines and times.
+    fn countdowns(&mut self, line: &str, now: Instant) {
+        const ORUO: &str = "[STATUE] Oruo the Omniscient: ";
+        if line == "[BOSS] Livid: Welcome, you've arrived right on time. I am Livid, the Master of Shadows." {
+            self.livid_safe = Some(now + Duration::from_secs(17));
+        }
+        let Some(said) = line.strip_prefix(ORUO) else { return };
+        let wait = |ms, stage| Some((now + Duration::from_millis(ms), stage));
+        if said.starts_with("I am Oruo the Omniscient.") {
+            self.quiz_wait = wait(11_000, 1);
+        } else if said.starts_with("2 questions left...") {
+            self.quiz_wait = wait(5_000, 2);
+        } else if said == "One more question!" {
+            self.quiz_wait = wait(5_000, 3);
+        } else if said.ends_with("answered the final question correctly!") {
+            self.quiz_wait = None;
+        }
+    }
+
     /// Returns an alert naming the quiz answer.
     pub fn chat(&mut self, host: &dyn ClientHost, message: &str) -> Option<String> {
         if message.contains(" completed a device! (") {
@@ -357,6 +401,7 @@ impl Solvers {
                 }
             }
         }
+        self.countdowns(message, Instant::now());
         self.quiz(message, Instant::now())
     }
 
@@ -519,11 +564,17 @@ impl Solvers {
             outline(min, min.map(|v| v + 1.0), color, &mut lines);
         };
         if c.sharp {
-            self.sharp.marked.iter().for_each(|&p| cube(p, 0xFFFF5555));
-            self.sharp.target.into_iter().for_each(|p| cube(p, 0xFF55FF55));
+            self.sharp.marked.iter().for_each(|&p| cube(p, draw::RED));
+            self.sharp.target.into_iter().for_each(|p| cube(p, draw::GREEN));
         }
         if c.weirdos {
             self.chests.iter().for_each(|&(p, right)| cube(p, if right { 0xFF55FF55 } else { 0xFFFF5555 }));
+        }
+        if let Some(target) = self.sharp.target.filter(|_| c.sharp && c.aim) {
+            let spots = crate::sharp::aim_spots(&self.sharp.marked, target);
+            for ([x, y], color) in spots.into_iter().zip([draw::GREEN, draw::GOLD, draw::RED]) {
+                outline([x - 0.2, y - 0.2, 49.8], [x + 0.2, y + 0.2, 50.0], color, &mut lines);
+            }
         }
         if c.simon {
             for (i, &p) in self.simon.order.iter().enumerate().skip(self.simon.next) {
@@ -741,6 +792,24 @@ mod tests {
         s.quiz("What SkyBlock year is it?", now());
         let year = s.answers[0].clone();
         assert!(s.quiz(&format!("ⓒ {year}"), now()).is_some());
+    }
+
+    #[test]
+    fn countdowns_follow_the_boss_lines() {
+        let start = now();
+        let mut s = Solvers::default();
+        assert!(s.lines(start).is_empty());
+        s.countdowns("[STATUE] Oruo the Omniscient: I am Oruo the Omniscient. I have lived many lives.", start);
+        assert_eq!(s.lines(start)[0][1].0, "11.0s");
+        assert!(s.lines(start + Duration::from_secs(12)).is_empty());
+        s.countdowns("[STATUE] Oruo the Omniscient: One more question!", start);
+        assert_eq!(s.lines(start)[0][0].0, "Quiz 3/3 ");
+        s.countdowns("[STATUE] Oruo the Omniscient: Steve answered the final question correctly!", start);
+        assert!(s.lines(start).is_empty());
+        s.countdowns("[BOSS] Livid: Welcome, you've arrived right on time. I am Livid, the Master of Shadows.", start);
+        assert_eq!(s.lines(start)[0][1].0, "17.0s");
+        s.config.livid = false;
+        assert!(s.lines(start).is_empty());
     }
 
     #[test]
