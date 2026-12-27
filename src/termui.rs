@@ -5,6 +5,7 @@ use crate::clicks::{Config, Guard};
 use crate::location::Island;
 use crate::{State, lock, stack_info, terminals};
 use mod_api::{ClientHost, InteractionKey, MenuRef, ScreenWidget, ScreenWidgetId};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -24,17 +25,22 @@ pub struct TermUi {
     mounted: Option<(Want, Vec<ScreenWidgetId>)>,
     /// The button whose press was dropped: its release is dropped too.
     eat: Option<i32>,
+    /// The wrong slots, one bit each, as the widgets read them: the engine
+    /// asks often, so they are worked out only when something changed.
+    wrong: Arc<AtomicU64>,
 }
 
 impl TermUi {
     /// The screen closed, taking its widgets with it.
     pub fn closed(&mut self) {
         (self.kind, self.want, self.mounted) = (None, None, None);
+        self.wrong.store(0, Ordering::Relaxed);
     }
 
     /// Forgets all but the settings.
     pub fn leave(&mut self) {
-        *self = Self { config: self.config, ..Default::default() };
+        self.closed();
+        *self = Self { config: self.config, wrong: self.wrong.clone(), ..Default::default() };
     }
 
     /// True once for the release that follows a dropped press.
@@ -50,25 +56,35 @@ impl TermUi {
 impl State {
     /// Every frame of a terminal: what the window holds, and where its slots are.
     pub fn term_watch(&mut self, host: &dyn ClientHost, title: &str, kind: &terminals::Kind) {
-        (self.termui.kind, self.termui.want) = (None, None);
+        let before = self.termui.kind.take();
+        self.termui.want = None;
         if self.location.island != Island::Dungeon || !self.termui.config.block_terms {
             return;
         }
         let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
         let Some(boxes) = menu.slot_boxes(host) else { return };
-        self.term_read(host, menu, title, kind);
+        let changed = self.term_read(host, menu, title, kind);
         let slots = boxes.iter().take(kind.size()).enumerate();
         // The game's own slot reaches one pixel further on each side.
         let rects = slots.filter_map(|(i, b)| b.map(|[x, y, w, h]| (i, [x - 1.0, y - 1.0, w + 2.0, h + 2.0])));
         self.termui.want = Some(Want { menu, rects: rects.collect() });
         self.termui.kind = Some(kind.clone());
+        if changed || before.as_ref() != Some(kind) {
+            self.term_judge();
+        }
     }
 
-    fn term_read(&mut self, host: &dyn ClientHost, menu: MenuRef, title: &str, kind: &terminals::Kind) {
+    fn term_read(&mut self, host: &dyn ClientHost, menu: MenuRef, title: &str, kind: &terminals::Kind) -> bool {
         let now = (0..kind.size()).map(|i| menu.slot(host, i).flatten());
         let slots = self.term_cache.update(title, now, |s| stack_info(host, s));
         let holding = menu.carried(host).is_some();
-        self.termui.guard.see(title, &slots, holding, Instant::now());
+        self.termui.guard.see(title, &slots, holding, Instant::now())
+    }
+
+    fn term_judge(&mut self) {
+        let Some(kind) = &self.termui.kind else { return };
+        let bits = self.termui.guard.wrong(kind, &mut self.solvers.rubix, Instant::now());
+        self.termui.wrong.store(bits, Ordering::Relaxed);
     }
 
     /// A real mouse press. True to drop it.
@@ -82,27 +98,25 @@ impl State {
             return false;
         }
         let title = self.termui.guard.title.clone();
-        self.term_read(host, menu, &title, &kind);
+        let changed = self.term_read(host, menu, &title, &kind);
         let (now, right) = (Instant::now(), button == 1);
         if self.termui.guard.allows(&kind, &mut self.solvers.rubix, slot, right, now) {
             self.termui.guard.clicked(slot, right, now);
+            self.term_judge();
             return false;
+        }
+        // The frame after will not see what this look did.
+        if changed {
+            self.term_judge();
         }
         self.termui.eat = Some(button);
         true
-    }
-
-    /// Whether `slot` takes no click with either button.
-    fn term_wrong(&mut self, slot: usize) -> bool {
-        let Some(kind) = &self.termui.kind else { return false };
-        let (guard, goal, now) = (&self.termui.guard, &mut self.solvers.rubix, Instant::now());
-        !guard.allows(kind, goal, slot, false, now) && !guard.allows(kind, goal, slot, true, now)
     }
 }
 
 /// Over one terminal slot, there only while the slot is wrong.
 struct TermHit {
-    state: Arc<Mutex<State>>,
+    wrong: Arc<AtomicU64>,
     slot: usize,
     rect: [f32; 4],
 }
@@ -113,7 +127,7 @@ impl ScreenWidget for TermHit {
     }
 
     fn active(&self) -> bool {
-        lock(&self.state).term_wrong(self.slot)
+        self.wrong.load(Ordering::Relaxed) >> self.slot & 1 == 1
     }
 
     /// The game hands the tap to no slot, whatever is answered here.
@@ -142,9 +156,10 @@ pub fn mount(host: &mut dyn ClientHost, state: &Arc<Mutex<State>>) {
     for id in mounted.into_iter().flat_map(|m| m.1) {
         widgets.remove(id);
     }
+    let wrong = lock(state).termui.wrong.clone();
     let new = want.map(|want| {
         let ids = want.rects.iter().map(|&(slot, rect)| {
-            widgets.add_widget(Box::new(TermHit { state: state.clone(), slot, rect }))
+            widgets.add_widget(Box::new(TermHit { wrong: wrong.clone(), slot, rect }))
         });
         let ids = ids.collect();
         (want, ids)
@@ -194,6 +209,15 @@ mod tests {
         // The screen may be reopened between the two.
         ui.closed();
         assert!(ui.release(0) && !ui.release(0));
+    }
+
+    #[test]
+    fn a_widget_reads_its_bit_and_nothing_else() {
+        let wrong = Arc::new(AtomicU64::new(1 << 53));
+        let hit = |slot| TermHit { wrong: wrong.clone(), slot, rect: [0.0; 4] };
+        assert!(hit(53).active() && !hit(52).active());
+        wrong.store(0, Ordering::Relaxed);
+        assert!(!hit(53).active());
     }
 
     #[test]

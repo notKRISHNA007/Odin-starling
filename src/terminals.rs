@@ -1,6 +1,6 @@
 //! F7 terminal solver, ported from Odin. Highlights only: it never clicks.
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stack {
     /// Item id without "minecraft:".
     pub id: String,

@@ -64,22 +64,41 @@ pub struct Guard {
     /// window shows this client's own guess.
     settled: Vec<Stack>,
     pending: Vec<Pending>,
+    /// Still too early for the last click.
+    early: bool,
 }
 
 impl Guard {
-    /// Each look at the window. Clicks the server has answered, and lost ones, are forgotten.
-    pub fn see(&mut self, title: &str, slots: &[Stack], holding: bool, now: Instant) {
+    /// Each look at the window. Clicks the server has answered, and lost ones,
+    /// are forgotten. True when what may be tapped can have changed.
+    pub fn see(&mut self, title: &str, slots: &[Stack], holding: bool, now: Instant) -> bool {
+        let mut changed = false;
         if self.title != title || self.seen.is_none_or(|t| now.duration_since(t) > Duration::from_secs(1)) {
             *self = Self { title: title.into(), opened: Some(now), ..Self::default() };
+            changed = true;
         }
         self.seen = Some(now);
-        if !holding {
+        if !holding && self.settled != slots {
             self.settled = slots.to_vec();
+            changed = true;
         }
+        let early = self.opened.is_some_and(|t| now.duration_since(t) < FINAL);
+        changed |= std::mem::replace(&mut self.early, early) != early;
+        let waiting = self.pending.len();
         let settled = &self.settled;
         self.pending.retain(|p| {
             now.duration_since(p.at) < CONFIRM && settled.get(p.slot).is_none_or(|s| same(s, &p.before))
         });
+        changed || self.pending.len() != waiting
+    }
+
+    /// The slots that take no tap with either button, one bit each. The window
+    /// is solved once.
+    pub fn wrong(&self, kind: &Kind, goal: &mut Option<usize>, now: Instant) -> u64 {
+        let Some(view) = self.view(kind, goal) else { return 0 };
+        (0..kind.size())
+            .filter(|&slot| !self.fits(kind, &view, slot, false, now) && !self.fits(kind, &view, slot, true, now))
+            .fold(0, |bits, slot| bits | 1 << slot)
     }
 
     /// The window as it will be once the sent clicks are answered, and what
@@ -112,7 +131,10 @@ impl Guard {
 
     /// Whether a tap on `slot` may go through. Anything unsure may.
     pub fn allows(&self, kind: &Kind, goal: &mut Option<usize>, slot: usize, right: bool, now: Instant) -> bool {
-        let Some((view, marks)) = self.view(kind, goal) else { return true };
+        self.view(kind, goal).is_none_or(|view| self.fits(kind, &view, slot, right, now))
+    }
+
+    fn fits(&self, kind: &Kind, (view, marks): &(Vec<Stack>, Vec<Mark>), slot: usize, right: bool, now: Instant) -> bool {
         let good = match kind {
             Kind::Numbers => marks.first().is_some_and(|m| m.0 == slot),
             // The mark's number says which way: below zero is a right click.
@@ -312,4 +334,28 @@ mod tests {
         back.load("clicks\t0\n");
         assert_eq!(back.starts, 1);
     }
+    #[test]
+    fn the_wrong_slots_are_worked_out_in_one_go() {
+        let kind = Kind::Panes;
+        let slots = window(&kind, &[(11, pane("red")), (12, pane("lime")), (13, pane("red"))]);
+        let (mut guard, now) = seen("p", &slots);
+        let bits = guard.wrong(&kind, &mut None, now);
+        for slot in 0..kind.size() {
+            assert_eq!(bits >> slot & 1 == 1, !guard.allows(&kind, &mut None, slot, false, now), "{slot}");
+        }
+        assert!(bits >> 12 & 1 == 1 && bits >> 11 & 1 == 0 && bits >> kind.size() == 0);
+        // Nothing new: nothing to solve again.
+        let later = now + Duration::from_millis(400);
+        assert!(!guard.see("p", &slots, false, later));
+        // Opened just now, then late enough for the last click: solve again.
+        let mut fresh = Guard::default();
+        assert!(fresh.see("p", &slots, false, now));
+        assert!(!fresh.see("p", &slots, false, now + Duration::from_millis(349)));
+        assert!(fresh.see("p", &slots, false, now + Duration::from_millis(350)));
+        assert!(!guard.see("p", &slots, false, later + Duration::from_millis(16)));
+        guard.clicked(11, false, later);
+        assert!(!guard.see("p", &slots, false, later + Duration::from_millis(32)));
+        assert!(guard.see("p", &slots, false, later + Duration::from_millis(700)), "the click was lost");
+    }
+
 }

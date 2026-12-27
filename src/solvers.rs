@@ -102,6 +102,8 @@ pub struct Simon {
     idle: u32,
     /// Start button presses in the first round.
     starts: u8,
+    /// Ticks until the device opens: presses before are not counted.
+    wait: u32,
 }
 
 const START: Pos = [110, 121, 91];
@@ -122,12 +124,17 @@ impl Simon {
     /// in the first round. Unsure: it is.
     pub fn allows(&mut self, pos @ [x, y, z]: Pos, wrong: bool, start: Option<u8>) -> bool {
         if pos == START {
-            let Some(most) = start.filter(|_| !self.later) else { return true };
+            let Some(most) = start.filter(|_| !self.later && self.wait == 0) else { return true };
             self.starts = self.starts.saturating_add(1);
             return self.starts <= most;
         }
         let button = x == 110 && (120..=123).contains(&y) && (92..=95).contains(&z);
         !(wrong && button) || self.order.get(self.next).is_none_or(|&want| want == [111, y, z])
+    }
+
+    /// Storm is down: as Odin has it, the device opens 64 ticks later.
+    fn storm_down(&mut self) {
+        (self.starts, self.wait) = (0, 64);
     }
 
     fn clear(&mut self) {
@@ -323,6 +330,7 @@ impl Solvers {
     pub fn tick(&mut self, host: &dyn ClientHost, clearing: bool, floor: &str, ticks: u32) {
         let Some((at, level)) = here(host) else { return };
         self.sharp.expire(Instant::now());
+        self.simon.wait = self.simon.wait.saturating_sub(1);
         // A first round that has gone quiet with the buttons out is over.
         if !self.simon.later && !self.simon.order.is_empty() {
             self.simon.idle += 1;
@@ -406,7 +414,7 @@ impl Solvers {
     pub fn chat(&mut self, host: &dyn ClientHost, message: &str) -> Option<String> {
         // The device opens anew after this line.
         if message == "[BOSS] Storm: I should have known that I stood no chance." {
-            self.simon.starts = 0;
+            self.simon.storm_down();
         }
         if message.contains(" completed a device! (") {
             let own = host.local_player().and_then(|p| p.entity().name(host));
@@ -701,6 +709,16 @@ mod tests {
         assert!(simon.allows(button(120, 92), false, None));
         // Blocks that are not the device's buttons are untouched.
         assert!(simon.allows([109, 120, 92], true, None) && simon.allows(START, true, None));
+        for _ in 0..4 {
+            assert!(simon.allows(START, false, Some(4)));
+        }
+        assert!(!simon.allows(START, false, Some(4)));
+        // Before the device opens a press is neither counted nor blocked.
+        simon.storm_down();
+        for _ in 0..10 {
+            assert!(simon.allows(START, false, Some(4)));
+        }
+        simon.wait = 0;
         for _ in 0..4 {
             assert!(simon.allows(START, false, Some(4)));
         }
