@@ -13,12 +13,6 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-const MOBS: [&str; 14] = [
-    "Lurker", "Dreadlord", "Souleater", "Zombie", "Skeleton", "Skeletor", "Sniper",
-    "Super Archer", "Spider", "Fels", "Withermancer", "Lost Adventurer", "Angry Archaeologist",
-    "Frozen Adventurer",
-];
-
 #[derive(Clone, Copy)]
 pub struct Config {
     pub party: bool,
@@ -161,7 +155,7 @@ fn any_star(name: &str) -> bool {
 }
 
 fn starred_name(name: &str) -> bool {
-    any_star(name) && MOBS.iter().any(|m| name.contains(m))
+    any_star(name) && PLAIN_MOBS.iter().any(|m| name.contains(m))
 }
 
 /// Odin's `isValidEntity`: something a name tag can belong to.

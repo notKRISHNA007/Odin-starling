@@ -17,7 +17,7 @@ pub fn cooldown(team: &[Teammate], own: &str) -> Duration {
     let Some(me) = team.iter().find(|t| t.name == own && t.class == "Mage") else { return COOLDOWN };
     let alone = team.iter().filter(|t| t.class == "Mage").count() == 1;
     let levels = f64::from(roman(&me.level) / 2) / 100.0;
-    COOLDOWN.mul_f64(1.0 - 0.25 - levels * if alone { 2.0 } else { 1.0 })
+    COOLDOWN.mul_f64((1.0 - 0.25 - levels * if alone { 2.0 } else { 1.0 }).max(0.0))
 }
 
 pub struct Gyro {
@@ -101,6 +101,14 @@ impl Gyro {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_absurd_level_cannot_make_the_cooldown_negative() {
+        let team = [Teammate { name: "me".into(), class: "Mage".into(), level: "LLLLLLLLLL".into(), dead: false }];
+        assert_eq!(cooldown(&team, "me"), Duration::ZERO);
+        let mate = [Teammate { name: "me".into(), class: "Mage".into(), level: "X".into(), dead: false }];
+        assert!(cooldown(&mate, "me") < COOLDOWN);
+    }
 
     #[test]
     fn a_burst_of_five_starts_the_cooldown() {

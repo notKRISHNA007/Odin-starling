@@ -473,13 +473,13 @@ impl Menu {
         self.buttons = buttons;
     }
 
-    /// Where the buttons are, for the widgets that receive their clicks.
     /// Where the button for an action is, on the current page.
     #[cfg(test)]
     pub fn rect_of(&self, action: Action) -> Option<[f32; 4]> {
         self.buttons.iter().find(|b| b.action == Some(action)).map(|b| b.rect)
     }
 
+    /// Where the buttons are, for the widgets that receive their clicks.
     pub fn hit_areas(&self) -> Vec<[f32; 4]> {
         self.buttons.iter().filter(|b| b.action.is_some()).map(|b| b.rect).collect()
     }
