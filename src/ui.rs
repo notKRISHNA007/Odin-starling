@@ -85,7 +85,7 @@ const WIDGETS: [(&str, bool, f32, f32, Anchor, &str, &str); 33] = [
     ("room", true, 0.99, 0.008, R, "score", "Room secrets 2/4"),
     ("puzzles", true, 0.99, 0.008, R, "room", "Puzzles (2)"),
     ("blessings", true, 0.99, 0.008, R, "puzzles", "Power 19"),
-    ("team", false, 0.5, 0.72, C, "", "Team"),
+    ("team", false, 0.465, 0.28, R, "", "Team"),
     ("saves", true, 0.58, 0.28, C, "", "Bonzo 180s"),
     ("ticks", true, 0.58, 0.28, C, "saves", "Goldor 2.5s"),
     ("map", true, 0.99, 0.008, R, "", "Map"),
@@ -123,6 +123,9 @@ const OLD_DEFAULTS: [(&str, f32, f32); 21] = [
     ("room", 0.40, 0.56), ("puzzles", 0.60, 0.09), ("blessings", 0.20, 0.44), ("saves", 0.20, 0.62),
     ("ticks", 0.40, 0.40),
 ];
+/// Defaults that moved since 0.9.5, where saves hold dock and anchor. A saved
+/// box still exactly at the old place, on its own, takes the new one.
+const MOVED: [(&str, f32, f32, Anchor); 1] = [("team", 0.5, 0.72, C)];
 pub const COUNT: usize = WIDGETS.len();
 const HEALTH: usize = 5;
 const MANA: usize = 6;
@@ -562,6 +565,9 @@ impl Ui {
                     "r" => Anchor::Right,
                     _ => Anchor::Left,
                 };
+                if dock == "-" && MOVED.contains(&(name, x, y, widget.anchor)) {
+                    widget = Widget { enabled, scale: widget.scale, ..default_widget(i) };
+                }
             } else {
                 old = true;
                 let at = (name, x, y);
@@ -1009,10 +1015,46 @@ pub mod tests {
         (0..rows).map(|_| line(chars)).collect()
     }
 
+    /// Clear of the middle third of the bottom 72 units.
+    fn clear_of_hud([screen_w, screen_h]: [f32; 2], [x, y, w, h]: [f32; 4]) -> bool {
+        y + h <= screen_h - 72.0 || x + w <= screen_w / 3.0 || x >= screen_w * 2.0 / 3.0
+    }
+
+    #[test]
+    fn a_full_team_box_leaves_the_crosshair_and_hotbar_clear() {
+        let longest = format!("{} Berserk XXXVIII", "x".repeat(16));
+        let mut content = vec![Vec::new(); COUNT];
+        content[index("team").unwrap()] = vec![vec![(longest, WHITE)]; 5];
+        for screen in [[427.0, 240.0], [480.0, 270.0], [537.0, 240.0], [640.0, 360.0]] {
+            let mut ui = Ui::default();
+            ui.toggle("team").unwrap();
+            ui.render(&mut Fake(screen), &content, None);
+            let rect @ [x, _, w, _] = ui.rects[index("team").unwrap()].unwrap();
+            assert!(x + w <= screen[0] / 2.0 - 12.0, "{screen:?} {rect:?}");
+            assert!(clear_of_hud(screen, rect), "{screen:?} {rect:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_team_box_moves_only_from_the_old_default() {
+        let team = index("team").unwrap();
+        let fresh = Ui::default().widgets[team];
+        let mut ui = Ui::default();
+        ui.load("team true 0.5 0.72 2 - c\n");
+        assert_eq!(ui.widgets[team], Widget { enabled: true, scale: 2.0, ..fresh });
+        let mut back = Ui::default();
+        back.load(&ui.serialize());
+        assert_eq!(back.widgets, ui.widgets);
+        for moved in ["team true 0.5 0.7 1 - c", "team true 0.5 0.72 1 - l", "team true 0.5 0.72 1 area c"] {
+            ui.load(moved);
+            assert_eq!(ui.widgets[team].x, 0.5, "{moved}");
+        }
+    }
+
     #[test]
     fn default_boxes_do_not_overlap() {
         let map = map::View { title: "Room".into(), ..Default::default() };
-        for screen in [[240.0, 135.0], [320.0, 180.0], [427.0, 240.0], [480.0, 270.0], [640.0, 360.0]] {
+        for screen in [[240.0, 135.0], [320.0, 180.0], [427.0, 240.0], [480.0, 270.0], [537.0, 240.0], [640.0, 360.0]] {
             // Place 3 is the editor with nothing live: every box as its sample.
             for place in 0..=KUUDRA {
                 let mut ui = Ui::default();
@@ -1031,6 +1073,13 @@ pub mod tests {
                     for (n, [x, y, w, h]) in &shown {
                         let clear = x + w <= left || *x >= left + width || y + h <= top;
                         assert!(clear, "{screen:?}: {n} is under the editor bar");
+                    }
+                }
+                // The action bar, hearts and hotbar stay uncovered.
+                if screen[0] >= 427.0 {
+                    // Long fight and Kuudra columns still reach down into it.
+                    for (n, rect) in shown.iter().filter(|(n, _)| !["splits", "spring", "warp", "gyrocd", "ticks", "fresh"].contains(n)) {
+                        assert!(clear_of_hud(screen, *rect), "{screen:?} place {place}: {n} is on the hotbar");
                     }
                 }
                 for (i, (a, [x, y, w, h])) in shown.iter().enumerate() {
