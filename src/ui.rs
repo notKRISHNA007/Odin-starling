@@ -85,7 +85,7 @@ const WIDGETS: [(&str, bool, f32, f32, Anchor, &str, &str); 33] = [
     ("room", true, 0.99, 0.008, R, "score", "Room secrets 2/4"),
     ("puzzles", true, 0.99, 0.008, R, "room", "Puzzles (2)"),
     ("blessings", true, 0.99, 0.008, R, "puzzles", "Power 19"),
-    ("team", false, 0.37, 0.28, C, "", "Team"),
+    ("team", false, 0.465, 0.28, R, "", "Team"),
     ("saves", true, 0.58, 0.28, C, "", "Bonzo 180s"),
     ("ticks", true, 0.58, 0.28, C, "saves", "Goldor 2.5s"),
     ("map", true, 0.99, 0.008, R, "", "Map"),
@@ -1022,15 +1022,17 @@ pub mod tests {
 
     #[test]
     fn a_full_team_box_leaves_the_crosshair_and_hotbar_clear() {
-        let mut ui = Ui::default();
-        ui.toggle("team").unwrap();
+        let longest = format!("{} Berserk XXXVIII", "x".repeat(16));
         let mut content = vec![Vec::new(); COUNT];
-        content[index("team").unwrap()] = vec![vec![("Name Mage XXIV".to_string(), WHITE)]; 5];
-        let screen = [537.0, 240.0];
-        ui.render(&mut Fake(screen), &content, None);
-        let rect @ [x, _, w, _] = ui.rects[index("team").unwrap()].unwrap();
-        assert!(x + w <= screen[0] / 2.0 - 12.0, "{rect:?}");
-        assert!(clear_of_hud(screen, rect), "{rect:?}");
+        content[index("team").unwrap()] = vec![vec![(longest, WHITE)]; 5];
+        for screen in [[427.0, 240.0], [480.0, 270.0], [537.0, 240.0], [640.0, 360.0]] {
+            let mut ui = Ui::default();
+            ui.toggle("team").unwrap();
+            ui.render(&mut Fake(screen), &content, None);
+            let rect @ [x, _, w, _] = ui.rects[index("team").unwrap()].unwrap();
+            assert!(x + w <= screen[0] / 2.0 - 12.0, "{screen:?} {rect:?}");
+            assert!(clear_of_hud(screen, rect), "{screen:?} {rect:?}");
+        }
     }
 
     #[test]
