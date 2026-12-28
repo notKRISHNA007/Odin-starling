@@ -1003,7 +1003,9 @@ impl State {
                 let mates = self.map_marks.mates(host, &self.dungeon.team, own);
                 let cell_room = |p: [f64; 3]| rooms::cell(p[0], p[2]).and_then(|c| self.scan.at(c));
                 let seen: Vec<Option<usize>> = mates.iter().map(|m| m.at.and_then(cell_room)).collect();
-                let starred: Vec<usize> = self.world.starred(host).into_iter().filter_map(cell_room).collect();
+                let stars = self.world.starred(host).into_iter();
+                let starred: Vec<map::Star> =
+                    stars.filter_map(|(id, at)| Some(map::Star { id, room: cell_room(at)?, at })).collect();
                 let facts = map::Facts {
                     ticks: self.ticks,
                     puzzles: &self.dungeon.puzzles,
@@ -1014,6 +1016,7 @@ impl State {
                     secrets: found,
                     mates: &seen,
                     starred: &starred,
+                    completed: self.dungeon.completed_rooms,
                 };
                 self.map_marks.update(&mut self.scan, &facts);
                 if self.ui.enabled("map") {

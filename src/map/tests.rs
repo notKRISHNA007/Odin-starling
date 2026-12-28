@@ -44,12 +44,17 @@ fn cell(x: i32, z: i32) -> [f32; 4] {
     [PAD + x as f32 * PITCH, PAD + z as f32 * PITCH, CELL, CELL]
 }
 
-fn facts<'a>(ticks: u32, here: Option<usize>, mates: &'a [Option<usize>], starred: &'a [usize]) -> Facts<'a> {
-    Facts { ticks, puzzles: &[], blood_done: false, percent: 10, here, at: PLAYER, secrets: None, mates, starred }
+fn facts<'a>(ticks: u32, here: Option<usize>, mates: &'a [Option<usize>], starred: &'a [Star]) -> Facts<'a> {
+    Facts { ticks, puzzles: &[], blood_done: false, percent: 10, here, at: PLAYER, secrets: None, mates, starred, completed: 0 }
+}
+
+/// A starred mob beside the player.
+fn star(id: u32, room: usize) -> Star {
+    Star { id, room, at: PLAYER }
 }
 
 /// Has been in the room a while, then "Cleared" rises and settles.
-fn rise(map: &mut Map, s: &mut Scanner, ticks: u32, here: Option<usize>, mates: &[Option<usize>], starred: &[usize]) {
+fn rise(map: &mut Map, s: &mut Scanner, ticks: u32, here: Option<usize>, mates: &[Option<usize>], starred: &[Star]) {
     let percent = map.percent.unwrap_or(10);
     map.update(s, &Facts { percent, ..facts(ticks, here, mates, starred) });
     for at in [ticks + INSIDE, ticks + INSIDE + SETTLE] {
@@ -154,25 +159,37 @@ fn a_cleared_room_without_secrets_is_green_at_once() {
 #[test]
 fn your_room_is_settled_even_when_you_leave_early() {
     let two = || scanner(&[(normal(0), &[[0, 0]], true), (normal(1), &[[1, 0]], true)]);
-    // Yours before a teammate's, whether they are seen or not.
+    // Seen to die: yours is taken first, whether the teammate is seen or not.
     for mates in [&[Some(1)][..], &[None]] {
         let (mut s, mut map) = (two(), Map::default());
-        rise(&mut map, &mut s, 0, Some(0), mates, &[]);
+        map.update(&mut s, &facts(0, Some(0), mates, &[star(1, 0)]));
+        rise(&mut map, &mut s, 4, Some(0), mates, &[]);
         assert_eq!(marks(&map, &s), [WHITE, None]);
     }
-    // A mob left while the number moves: it waits, then the next visit settles it.
+    // A mob left while the number moves: nothing, until it is gone, you have
+    // left and come back and stayed a while.
     let (mut s, mut map) = (two(), Map::default());
-    rise(&mut map, &mut s, 0, Some(0), &[None], &[0]);
+    rise(&mut map, &mut s, 0, Some(0), &[None], &[star(1, 0)]);
     assert_eq!(marks(&map, &s), [None, None]);
-    map.update(&mut s, &Facts { percent: 15, ..facts(200, Some(0), &[], &[]) });
-    map.update(&mut s, &Facts { percent: 15, ..facts(200 + ARRIVED, Some(0), &[], &[]) });
+    let later = |map: &mut Map, s: &mut Scanner, ticks, here| {
+        map.update(s, &Facts { percent: 15, ..facts(ticks, here, &[], &[]) });
+    };
+    later(&mut map, &mut s, 100, Some(0));
+    later(&mut map, &mut s, 200, Some(0));
+    assert_eq!(marks(&map, &s), [None, None]);
+    later(&mut map, &mut s, 204, None);
+    later(&mut map, &mut s, 300, Some(0));
+    later(&mut map, &mut s, 300 + BEFORE - 4, Some(0));
+    assert_eq!(marks(&map, &s), [None, None]);
+    later(&mut map, &mut s, 300 + BEFORE, Some(0));
     assert_eq!(marks(&map, &s), [WHITE, None]);
     // Its last mob dies and you are gone before the number moves.
     let (mut s, mut map) = (two(), Map::default());
-    map.update(&mut s, &facts(0, Some(0), &[], &[0]));
-    map.update(&mut s, &facts(100, Some(0), &[], &[]));
-    map.update(&mut s, &facts(104, None, &[], &[]));
-    rise(&mut map, &mut s, 110, None, &[None], &[]);
+    map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &facts(100, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &facts(104, Some(0), &[], &[]));
+    map.update(&mut s, &facts(108, None, &[], &[]));
+    rise(&mut map, &mut s, 112, None, &[None], &[]);
     assert_eq!(marks(&map, &s), [WHITE, None]);
 }
 
@@ -184,7 +201,7 @@ fn a_teammates_room_needs_to_be_certain() {
     assert_eq!(marks(&map, &s), [None, WHITE]);
     assert!(s.rooms[1].visited && !s.rooms[0].visited);
     // Two places it could be, someone out of sight, or a mob left.
-    for (mates, starred) in [(&[Some(0), Some(1)][..], &[][..]), (&[Some(1), None], &[]), (&[Some(1)], &[1])] {
+    for (mates, starred) in [(&[Some(0), Some(1)][..], &[][..]), (&[Some(1), None], &[]), (&[Some(1)], &[star(1, 1)])] {
         let (mut s, mut map) = (two(), Map::default());
         rise(&mut map, &mut s, 0, None, mates, starred);
         assert_eq!(marks(&map, &s), [None, None], "{mates:?} {starred:?}");
@@ -277,8 +294,12 @@ fn rooms_merge_into_their_shape_with_one_mark() {
     let mut s = scanner(&[(normal(0), &[[0, 0], [0, 1], [1, 1]], true)]);
     let mut map = Map::default();
     // Its mobs were seen, so the rise is safe to take as yours.
-    map.update(&mut s, &facts(0, Some(0), &[], &[0]));
+    map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
     rise(&mut map, &mut s, 4, Some(0), &[], &[]);
+    // All of this L is not seen from one spot.
+    for (ticks, at) in [(100, [-185.0, 70.0, -153.0]), (104, [-153.0, 70.0, -153.0])] {
+        map.update(&mut s, &Facts { percent: 15, at, ..facts(ticks, Some(0), &[], &[]) });
+    }
     let v = view(&mut map, &s);
     assert_eq!(painted(&v, NORMAL), [[PAD, PAD + PITCH, PITCH + CELL, CELL], [PAD, PAD, CELL, PITCH + CELL]]);
     let check = painted(&v, DONE);
@@ -405,16 +426,23 @@ fn a_big_room_is_not_yours_until_all_of_it_was_seen() {
         map.update(&mut s, &Facts { percent: 20, at, ..facts(300 + 20 * i as u32, Some(0), &[], &[]) });
     }
     assert_eq!(marks(&map, &s), [WHITE, None]);
-    // Once its mobs were seen, it is yours without the walk.
+    // Only the near mobs were seen and killed: the far end may hold more.
     let (mut s, mut map) = long();
-    map.update(&mut s, &facts(0, Some(0), &[], &[0]));
+    map.update(&mut s, &facts(0, Some(0), &[None], &[star(1, 0)]));
     rise(&mut map, &mut s, 4, Some(0), &[None], &[]);
+    assert_eq!(marks(&map, &s), [None, None]);
+    assert_eq!(map.message, None);
+    // Walking through the rest shows there were none.
+    for (i, at) in WALK.into_iter().enumerate() {
+        map.update(&mut s, &Facts { percent: 15, at, ..facts(100 + 20 * i as u32, Some(0), &[None], &[]) });
+    }
     assert_eq!(marks(&map, &s), [WHITE, None]);
+    assert_eq!(map.message, Some("Room Cleared!"));
 }
 
 #[test]
 fn a_room_cleared_before_you_came_gets_its_check() {
-    let stay = |name: &str, cells: &[[i32; 2]], walk: &[[f64; 3]], until, starred: &[usize]| {
+    let stay = |name: &str, cells: &[[i32; 2]], walk: &[[f64; 3]], until, starred: &[Star]| {
         let mut s = scanner(&[(name, cells, true)]);
         let mut map = Map::default();
         for &at in walk {
@@ -429,7 +457,7 @@ fn a_room_cleared_before_you_came_gets_its_check() {
     }
     assert_eq!(stay(normal(0), &[[0, 0]], &[PLAYER], BEFORE - 1, &[]), None);
     // A star was there.
-    assert_eq!(stay(normal(0), &[[0, 0]], &[PLAYER], BEFORE, &[0]), None);
+    assert_eq!(stay(normal(0), &[[0, 0]], &[PLAYER], BEFORE, &[star(1, 0)]), None);
     let champion = ROOMS.iter().find(|r| r.kind == "CHAMPION" && r.shape == "1x1").unwrap().name;
     for name in [champion, "Old Trap", "Fairy", "Blood", "Quiz"] {
         assert_eq!(stay(name, &[[0, 0]], &[PLAYER], BEFORE, &[]), None, "{name}");
@@ -458,7 +486,8 @@ fn only_news_about_your_own_room_is_said() {
     let mut s = scanner(&[(normal(0), &[[0, 0]], true)]);
     let max = u64::from(s.rooms[0].def.secrets);
     let mut map = Map::default();
-    let at = |ticks, found| Facts { secrets: Some((found, max)), ..facts(ticks, Some(0), &[], &[0]) };
+    let stars = [star(1, 0)];
+    let at = |ticks, found| Facts { secrets: Some((found, max)), ..facts(ticks, Some(0), &[], &stars) };
     map.update(&mut s, &at(0, 0));
     rise(&mut map, &mut s, 1, Some(0), &[], &[]);
     assert_eq!(map.message.take(), Some("Room Cleared!"));
@@ -471,4 +500,173 @@ fn only_news_about_your_own_room_is_said() {
     map.update(&mut s, &at(301, max));
     map.update(&mut s, &at(400, max));
     assert_eq!(map.message, None);
+}
+
+/// Two normal rooms side by side.
+fn pair() -> (Scanner, Map) {
+    (scanner(&[(normal(0), &[[0, 0]], true), (normal(1), &[[1, 0]], true)]), Map::default())
+}
+
+/// Far from where `star` puts its mobs.
+const AWAY: [f64; 3] = [-57.0, 70.0, -185.0];
+
+fn done_puzzle(name: &str) -> Puzzle {
+    Puzzle { name: name.into(), mark: '✔', by: String::new() }
+}
+
+#[test]
+fn leaping_away_from_living_mobs_marks_nothing() {
+    let (mut s, mut map) = pair();
+    map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &facts(40, Some(0), &[], &[star(1, 0)]));
+    let away = |ticks, percent| Facts { percent, at: AWAY, ..facts(ticks, None, &[], &[]) };
+    for (ticks, percent) in [(44, 10), (80, 15), (80 + SETTLE, 15)] {
+        map.update(&mut s, &away(ticks, percent));
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
+}
+
+#[test]
+fn running_past_mobs_marks_nothing() {
+    let (mut s, mut map) = long();
+    let far = [star(1, 0)];
+    map.update(&mut s, &Facts { at: WALK[0], ..facts(0, Some(0), &[], &far) });
+    for (ticks, at) in [(20, WALK[1]), (40, WALK[2])] {
+        map.update(&mut s, &Facts { at, ..facts(ticks, Some(0), &[], &[]) });
+    }
+    for (ticks, percent) in [(44, 10), (80, 15), (80 + SETTLE, 15), (400, 15)] {
+        map.update(&mut s, &Facts { percent, at: [-57.0, 70.0, -185.0], ..facts(ticks, None, &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
+}
+
+#[test]
+fn a_mob_that_followed_you_counts_for_its_own_room() {
+    let (mut s, mut map) = pair();
+    map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &facts(4, Some(1), &[], &[star(1, 1)]));
+    assert!(map.left(0) && !map.left(1));
+}
+
+#[test]
+fn a_star_far_off_is_forgotten_after_a_minute() {
+    let (mut s, mut map) = pair();
+    map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &Facts { at: AWAY, ..facts(FORGET, None, &[], &[]) });
+    assert!(map.left(0));
+    map.update(&mut s, &Facts { at: AWAY, ..facts(FORGET + 4, None, &[], &[]) });
+    assert!(!map.left(0) && map.known[0].emptied.is_none());
+}
+
+#[test]
+fn two_rises_close_together_both_count() {
+    let (mut s, mut map) = pair();
+    let mates = [Some(1)];
+    map.update(&mut s, &facts(0, Some(0), &mates, &[star(1, 0)]));
+    map.update(&mut s, &facts(20, Some(0), &mates, &[star(1, 0)]));
+    // The teammate's room, then yours a second later.
+    map.update(&mut s, &Facts { percent: 15, ..facts(24, Some(0), &mates, &[star(1, 0)]) });
+    map.update(&mut s, &Facts { percent: 15, ..facts(40, Some(0), &mates, &[star(1, 0)]) });
+    for ticks in [44, 64, 84] {
+        map.update(&mut s, &Facts { percent: 20, ..facts(ticks, Some(0), &mates, &[]) });
+    }
+    assert_eq!(marks(&map, &s), [WHITE, WHITE]);
+}
+
+#[test]
+fn your_room_and_a_puzzle_in_one_rise_of_two() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true), ("Quiz", &[[1, 0]], false)]);
+    let mut map = Map::default();
+    let puzzles = [done_puzzle("Quiz")];
+    map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &facts(20, Some(0), &[], &[star(1, 0)]));
+    // 4 of 20 rooms make 20%: 10% more is two rooms.
+    for ticks in [24, 24 + SETTLE] {
+        map.update(&mut s, &Facts { puzzles: &puzzles, percent: 20, completed: 4, ..facts(ticks, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s)[0], WHITE);
+}
+
+#[test]
+fn your_room_and_a_puzzle_a_second_apart() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true), ("Quiz", &[[1, 0]], false)]);
+    let mut map = Map::default();
+    let puzzles = [done_puzzle("Quiz")];
+    map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &facts(20, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &Facts { percent: 15, ..facts(24, Some(0), &[], &[]) });
+    for ticks in [44, 64, 84] {
+        map.update(&mut s, &Facts { puzzles: &puzzles, percent: 20, ..facts(ticks, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s)[0], WHITE);
+    assert!(map.explained.is_empty());
+}
+
+#[test]
+fn a_trap_waits_when_a_teammate_could_have_done_it() {
+    let trap = || scanner(&[("Old Trap", &[[0, 0]], true), (normal(1), &[[1, 0]], true)]);
+    let (mut s, mut map) = (trap(), Map::default());
+    rise(&mut map, &mut s, 0, Some(0), &[Some(1)], &[]);
+    assert_eq!(marks(&map, &s), [None, None]);
+    let (mut s, mut map) = (trap(), Map::default());
+    rise(&mut map, &mut s, 0, Some(0), &[], &[]);
+    assert_eq!(marks(&map, &s), [WHITE, None]);
+    // With all its secrets found it is yours, whoever else is where.
+    let (mut s, mut map) = (trap(), Map::default());
+    let max = u64::from(s.rooms[0].def.secrets);
+    let read = |ticks, percent| Facts { percent, secrets: Some((max, max)), ..facts(ticks, Some(0), &[None], &[]) };
+    for (ticks, percent) in [(0, 10), (ARRIVED, 10), (44, 15), (44 + SETTLE, 15)] {
+        map.update(&mut s, &read(ticks, percent));
+    }
+    assert_eq!(marks(&map, &s), [GREEN, None]);
+}
+
+#[test]
+fn a_room_a_teammate_finished_is_marked_when_you_come_back() {
+    let (mut s, mut map) = pair();
+    map.update(&mut s, &facts(0, Some(0), &[None], &[star(1, 0)]));
+    map.update(&mut s, &Facts { at: AWAY, ..facts(100, None, &[None], &[]) });
+    for ticks in [600, 600 + BEFORE] {
+        map.update(&mut s, &facts(ticks, Some(0), &[None], &[]));
+    }
+    assert_eq!(marks(&map, &s), [WHITE, None]);
+    // Old news.
+    assert_eq!(map.message, None);
+}
+
+#[test]
+fn one_rise_with_two_rooms_it_could_be_marks_none() {
+    let (mut s, mut map) = pair();
+    let mates = [Some(1)];
+    map.update(&mut s, &facts(0, Some(0), &mates, &[star(1, 0)]));
+    // Far from the mob when it goes, so you did not see it die.
+    map.update(&mut s, &Facts { at: AWAY, ..facts(20, Some(0), &mates, &[]) });
+    map.update(&mut s, &Facts { at: AWAY, ..facts(FORGET + 100, Some(0), &mates, &[]) });
+    for ticks in [FORGET + 104, FORGET + 104 + SETTLE] {
+        map.update(&mut s, &Facts { percent: 15, at: AWAY, ..facts(ticks, Some(0), &mates, &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
+}
+
+#[test]
+fn a_teammate_is_remembered_in_the_room_they_just_left() {
+    let (mut s, mut map) = pair();
+    map.update(&mut s, &facts(0, None, &[Some(0)], &[]));
+    map.update(&mut s, &facts(4, None, &[Some(1)], &[]));
+    for ticks in [8, 8 + SETTLE] {
+        map.update(&mut s, &Facts { percent: 15, ..facts(ticks, None, &[Some(1)], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [None, None]);
+}
+
+#[test]
+fn a_room_barely_entered_is_not_yours_yet() {
+    let (mut s, mut map) = pair();
+    map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &facts(20, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &facts(24, Some(0), &[], &[]));
+    for (ticks, percent) in [(28, 15), (28 + SETTLE, 15)] {
+        map.update(&mut s, &Facts { percent, ..facts(ticks, Some(1), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s), [WHITE, None]);
 }

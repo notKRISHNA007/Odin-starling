@@ -93,7 +93,7 @@ mod preview {
             for (wait, up) in [(0, 0), (50, 0), (54, u64::from(clear) * 5), (100, 0), (150, 0)] {
                 percent += up;
                 for (n, &c) in cells.iter().enumerate() {
-                    marks.update(&mut scan, &map::Facts { ticks: ticks + wait + n as u32, puzzles: &puzzles, blood_done: false, percent, here: Some(here), at: mid(c), secrets, mates: &[], starred: &[] });
+                    marks.update(&mut scan, &map::Facts { ticks: ticks + wait + n as u32, puzzles: &puzzles, blood_done: false, percent, here: Some(here), at: mid(c), secrets, mates: &[], starred: &[], completed: 0 });
                 }
             }
             ticks += 300;
