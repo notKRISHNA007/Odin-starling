@@ -1025,7 +1025,8 @@ impl State {
 
     /// `/odin room`: what the mod knows about this room, for bug reports.
     fn describe_room(&self) -> Vec<Text> {
-        let Some(room) = self.scan.room() else {
+        // In an unrecognised cell the last room is still held: report the cell.
+        let Some(room) = self.scan.room().filter(|_| self.scan.unknown.is_none()) else {
             let core = self.scan.unknown.map_or("-".into(), |c| c.to_string());
             return vec![prefixed(&format!("Room not recognised (signature {core})"), "red")];
         };
