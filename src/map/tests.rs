@@ -452,3 +452,23 @@ fn switching_the_map_back_on_is_no_rise() {
     }
     assert_eq!(marks(&map, &s), [None, None]);
 }
+
+#[test]
+fn only_news_about_your_own_room_is_said() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let max = u64::from(s.rooms[0].def.secrets);
+    let mut map = Map::default();
+    let at = |ticks, found| Facts { secrets: Some((found, max)), ..facts(ticks, Some(0), &[], &[0]) };
+    map.update(&mut s, &at(0, 0));
+    rise(&mut map, &mut s, 1, Some(0), &[], &[]);
+    assert_eq!(map.message.take(), Some("Room Cleared!"));
+    map.update(&mut s, &at(200, 0));
+    assert_eq!(map.message, None);
+    map.update(&mut s, &at(201, max));
+    assert_eq!(map.message.take(), Some("Room Complete!"));
+    // Walking back in says nothing.
+    map.update(&mut s, &facts(300, None, &[], &[]));
+    map.update(&mut s, &at(301, max));
+    map.update(&mut s, &at(400, max));
+    assert_eq!(map.message, None);
+}

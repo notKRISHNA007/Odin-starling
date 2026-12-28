@@ -440,6 +440,7 @@ impl State {
                 let mut rows = widgets(&menu::DUNGEON);
                 rows.push(switch("Secrets on map", self.map_marks.secrets, Action::Map("map-secrets")));
                 rows.push(switch("Names on map", self.map_marks.names, Action::Map("map-names")));
+                rows.push(switch("Room clear alert", self.map_marks.clear_alert, Action::Map("room-clear")));
                 rows.push(button(format!("Map arrow: {}", self.map_marks.arrow.name()), Action::MapArrow));
                 rows.push(switch("Paul +10", self.dungeon.paul, Action::Paul));
                 rows.push(button("Terminal sim".into(), Action::Sim));
@@ -956,7 +957,7 @@ impl State {
             self.important(&message, 2);
             self.chime = true;
         }
-        if self.ticks % 10 == 0 && clearing && self.ui.enabled("map") {
+        if self.ticks % 10 == 0 && clearing && self.map_on() {
             let own = self.own.as_ref().map_or("", |o| o.0.as_str());
             self.map_marks.find(host, players.entities(), &self.dungeon.team, own);
         }
@@ -967,7 +968,7 @@ impl State {
                 .filter(|(.., seen)| seen.elapsed() < Duration::from_secs(2))
                 .map(|(found, max, _)| (found, max));
             self.map = None;
-            if !self.ui.enabled("map") {
+            if !self.map_on() {
                 self.map_marks.pause();
             } else if clearing && !self.scan.rooms.is_empty() {
                 let own = self.own.as_ref().map_or("", |o| o.0.as_str());
@@ -987,10 +988,20 @@ impl State {
                     starred: &starred,
                 };
                 self.map_marks.update(&mut self.scan, &facts);
-                let floor = &self.dungeon.floor;
-                self.map = Some(self.map_marks.view(&self.scan, floor, at, yaw, found, &mates));
+                if self.ui.enabled("map") {
+                    let floor = &self.dungeon.floor;
+                    self.map = Some(self.map_marks.view(&self.scan, floor, at, yaw, found, &mates));
+                }
+                if let Some(message) = self.map_marks.message.take().filter(|_| self.map_marks.clear_alert) {
+                    self.alert(message);
+                }
             }
         }
+    }
+
+    /// The map is followed for its box and for the room clear alert.
+    fn map_on(&self) -> bool {
+        self.ui.enabled("map") || self.map_marks.clear_alert
     }
 
     /// `/odin room`: what the mod knows about this room, for bug reports.
@@ -1854,7 +1865,7 @@ impl Hooks for OdinPort {
         self.beaming.store(s.beams.on && s.location.island == Island::Dungeon, Ordering::Relaxed);
         let count = match s.location.island {
             Island::Kuudra => s.announce.live("a-mana"),
-            Island::Dungeon => s.ui.enabled("map"),
+            Island::Dungeon => s.map_on(),
             _ => false,
         };
         self.counting.store(count, Ordering::Relaxed);
@@ -1888,7 +1899,7 @@ impl Hooks for OdinPort {
         }
         let State { beams, ticks, .. } = &mut *s;
         beams.expire(*ticks);
-        s.world.map_wants_stars = s.ui.enabled("map");
+        s.world.map_wants_stars = s.map_on();
         let State { world, location, dungeon, gear, ticks, announce, .. } = &mut *s;
         let had_mimic = dungeon.mimic;
         world.tell_mimic = announce.live("a-mimic");
@@ -1939,11 +1950,9 @@ impl Hooks for OdinPort {
             s.tick_rooms(host, &self.players);
             // The solver counts the blazes every tenth tick.
             s.solvers.count_blazes = s.announce.live("a-blaze");
-            if s.ticks % 10 == 0 {
-                let State { announce, solvers, .. } = &mut *s;
-                let room = solvers.room.map(|r| r.0);
-                announce.blaze(room, solvers.blazes_left(), Instant::now());
-            }
+            let State { announce, solvers, .. } = &mut *s;
+            let room = solvers.room.map(|r| r.0);
+            announce.blaze(room, std::mem::take(&mut solvers.blaze_solved), Instant::now());
             if let Some(report) = s.solvers.quiz_report(Instant::now()) {
                 drop(s);
                 reply(host, vec![prefixed(&report, "red")]);
