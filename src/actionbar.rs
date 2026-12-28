@@ -1,12 +1,13 @@
 //! Port of Odin's `PlayerDisplay` action bar hiding: cuts health, mana,
-//! overflow mana and defense out of the line and keeps everything else.
+//! overflow mana, defense and vitality out of the line and keeps everything else.
 
 /// Icons, the word that may follow, and whether the number is `a/b`.
-const STATS: [(&[char], &str, bool); 4] = [
+const STATS: [(&[char], &str, bool); 5] = [
     (&['\u{E010}', '❤'], "", true),
     (&['\u{E003}', '✎'], " Mana", true),
     (&['\u{E017}', 'ʬ'], "", false),
     (&['\u{E008}', '❈'], " Defense", false),
+    (&['\u{E028}', '♨'], "", true),
 ];
 
 /// Where the number before the icon at `end` starts, `§x` codes included.
@@ -72,6 +73,8 @@ mod tests {
         assert_eq!(strip(line), "§73/7 Secrets");
         let line = "§b-50 Mana (§6Instant Transmission§b)     §3+10 Farming (1,000/2,000)";
         assert_eq!(strip(line), line);
+        assert_eq!(strip("§c100/100❤     §412.5/100§4♨"), "");
+        assert_eq!(strip("§412.5/100\u{E028}     §73/7 Secrets"), "§73/7 Secrets");
         // A healing number without a maximum is not the health stat.
         assert_eq!(strip("+5❤"), "+5❤");
         assert_eq!(strip("❤ \u{E008}"), "❤ \u{E008}");

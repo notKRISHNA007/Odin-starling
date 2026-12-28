@@ -41,6 +41,8 @@ const WAITING: usize = 5;
 const REPEAT: Duration = Duration::from_secs(3);
 const STALE: Duration = Duration::from_secs(8);
 const REPLY_GAP: Duration = Duration::from_secs(2);
+/// Before a reply, as Odin waits: the question may be the player's own message.
+const REPLY_WAIT: Duration = Duration::from_millis(300);
 /// A command not sent this long after it was due is dropped.
 const LATE: Duration = Duration::from_secs(10);
 /// Between two commands that start an instance.
@@ -190,8 +192,10 @@ impl Outbox {
             let note = Some(format!("Sent {line} (asked by {})", c.by));
             return Some(self.left(line, note, now));
         }
-        let reply = self.queue.front()?.from == From::Reply;
-        if reply && self.reply_sent.is_some_and(|at| now.duration_since(at) < REPLY_GAP) {
+        let front = self.queue.front()?;
+        let reply = front.from == From::Reply;
+        let early = now.duration_since(front.at) < REPLY_WAIT;
+        if reply && (early || self.reply_sent.is_some_and(|at| now.duration_since(at) < REPLY_GAP)) {
             return None;
         }
         let line = self.queue.pop_front()?.line;
@@ -707,6 +711,18 @@ mod tests {
         assert_eq!(pop(&mut o, later(t, 4999)), None);
         assert_eq!(pop(&mut o, later(t, 5000)).as_deref(), Some("2"));
         assert!(!o.push("!cf", From::Reply, later(t, 9000)));
+    }
+
+    #[test]
+    fn a_reply_waits_a_moment() {
+        let t = Instant::now();
+        let mut o = Outbox::default();
+        assert!(o.push("1", From::Reply, t));
+        assert_eq!(pop(&mut o, later(t, 299)), None);
+        assert_eq!(pop(&mut o, later(t, 300)).as_deref(), Some("1"));
+        // Announcements do not wait.
+        assert!(o.push("2", From::Event, later(t, 5000)));
+        assert_eq!(pop(&mut o, later(t, 5000)).as_deref(), Some("2"));
     }
 
     #[test]
