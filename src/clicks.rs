@@ -109,6 +109,8 @@ pub struct Guard {
     /// window shows this client's own guess.
     settled: Vec<Stack>,
     pending: Vec<Pending>,
+    /// Slots that have held a golden apple without a glint.
+    apples: Vec<usize>,
     /// Still too early for the last click.
     early: bool,
 }
@@ -126,6 +128,11 @@ impl Guard {
         if !holding && self.settled != slots {
             self.settled = slots.to_vec();
             changed = true;
+            for (i, s) in slots.iter().enumerate() {
+                if !s.glint && s.id.ends_with("golden_apple") && !self.apples.contains(&i) {
+                    self.apples.push(i);
+                }
+            }
         }
         let early = self.opened.is_some_and(|t| now.duration_since(t) < FINAL);
         changed |= std::mem::replace(&mut self.early, early) != early;
@@ -133,6 +140,13 @@ impl Guard {
         self.pending.retain(|p| now.duration_since(p.at) < CONFIRM);
         self.answered();
         changed || self.pending.len() != waiting
+    }
+
+    /// A golden apple that was chosen: "What starts with" marks one with a
+    /// glint too, so only one that got its glint here is known to be done.
+    /// Seen in the window itself, so it also holds when no click is counted.
+    pub fn chosen(&self, slot: usize) -> bool {
+        self.apples.contains(&slot) && self.settled.get(slot).is_some_and(|s| s.glint)
     }
 
     /// Forgets the clicks the window now shows. Several can wait on one slot,
@@ -195,14 +209,21 @@ impl Guard {
         if *kind == Kind::Melody && !(has("magenta_stained_glass_pane") && has("lime_stained_glass_pane")) {
             return None;
         }
+        let done = |count| Stack { id: "done".into(), name: String::new(), count, glint: true };
+        for (i, stack) in now.iter_mut().enumerate() {
+            if self.chosen(i) {
+                *stack = done(stack.count);
+            }
+        }
         for p in &self.pending {
             let Some(stack) = now.get_mut(p.slot) else { continue };
             if *kind == Kind::Rubix {
                 if let Some(next) = turned(&stack.id, p.right) {
                     stack.id = next;
                 }
-            } else {
-                *stack = Stack { id: "done".into(), name: String::new(), count: stack.count, glint: true };
+            } else if *kind != Kind::Melody {
+                // Melody's button stays as it is: the title counts rows by it.
+                *stack = done(stack.count);
             }
         }
         let marks = if left && *kind == Kind::Rubix {
@@ -225,7 +246,9 @@ impl Guard {
             // The mark's number says which way: below zero is a right click.
             Kind::Rubix => marks.iter().any(|m| m.0 == slot && m.2.as_ref().is_some_and(|n| n.starts_with('-') == right)),
             // The button of the row in play, marked only while the pane is in the column.
-            Kind::Melody => marks.iter().any(|m| m.0 == slot) && view[slot].id == "lime_terracotta",
+            Kind::Melody => {
+                !self.waiting(slot) && marks.iter().any(|m| m.0 == slot) && view[slot].id == "lime_terracotta"
+            }
             _ => marks.iter().any(|m| m.0 == slot),
         };
         let last = if *kind == Kind::Melody { slot == 34 } else { marks.len() == 1 };
@@ -500,6 +523,35 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_golden_apple_is_done() {
+        let (kind, title) = (Kind::Starts('G'), "What starts with: 'G'?");
+        let item = |id: &str, glint| Stack { glint, ..stack(id, 1) };
+        for apple in ["golden_apple", "enchanted_golden_apple"] {
+            let name = |glint| Stack { name: "Golden Apple".into(), ..item(apple, glint) };
+            let slots = window(&kind, &[(11, name(false)), (12, item("gold_ingot", false))]);
+            let (mut guard, now) = seen(title, &slots);
+            guard.clicked(11, false, now);
+            // No answer: still to be clicked.
+            let later = now + Duration::from_millis(600);
+            guard.see(title, &slots, false, later);
+            assert!(!guard.chosen(11) && ask(&guard, &kind, 11, false, later));
+            // Gone while the window reloads, then back with the glint.
+            let mut after = slots.clone();
+            after[11] = Stack::default();
+            guard.see(title, &after, false, later);
+            after[11] = name(true);
+            guard.see(title, &after, false, later);
+            assert!(guard.chosen(11));
+            assert!(!ask(&guard, &kind, 11, false, later) && ask(&guard, &kind, 12, false, later));
+            let marks = guard.view(&kind, &mut None, true).unwrap().1;
+            assert_eq!(marks.iter().map(|m| m.0).collect::<Vec<_>>(), [12]);
+            // Another terminal starts over.
+            guard.see("What starts with: 'A'?", &after, false, later);
+            assert!(!guard.chosen(11));
+        }
+    }
+
+    #[test]
     fn numbers_in_order() {
         let kind = Kind::Numbers;
         let slots = window(&kind, &[(10, stack("red_stained_glass_pane", 2)), (11, stack("red_stained_glass_pane", 1)), (12, stack("red_stained_glass_pane", 3))]);
@@ -566,6 +618,17 @@ mod tests {
         blind[12] = pane("white");
         guard.see("m", &blind, false, now);
         assert!(ask(&guard, &kind, 16, false, now));
+    }
+
+    #[test]
+    fn a_waiting_melody_tap_keeps_the_row() {
+        let kind = Kind::Melody;
+        let (mut guard, now) = seen("m", &melody(3));
+        assert!(guard.press(&kind, &mut None, 16, Some(1), Some(1), true, now).is_some());
+        let (view, marks) = guard.view(&kind, &mut None, true).unwrap();
+        assert_eq!(heading(&kind, &view, &marks), "Melody: row 1 of 3");
+        assert!(guard.press(&kind, &mut None, 16, Some(1), Some(1), true, now).is_none());
+        assert!(!ask(&guard, &kind, 16, false, now));
     }
 
     #[test]

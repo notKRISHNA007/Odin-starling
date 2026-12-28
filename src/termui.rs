@@ -345,7 +345,8 @@ impl State {
             let marks = terminals::solve(kind, &read.slots, goal);
             read.marks = Some((kind.clone(), *goal, marks));
         }
-        for (slot, color, label) in read.marks.iter().flat_map(|m| &m.2) {
+        let guard = &self.termui.guard;
+        for (slot, color, label) in read.marks.iter().flat_map(|m| &m.2).filter(|m| !guard.chosen(m.0)) {
             let Some(Some([x, y, w, h])) = boxes.get(*slot).copied() else { continue };
             draw.fill([x, y, w, h], *color);
             if let Some(label) = label {
