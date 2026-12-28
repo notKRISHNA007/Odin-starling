@@ -208,8 +208,9 @@ fn joined(cell: Cell, block: &dyn Fn(Pos) -> Option<String>) -> Option<bool> {
         for off in [-10, 10] {
             let [px, pz] = if axis == 0 { [x + side, z + off] } else { [x + off, z + side] };
             for y in 60..=110 {
-                let id = block([px, y, pz])?;
-                found |= !matches!(id.as_str(), "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air");
+                // Void air is a chunk not there yet, not an empty gap.
+                let id = block([px, y, pz]).filter(|id| id != "minecraft:void_air")?;
+                found |= !matches!(id.as_str(), "minecraft:air" | "minecraft:cave_air");
             }
         }
     }
@@ -364,9 +365,12 @@ impl Scanner {
         self.face(block);
         self.find_doors(block);
         self.unknown = here.filter(|&c| self.at(c).is_none()).and_then(|c| self.misses[index(c)]?.0);
-        self.current = here.and_then(|c| self.at(c));
-        if let Some(i) = self.current {
+        // As Odin: a doorway or a room not known yet keeps the last one.
+        if let Some(i) = here.and_then(|c| self.at(c)) {
             self.rooms[i].visited = true;
+            if self.rooms[i].frame.is_some() {
+                self.current = Some(i);
+            }
         }
     }
 }
@@ -496,6 +500,72 @@ mod tests {
         // Walking into another unmatched cell reports it at once.
         s.step([f64::from(center(1)), 70.0, at[2]], &block);
         assert!(s.unknown.is_some());
+    }
+
+    #[test]
+    fn the_last_room_stays_until_another_faces() {
+        let mut s = Scanner::default();
+        s.add([0, 0], room("Quiz"), 90);
+        s.add([1, 0], room("Altar"), 90);
+        let block = |p: Pos| {
+            let clay = corners([0, 0]).iter().chain(&corners([2, 0])).any(|f| p == [f.clay[0], 90, f.clay[1]]);
+            Some(if clay { "minecraft:blue_terracotta" } else { "minecraft:air" }.to_string())
+        };
+        let at = |c: i32| [f64::from(center(c)), 70.0, f64::from(center(0))];
+        let name = |s: &Scanner| s.room().map(|r| r.def.name);
+        s.step(at(0), &block);
+        assert_eq!(name(&s), Some("Quiz"));
+        // The doorway counts as the next cell, whose room has no facing yet.
+        s.step([f64::from(center(0) + 16), 70.0, at(0)[2]], &block);
+        assert_eq!(name(&s), Some("Quiz"));
+        assert!(s.rooms[1].visited);
+        // A cell with no room, and off the grid.
+        s.step(at(3), &block);
+        s.step([50.0, 70.0, 50.0], &block);
+        assert_eq!(name(&s), Some("Quiz"));
+        s.add([2, 0], room("Boulder"), 90);
+        s.step(at(2), &block);
+        assert_eq!(name(&s), Some("Boulder"));
+    }
+
+    /// A block name that makes a column of only it, at the bottom, hash to `core`.
+    fn block_for(core: i32) -> String {
+        let hash = |t: &str| t.bytes().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c.into()));
+        let prefix = format!("{}Block{{", "0".repeat(128));
+        let zeros = hash(&format!("{prefix}AAAAAAA}}"));
+        // Seven base 31 digits cover every difference.
+        let mut left = (core as u32).wrapping_sub(zeros).wrapping_mul(0xBDEF_7BDF);
+        let mut name = [b'A'; 7];
+        for c in name.iter_mut().rev() {
+            *c += (left % 31) as u8;
+            left /= 31;
+        }
+        String::from_utf8(name.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_shared_signature_waits_for_its_neighbours() {
+        let id = block_for(1_140_917_779);
+        assert_eq!(rooms::core(|y| Some(if y == 12 { id.clone() } else { "minecraft:air".into() })), Some(1_140_917_779));
+        for (gap, expected) in [("stone", "Withermancer"), ("air", "Ice Fill")] {
+            let world = |loaded: bool| {
+                let id = &id;
+                move |p: Pos| {
+                    Some(match p {
+                        [x, _, _] if x > center(2) + 15 && !loaded => "minecraft:void_air".into(),
+                        [x, 12, z] if x == center(2) && z == center(2) => id.clone(),
+                        [x, ..] if x == center(2) + 16 => format!("minecraft:{gap}"),
+                        _ => "minecraft:air".into(),
+                    })
+                }
+            };
+            let mut s = Scanner::default();
+            let at = [f64::from(center(2)), 70.0, f64::from(center(2))];
+            s.step(at, &world(false));
+            assert!(s.at([2, 2]).is_none());
+            s.step(at, &world(true));
+            assert_eq!(s.at([2, 2]).map(|i| s.rooms[i].def.name), Some(expected));
+        }
     }
 
     #[test]
