@@ -952,7 +952,10 @@ impl State {
         }
         self.secrets.follow(at);
         if let Some((name, frame)) = room {
-            self.secrets.near(name, frame, at);
+            self.secrets.near(name, frame, at, |pos| {
+                let block = level.block_state(host, pos).and_then(|s| s.block().id(host));
+                block.is_some_and(|id| !world::secret_block(id))
+            });
         }
         if self.ticks % 10 == 1 {
             let mimic = !self.dungeon.mimic && matches!(self.dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7");
@@ -1296,6 +1299,7 @@ impl State {
     fn chat(&mut self, message: &str) -> Vec<Text> {
         let now = Instant::now();
         self.warp.chat(message, now);
+        self.secrets.chat(message);
         if message == "Starting in 1 second." {
             self.started = Some(now);
             let run = matches!(self.location.island, Island::Dungeon | Island::Kuudra);
@@ -2229,11 +2233,12 @@ impl Hooks for OdinPort {
                 }
                 let server = s.performance.tps.server(Instant::now());
                 s.boss.place(click.pos, server);
-                s.secrets.clicked(room, click.pos);
+                let used = !matches!(&host, HostSide::Client(h) if world::skips_block(&**h));
+                s.secrets.clicked(room, click.pos, used);
                 // The clicked block, not the crosshair's: a tap goes where the finger is.
                 let c = s.world.config;
                 if let HostSide::Client(host) = host {
-                    if !s.dungeon.in_boss && (c.secrets || c.chime) {
+                    if used && !s.dungeon.in_boss && (c.secrets || c.chime) {
                         let level = host.local_player().and_then(|p| p.entity().level(host));
                         let block = level.and_then(|l| l.block_state(host, click.pos));
                         let secret = block.and_then(|b| b.block().id(host)).is_some_and(world::secret_block);

@@ -87,6 +87,8 @@ pub struct Secrets {
     done: Vec<(String, Pos, bool)>,
     /// The clicked block, when, and the room it was in.
     last_click: Option<(Pos, Instant, Option<(String, [i32; 2])>)>,
+    /// The secret the last click finished, and the block clicked.
+    opened: Option<(Pos, (String, Pos, bool))>,
     pub dirty: bool,
 }
 
@@ -103,6 +105,7 @@ impl Default for Secrets {
             rooms: BTreeMap::new(),
             done: Vec::new(),
             last_click: None,
+            opened: None,
             dirty: false,
         }
     }
@@ -116,6 +119,7 @@ impl Secrets {
     pub fn leave(&mut self) {
         self.done.clear();
         self.last_click = None;
+        self.opened = None;
         self.trapped.clear();
         self.teleport = 0;
         self.last = None;
@@ -163,20 +167,37 @@ impl Secrets {
     }
 
     fn finish(&mut self, room: &str, kind: Kind, near: impl Fn(Pos) -> bool) {
-        for p in self.rooms.get(room).into_iter().flatten().filter(|p| p.kind == kind && near(p.at)) {
+        for p in self.rooms.get(room).into_iter().flatten().filter(|p| p.kind == kind) {
             let done = (room.to_string(), p.at, kind == Kind::Secret);
-            if !self.done.contains(&done) {
+            // `near` may read a block, so ask only for points still open.
+            if !self.done.contains(&done) && near(p.at) {
                 self.done.push(done);
             }
         }
     }
 
-    /// A right-clicked block takes the secret on it.
-    pub fn clicked(&mut self, room: Option<(&str, Frame)>, world: Pos) {
+    /// A right-clicked block takes the secret on it, if the click `used` the
+    /// block. It is kept for "add" either way.
+    pub fn clicked(&mut self, room: Option<(&str, Frame)>, world: Pos, used: bool) {
         let at = room.map(|(name, frame)| (name.to_string(), frame.clay));
         self.last_click = Some((world, Instant::now(), at));
-        if let Some((room, frame)) = room {
+        // A second tap on the same chest may come before "locked" does.
+        self.opened = self.opened.take().filter(|o| o.0 == world);
+        if let Some((room, frame)) = room.filter(|_| used) {
+            let before = self.done.len();
             self.finish(room, Kind::Secret, |p| frame.real(p) == world);
+            if let Some(done) = self.done.get(before) {
+                self.opened = Some((world, done.clone()));
+            }
+        }
+    }
+
+    /// A locked chest was not opened, so its secret is still there.
+    pub fn chat(&mut self, message: &str) {
+        if message == "That chest is locked!" {
+            if let Some((_, opened)) = self.opened.take() {
+                self.done.retain(|d| *d != opened);
+            }
         }
     }
 
@@ -199,12 +220,14 @@ impl Secrets {
         }
     }
 
-    /// Items and bats: standing next to the point takes it. A teleport that
-    /// ended on top of an etherwarp point finishes that one.
-    pub fn near(&mut self, room: &str, frame: Frame, player: [f64; 3]) {
+    /// Items and bats: standing next to the point takes it, unless `takeable`
+    /// says its block has to be clicked. A teleport that ended on top of an
+    /// etherwarp point finishes that one.
+    pub fn near(&mut self, room: &str, frame: Frame, player: [f64; 3], takeable: impl Fn(Pos) -> bool) {
         self.finish(room, Kind::Secret, |p| {
-            let m = draw::middle(frame.real(p));
-            (0..3).map(|i| (m[i] - player[i]).powi(2)).sum::<f64>() < 2.25
+            let at = frame.real(p);
+            let m = draw::middle(at);
+            (0..3).map(|i| (m[i] - player[i]).powi(2)).sum::<f64>() < 2.25 && takeable(at)
         });
         if let Some((feet, ticks)) = self.landed.take() {
             self.landed = (ticks > 1).then(|| (feet, ticks - 1));
@@ -426,17 +449,48 @@ mod tests {
         let pack = r#"{"Altar":[{"blockPos":{"x":1,"y":2,"z":3},"type":"SECRET","title":"bat"},{"x":4,"y":5,"z":6,"secret":true}]}"#;
         assert_eq!(s.import(pack).map(|c| c.added), Ok(2));
         assert_eq!(s.import(pack).map(|c| (c.added, c.saved)), Ok((0, 2)));
-        s.clicked(Some(("Altar", a)), a.real([1, 2, 3]));
+        s.clicked(Some(("Altar", a)), a.real([1, 2, 3]), true);
         assert_eq!(s.done.len(), 1);
         assert!(s.import("[1]").is_err());
         assert_eq!(s.recent_click("Altar", a), Some(a.real([1, 2, 3])));
         assert_eq!(s.recent_click("Altar", a), None);
         // A click from another room, or from none known, is not saved here.
         let b = Frame { rotation: Rotation::South, clay: [-168, -200] };
-        s.clicked(Some(("Altar", a)), [1, 2, 3]);
+        s.clicked(Some(("Altar", a)), [1, 2, 3], true);
         assert_eq!(s.recent_click("Spikes", b), None);
-        s.clicked(None, [1, 2, 3]);
+        s.clicked(None, [1, 2, 3], true);
         assert_eq!(s.recent_click("Altar", a), None);
+    }
+
+    #[test]
+    fn a_secret_to_click_stays_until_it_opens() {
+        let a = Frame { rotation: Rotation::South, clay: [-200, -200] };
+        let room = Some(("Altar", a));
+        let mut s = Secrets::default();
+        let (chest, item) = (a.real([5, 70, 5]), a.real([20, 70, 5]));
+        s.add("Altar", a, chest, "");
+        s.add("Altar", a, item, "");
+        let takeable = |at: Pos| !crate::world::secret_block(if at == chest { "minecraft:chest" } else { "minecraft:air" });
+        // Walking past the chest leaves it; the item is picked up.
+        for at in [chest, item] {
+            s.near("Altar", a, draw::middle(at), takeable);
+        }
+        assert_eq!(s.shown("Altar").count(), 1);
+        // A sneaking tap with an item does not open it.
+        s.clicked(room, chest, false);
+        assert_eq!(s.shown("Altar").count(), 1);
+        assert_eq!(s.recent_click("Altar", a), Some(chest));
+        // Locked, even when tapped twice before the line arrives.
+        s.clicked(room, chest, true);
+        s.clicked(room, chest, true);
+        assert_eq!(s.shown("Altar").count(), 0);
+        s.chat("That chest is locked!");
+        assert_eq!(s.shown("Altar").count(), 1);
+        // The line after another block's click brings nothing back.
+        s.clicked(room, chest, true);
+        s.clicked(room, [0, 0, 0], true);
+        s.chat("That chest is locked!");
+        assert_eq!(s.shown("Altar").count(), 0);
     }
 
     #[test]
@@ -477,13 +531,13 @@ mod tests {
         // Walking onto it does nothing.
         s.follow([x + 0.5, y + 1.0, z - 9.0]);
         s.follow(on_top);
-        s.near("Altar", a, on_top);
+        s.near("Altar", a, on_top, |_| true);
         assert_eq!(s.shown("Altar").count(), 2);
         // The same move after the server's teleport does.
         s.follow([x + 0.5, y + 1.0, z - 9.0]);
         s.teleport_packet();
         s.follow(on_top);
-        s.near("Altar", a, on_top);
+        s.near("Altar", a, on_top, |_| true);
         assert_eq!(s.shown("Altar").count(), 1);
         s.route = false;
         assert_eq!(s.shown("Altar").count(), 0);

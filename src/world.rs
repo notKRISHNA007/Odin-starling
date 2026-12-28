@@ -120,6 +120,19 @@ pub fn secret_block(id: &str) -> bool {
     ["chest", "lever", "_head", "_skull"].iter().any(|s| id.ends_with(s))
 }
 
+/// A sneaking player with an item in either hand places or uses the item: the
+/// block clicked is not used, so nothing opens.
+pub fn skips_block(host: &dyn ClientHost) -> bool {
+    let Some(player) = host.local_player() else { return false };
+    if player.entity().is_shift_key_down(host) != Some(true) {
+        return false;
+    }
+    let selected = player.selected_slot(host).unwrap_or(0) as u32;
+    // 40 is the off hand.
+    let held = player.with_inventory(host, |inv| [selected, 40].map(|i| inv.get(i).and_then(|v| v.project())));
+    held.is_some_and(|hands| hands.iter().flatten().any(|stack| stack.count() > 0))
+}
+
 /// `Party > [MVP+] Name: x: 1, y: 2, z: 3` gives the name and position.
 pub fn party_coords(message: &str) -> Option<(String, [i32; 3])> {
     let (sender, body) = message.strip_prefix("Party > ")?.split_once(": ")?;
