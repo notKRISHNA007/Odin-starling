@@ -166,10 +166,10 @@ impl Puzzles {
             return;
         }
         self.teleport -= 1;
-        let jumped = previous.is_some_and(|p| (p[0] - at[0]).hypot(p[2] - at[2]) > 1.5);
-        if jumped && (at[1] - 69.5).abs() < 0.6 && self.room.is_some_and(|r| r.0 == "Teleport Maze") {
+        let Some(from) = previous.filter(|p| (p[0] - at[0]).hypot(p[2] - at[2]) > 1.5) else { return };
+        if (at[1] - 69.5).abs() < 0.6 && self.room.is_some_and(|r| r.0 == "Teleport Maze") {
             self.teleport = 0;
-            self.teleported(at, f64::from(yaw), f64::from(pitch));
+            self.teleported(from, at, f64::from(yaw), f64::from(pitch));
         }
     }
 
@@ -233,19 +233,21 @@ impl Puzzles {
         }
     }
 
-    fn teleported(&mut self, at: [f64; 3], yaw: f64, pitch: f64) {
-        let near = |p: &Pos| {
+    fn teleported(&mut self, from: [f64; 3], at: [f64; 3], yaw: f64, pitch: f64) {
+        let by = |who: [f64; 3], p: &Pos| {
             let m = draw::middle(*p);
-            (at[0] - m[0]).abs() < 1.8 && (at[2] - m[2]).abs() < 1.8
+            (who[0] - m[0]).abs() < 1.8 && (who[2] - m[2]).abs() < 1.8
         };
-        for &pad in self.pads.iter().filter(|p| near(p)) {
+        let near = |p: &Pos| by(at, p);
+        // The pad stepped on is used up too, as well as the one landed by.
+        for &pad in self.pads.iter().filter(|p| near(p) || by(from, p)) {
             if !self.visited.contains(&pad) {
                 self.visited.push(pad);
             }
         }
         // Each landing faces the exit, so only pads in every view stay.
-        let from = if self.correct.is_empty() { &self.pads } else { &self.correct };
-        self.correct = from
+        let among = if self.correct.is_empty() { &self.pads } else { &self.correct };
+        self.correct = among
             .iter()
             .copied()
             .filter(|p| {
@@ -626,7 +628,8 @@ mod tests {
             let exit = draw::middle(frame.real([26, 69, 6]));
             // Land on two pads, each time looking at the exit pad, while walking.
             for [x, z] in [[4, 12], [10, 28]] {
-                p.follow([exit[0], 69.5, exit[2]], [0.0, 0.0]);
+                let middle = draw::middle(frame.real([15, 69, 20]));
+                p.follow([middle[0], 69.5, middle[2]], [0.0, 0.0]);
                 let mut at = draw::middle(frame.real([x, 69, z]));
                 at[1] = 69.5;
                 at[0] += 0.13;
@@ -639,6 +642,69 @@ mod tests {
             assert!(p.correct.len() <= 3, "{:?}", p.correct);
             let best = p.best.unwrap();
             assert!(p.pads[8..12].contains(&best) && !p.visited.contains(&best));
+        }
+    }
+
+    #[test]
+    fn a_whole_maze_run_uses_up_both_ends_of_every_jump() {
+        for frame in FRAMES {
+            let mut p = enter("Teleport Maze", frame, &[]);
+            let pad = |[x, z]: [i32; 2]| frame.real([x, 69, z]);
+            let stand = |xz: [i32; 2]| {
+                let m = draw::middle(pad(xz));
+                [m[0], 69.5, m[2]]
+            };
+            let exit = stand([26, 6]);
+            // Each jump as the pad stepped on and the pad landed by. The third
+            // one is a wrong pad, which leads back to the middle.
+            let jumps = [
+                ([15, 12], [4, 12]),
+                ([4, 6], [10, 28]),
+                ([10, 22], [15, 14]),
+                ([15, 12], [20, 28]),
+                ([18, 22], [26, 12]),
+                ([26, 6], [15, 14]),
+            ];
+            for (n, (on, to)) in jumps.into_iter().enumerate() {
+                p.follow(stand(on), [0.0, 0.0]);
+                let mut at = stand(to);
+                at[0] += 0.13;
+                let yaw = (exit[2] - at[2]).atan2(exit[0] - at[0]).to_degrees() - 90.0;
+                p.teleport_packet();
+                // One jump is only seen a call late.
+                if n == 1 {
+                    p.follow(stand(on), [0.0, 0.0]);
+                }
+                p.follow(at, [yaw as f32, 0.0]);
+                for used in [on, to] {
+                    assert!(p.visited.contains(&pad(used)), "{frame:?} jump {n}");
+                    assert!(!p.correct.contains(&pad(used)), "{frame:?} jump {n}");
+                }
+                assert!(p.best.is_none_or(|b| !p.visited.contains(&b)), "{frame:?} jump {n}");
+                if n < 5 {
+                    assert!(p.correct.contains(&pad([26, 6])), "{frame:?} jump {n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ice_is_read_again_until_every_floor_shows() {
+        for frame in FRAMES {
+            let room: HashMap<Pos, &str> = (0..3).map(|f| (frame.real(ICE_ID[f][1][1]), "polished_andesite")).collect();
+            let top = frame.real(ICE_ID[2][1][1]);
+            let mut p = enter("Ice Fill", frame, &[]);
+            // The top floor's chunk is not there yet.
+            p.read(&|at| (at != top).then(|| room.get(&at).copied().unwrap_or("air").to_string()));
+            assert!(p.ice.is_empty());
+            // Ice already walked over does not matter to the layout.
+            let walked: Vec<Pos> = walk(ICE_EASY[0][1]).into_iter().map(|q| frame.real([q[0], q[1] - 1, q[2]])).collect();
+            p.read(&|at| {
+                let id = if walked.contains(&at) { "packed_ice" } else { room.get(&at).copied().unwrap_or("air") };
+                Some(id.to_string())
+            });
+            let want: Vec<Pos> = (0..3).flat_map(|f| ICE_EASY[f][1]).map(|&q| frame.real(q)).collect();
+            assert_eq!(p.ice, want, "{frame:?}");
         }
     }
 }
