@@ -42,10 +42,15 @@ const LOCKED: u32 = 0xFF0D_0D0D;
 const BACK: u32 = 0x9838_3840;
 const BORDER: u32 = 0xFF8C_8C96;
 const SHADE: u32 = 0xF008_0808;
-const QUESTION: u32 = 0xFFC8_C8C8;
+const QUESTION: u32 = 0xFF0C_0C0C;
 const DONE: u32 = 0xFFFF_FFFF;
 const FULL: u32 = 0xFF33_FF33;
-const CROSS: u32 = 0xFFFF_2020;
+const CROSS: u32 = 0xFFFF_0000;
+/// The title once every secret is found: the text green.
+const ALL_FOUND: u32 = 0xFF55_FF55;
+const WHITE: u32 = 0xFFFF_FFFF;
+/// Ticks a teammate who went out of view is still shown where they were.
+const REMEMBER: u32 = 300;
 
 /// Ticks between a rise of "Cleared" and giving it to a room.
 const SETTLE: u32 = 40;
@@ -89,22 +94,37 @@ pub type Label = ([f32; 2], String, u32);
 pub struct View {
     /// Rooms and doors, shared until something on them changes.
     pub base: Arc<(Vec<Fill>, Vec<Label>)>,
-    /// The players, over them.
-    pub fills: Vec<Fill>,
-    pub labels: Vec<Label>,
+    /// The teammates, over them.
+    pub dots: Vec<Dot>,
     /// The player's marker: its style, place and yaw.
     pub arrow: Option<(Arrow, [f32; 2], f32)>,
     pub title: String,
+    pub title_color: u32,
     /// Where cell 0's corner is.
     pub origin: [f32; 2],
 }
 
 /// A living teammate: where they stand, if seen, and how to draw them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Mate {
     pub at: Option<[f64; 3]>,
+    /// Where they were last seen, for a short while after they went out of
+    /// view. Never counts as being seen.
+    pub ghost: Option<[f64; 3]>,
     pub color: u32,
     pub initial: String,
+    pub body: Option<EntityRef>,
+}
+
+/// A teammate on the map.
+pub struct Dot {
+    pub at: [f32; 2],
+    pub color: u32,
+    pub letter: Option<String>,
+    /// Gone from view: drawn small and faded.
+    pub ghost: bool,
+    /// Who the dot follows between ticks.
+    pub follow: Option<EntityRef>,
 }
 
 /// What this tick knows about the run.
@@ -149,8 +169,8 @@ struct Alive {
 struct Known {
     cleared: bool,
     failed: bool,
-    /// Secrets found when last in it.
-    found: Option<u64>,
+    /// Secrets found and in all, when last in it.
+    found: Option<(u64, u64)>,
     had_starred: bool,
     /// When its last known star died in front of you.
     emptied: Option<u32>,
@@ -172,7 +192,7 @@ struct Rise {
 pub struct Map {
     /// "Secrets on map".
     pub secrets: bool,
-    /// "Names on map".
+    /// "Teammate letters".
     pub names: bool,
     /// "Map arrow".
     pub arrow: Arrow,
@@ -186,6 +206,8 @@ pub struct Map {
     known: Vec<Known>,
     /// Teammates' entities, by name.
     bodies: Vec<(String, EntityRef)>,
+    /// Where each teammate was last seen, and when.
+    last: Vec<(String, [f64; 3], u32)>,
     percent: Option<u64>,
     rises: Vec<Rise>,
     /// When puzzles and the blood room were done, each explaining a rise.
@@ -218,6 +240,7 @@ impl Default for Map {
             short: false,
             known: Vec::new(),
             bodies: Vec::new(),
+            last: Vec::new(),
             percent: None,
             rises: Vec::new(),
             explained: Vec::new(),
@@ -335,13 +358,48 @@ impl Map {
     }
 
     /// The living teammates, where the last search can still see them.
-    pub fn mates(&self, host: &dyn ClientHost, team: &[Teammate], own: &str) -> Vec<Mate> {
-        team.iter()
-            .filter(|t| !t.dead && t.name != own)
-            .map(|t| Mate {
-                at: self.bodies.iter().find(|b| b.0 == t.name).and_then(|b| b.1.position(host)),
-                color: crate::leap::color(&t.class),
-                initial: t.name.chars().take(1).collect(),
+    pub fn mates(&mut self, host: &dyn ClientHost, team: &[Teammate], own: &str, ticks: u32) -> Vec<Mate> {
+        let bodies = std::mem::take(&mut self.bodies);
+        let mates = self.lineup(team, own, ticks, |name| {
+            let body = bodies.iter().find(|b| b.0 == name)?.1;
+            Some((body, body.position(host)?))
+        });
+        self.bodies = bodies;
+        mates
+    }
+
+    /// `see` gives a teammate's entity and place, when in view.
+    fn lineup(
+        &mut self,
+        team: &[Teammate],
+        own: &str,
+        ticks: u32,
+        see: impl Fn(&str) -> Option<(EntityRef, [f64; 3])>,
+    ) -> Vec<Mate> {
+        let living = || team.iter().filter(|t| !t.dead && t.name != own);
+        // The dead are forgotten at once.
+        self.last.retain(|l| ticks.wrapping_sub(l.2) <= REMEMBER && living().any(|t| t.name == l.0));
+        let letters = |name: &str, n| name.chars().take(n).collect::<String>();
+        living()
+            .map(|t| {
+                let seen = see(&t.name);
+                let last = self.last.iter().position(|l| l.0 == t.name);
+                if let Some((_, at)) = seen {
+                    match last {
+                        Some(i) => (self.last[i].1, self.last[i].2) = (at, ticks),
+                        None => self.last.push((t.name.clone(), at, ticks)),
+                    }
+                }
+                // Two letters where one would not tell them apart.
+                let first = letters(&t.name, 1);
+                let shared = living().filter(|o| letters(&o.name, 1).eq_ignore_ascii_case(&first)).count() > 1;
+                Mate {
+                    at: seen.map(|s| s.1),
+                    ghost: last.filter(|_| seen.is_none()).map(|i| self.last[i].1),
+                    color: crate::leap::color(&t.class),
+                    initial: letters(&t.name, if shared { 2 } else { 1 }),
+                    body: seen.map(|s| s.0),
+                }
             })
             .collect()
     }
@@ -391,8 +449,11 @@ impl Map {
             room.visited |= done || self.known[i].failed;
         }
         if let (Some(i), Some((found, max))) = (facts.here, facts.secrets) {
-            if inside >= ARRIVED && max == u64::from(scan.rooms[i].def.secrets) && max > 0 {
-                self.known[i].found = Some(found.min(max));
+            // Early on the bar may still show the last room's. Later any count
+            // is this room's: the room list may be out of date.
+            let own = inside >= BEFORE || (inside >= ARRIVED && max == u64::from(scan.rooms[i].def.secrets));
+            if own && max > 0 {
+                self.known[i].found = Some((found.min(max), max));
                 self.short |= found < max;
             }
         }
@@ -488,7 +549,7 @@ impl Map {
     /// Every secret found; a room with none has them all.
     fn full(&self, i: usize, room: &Room) -> bool {
         match self.known.get(i).and_then(|k| k.found) {
-            Some(found) => found == u64::from(room.def.secrets),
+            Some((found, max)) => found >= max,
             None => room.def.secrets == 0,
         }
     }
@@ -561,23 +622,22 @@ impl Map {
     }
 
     fn mark_of(&self, i: usize, room: &Room) -> Option<Mark> {
+        // The game's map shows none on the entrance.
         if room.def.kind == "ENTRANCE" {
-            return Some(Mark::Green);
+            return None;
         }
         let known = self.known.get(i).copied().unwrap_or_default();
         if known.failed {
             return Some(Mark::Failed);
         }
-        // A room with no secrets has them all.
-        let full = room.def.secrets == 0 || known.found == Some(u64::from(room.def.secrets));
-        known.cleared.then_some(if full { Mark::Green } else { Mark::White })
+        known.cleared.then_some(if self.full(i, room) { Mark::Green } else { Mark::White })
     }
 
     /// The "2/4" under a room, when there is something left to say.
     fn count(&self, i: usize, room: &Room) -> Option<String> {
         // Not under the arrow: the line below the map says it for your own room.
-        let found = self.known.get(i)?.found.filter(|_| self.secrets && self.here.0 != Some(i))?;
-        (self.mark_of(i, room) != Some(Mark::Green)).then(|| format!("{found}/{}", room.def.secrets))
+        let (found, max) = self.known.get(i)?.found.filter(|_| self.secrets && self.here.0 != Some(i))?;
+        (self.mark_of(i, room) != Some(Mark::Green)).then(|| format!("{found}/{max}"))
     }
 
     /// Everything that stays still: background, rooms, doors and their marks.
@@ -613,8 +673,8 @@ impl Map {
             } else {
                 fills.extend(cells.iter().map(|&c| (span(c, c), paint)));
             }
-            // One mark, in the room's first square from the top left.
-            let first = cells.iter().copied().min_by_key(|c| [c[1], c[0]]).unwrap_or(min);
+            // One mark, in the room's leftmost square, the top one of those.
+            let first = cells.iter().copied().min_by_key(|c| [c[0], c[1]]).unwrap_or(min);
             marks.push((at(first).map(|v| v + CELL / 2.0), self.mark_of(i, room), self.count(i, room)));
         }
         let doors = || scan.doors.iter().filter(|d| d.cells.into_iter().any(visited));
@@ -652,11 +712,11 @@ impl Map {
             match mark {
                 Some(Mark::White) => check([x, y - lift], DONE, &mut fills),
                 Some(Mark::Green) => check([x, y], FULL, &mut fills),
-                Some(Mark::Failed) => cross([x, y], &mut fills),
+                Some(Mark::Failed) => cross([x, y - lift], &mut fills),
                 None => {}
             }
             if let Some(count) = count {
-                labels.push(([x, y + if mark.is_some() { 3.5 } else { 0.0 }], count, DONE));
+                labels.push(([x, y + if mark.is_some() { 3.0 } else { 0.0 }], count, DONE));
             }
         }
         (fills, labels)
@@ -678,22 +738,35 @@ impl Map {
         if self.drawn.0 != key || self.drawn.1.0.is_empty() {
             self.drawn = (key, Arc::new(self.draw_base(scan, origin)));
         }
-        let (mut fills, mut labels) = (Vec::new(), Vec::new());
-        for mate in mates {
-            let Some([x, y]) = mate.at.map(|at| point(origin, at)) else { continue };
-            fills.push(([x - 2.5, y - 2.5, 5.0, 5.0], SHADE));
-            fills.push(([x - 1.5, y - 1.5, 3.0, 3.0], mate.color));
-            if self.names {
-                labels.push(([x, y - 5.0], mate.initial.clone(), mate.color));
-            }
-        }
-        let title = scan.room().map_or(String::new(), |r| match (found, r.def.secrets) {
-            (Some((found, max)), _) if max > 0 => format!("{} {found}/{max}", r.def.name),
-            (_, 0) => r.def.name.to_string(),
-            (_, n) => format!("{} ({n})", r.def.name),
+        let dots = mates.iter().filter_map(|mate| {
+            let ghost = mate.at.is_none();
+            Some(Dot {
+                at: point(origin, mate.at.or(mate.ghost)?),
+                color: mate.color,
+                letter: (self.names && !ghost).then(|| mate.initial.clone()),
+                ghost,
+                follow: mate.body,
+            })
         });
+        let dots = dots.collect();
+        let (title, title_color) = self.title(scan, found);
         let arrow = Some((self.arrow, point(origin, player), yaw));
-        View { base: self.drawn.1.clone(), fills, labels, arrow, title, origin }
+        View { base: self.drawn.1.clone(), dots, arrow, title, title_color, origin }
+    }
+
+    /// The room you are in and its secrets, with the colour to write it in.
+    /// `live` is the action bar's count, when seen just now.
+    fn title(&self, scan: &Scanner, live: Option<(u64, u64)>) -> (String, u32) {
+        let Some((i, room)) = scan.here_room() else { return (String::new(), WHITE) };
+        let (name, max) = (room.def.name, u64::from(room.def.secrets));
+        if max == 0 {
+            return (name.to_string(), WHITE);
+        }
+        let known = self.known.get(i).and_then(|k| k.found);
+        match live.filter(|l| l.1 == max).or(known) {
+            Some((found, max)) => (format!("{name} {found}/{max}"), if found >= max { ALL_FOUND } else { WHITE }),
+            None => (format!("{name} ?/{max}"), WHITE),
+        }
     }
 }
 
@@ -704,10 +777,20 @@ fn bit([x, z]: [i32; 2]) -> i32 {
 /// World position to a point on the map. A cell is 32 blocks.
 fn point(origin: [f32; 2], at: [f64; 3]) -> [f32; 2] {
     [(at[0], origin[0]), (at[2], origin[1])]
-        .map(|(v, o)| (o + ((v + 201.0) / 32.0).clamp(0.0, 6.0) as f32 * PITCH - GAP / 2.0).clamp(2.0, SIZE[0] - 2.0))
+        .map(|(v, o)| (o + ((v + 201.0) / 32.0).clamp(0.0, 6.0) as f32 * PITCH - GAP / 2.0).clamp(2.5, SIZE[0] - 2.5))
 }
 
 impl View {
+    /// Moves the teammates' dots to where they are drawn this frame.
+    pub fn follow(&mut self, at: impl Fn(EntityRef) -> Option<[f64; 3]>) {
+        let origin = self.origin;
+        for dot in &mut self.dots {
+            if let Some(now) = dot.follow.and_then(&at) {
+                dot.at = point(origin, now);
+            }
+        }
+    }
+
     /// Moves the arrow, each frame: ticks alone would turn it in steps.
     pub fn turn(&mut self, player: [f64; 3], yaw: f32) {
         if let Some((_, at, turned)) = &mut self.arrow {
@@ -735,7 +818,9 @@ fn cross(at: [f32; 2], out: &mut Vec<Fill>) {
 
 fn question(at: [f32; 2], out: &mut Vec<Fill>) {
     let parts = [[1.0, 0.0, 3.0, 1.0], [0.0, 1.0, 2.0, 1.0], [3.0, 1.0, 2.0, 2.0], [2.0, 3.0, 2.0, 2.0], [2.0, 6.0, 2.0, 1.0]];
-    glyph(at, [5.0, 7.0], &parts, QUESTION, out);
+    // Black on grey needs no dark edge.
+    let [left, top] = [at[0] - 2.5, at[1] - 3.5].map(f32::floor);
+    out.extend(parts.map(|[x, y, w, h]| ([left + x, top + y, w, h], QUESTION)));
 }
 
 #[cfg(test)]

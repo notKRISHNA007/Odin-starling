@@ -37,7 +37,7 @@ const HELP: &[(&str, &str)] = &[
     ("breaker", "Dungeon Breaker charges left, hidden when full."),
     ("chests", "Unclaimed chests from the tab list, in dungeon or hub."),
     ("map-secrets", "Shows on the map how many secrets you found in a room."),
-    ("map-names", "Puts a teammate's first letter by their dot on the map."),
+    ("map-names", "Puts a teammate's first letter by their dot, two if letters match."),
     ("room-clear", "Says when your room is cleared, and when its secrets are all found."),
     ("map-arrow", "Your map marker: a mint or white arrow, a chevron or a beam."),
     // Marker settings (World tab)

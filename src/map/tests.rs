@@ -219,14 +219,15 @@ fn puzzles_blood_and_entrance_are_marked_from_what_the_game_says() {
     let mut s = scanner(&[("Higher Blaze", &[[0, 0]], false), ("Quiz", &[[1, 0]], false), ("Blood", &[[2, 0]], true), ("Entrance", &[[3, 0]], true), ("Fairy", &[[4, 0]], true)]);
     let mut map = Map::default();
     map.update(&mut s, &facts(0, None, &[], &[]));
-    assert_eq!(marks(&map, &s), [None, None, None, GREEN, None]);
+    assert_eq!(marks(&map, &s), [None; 5]);
     let puzzle = |name: &str, mark| Puzzle { name: name.into(), mark, by: String::new() };
     let puzzles = [puzzle("Higher Or Lower", '✔'), puzzle("Quiz", '✖')];
     map.update(&mut s, &Facts { puzzles: &puzzles, blood_done: true, ..facts(4, None, &[], &[]) });
     // Blaze has a secret still to get; blood has none.
-    assert_eq!(marks(&map, &s), [WHITE, Some(Mark::Failed), GREEN, GREEN, None]);
+    assert_eq!(marks(&map, &s), [WHITE, Some(Mark::Failed), GREEN, None, None]);
     assert!(s.rooms[0].visited);
-    assert_eq!(painted(&view(&mut map, &s), CROSS).len(), 12);
+    // The blood room has the cross's red, so count only its thin strokes.
+    assert_eq!(painted(&view(&mut map, &s), CROSS).iter().filter(|r| r[3] == 1.0).count(), 12);
     // A puzzle finishing explains a rise: your room is not marked for it.
     let mut s = scanner(&[("Old Trap", &[[0, 0]], true), ("Quiz", &[[1, 0]], false)]);
     let mut map = Map::default();
@@ -327,21 +328,131 @@ fn rectangles_are_rebuilt_only_on_a_change() {
     assert!(!Arc::ptr_eq(&first, &view(&mut map, &s).base));
 }
 
+fn mate(x: f64, z: f64, color: u32, initial: &str) -> Mate {
+    Mate { at: Some([x, 70.0, z]), color, initial: initial.into(), ..Default::default() }
+}
+
+/// Keeps what is drawn, in order: rectangles and texts.
+#[derive(Default)]
+struct Drawn(Vec<(Option<String>, [f32; 4], u32)>);
+
+impl mod_api::DrawContext for Drawn {
+    fn size(&self) -> [f32; 2] {
+        [427.0, 240.0]
+    }
+    fn fill(&mut self, rect: [f32; 4], color: u32) {
+        self.0.push((None, rect, color));
+    }
+    fn quad(&mut self, _: [[f32; 2]; 4], _: u32) {}
+    fn text(&mut self, _: &str, _: [f32; 2], _: u32, _: bool) {}
+    fn text_scaled(&mut self, text: &str, [x, y]: [f32; 2], scale: f32, color: u32, _: bool) {
+        self.0.push((Some(text.into()), [x, y, 0.0, scale], color));
+    }
+    fn text_width(&self, text: &str) -> f32 {
+        6.0 * text.len() as f32
+    }
+    fn with_scissor(&mut self, _: [f32; 4], body: &mut dyn FnMut(&mut dyn mod_api::DrawContext)) -> Result<(), mod_api::GuiClipRefusal> {
+        body(self);
+        Ok(())
+    }
+}
+
+fn drawn(view: &View) -> Vec<(Option<String>, [f32; 4], u32)> {
+    let mut draw = Drawn::default();
+    paint(view, &mut draw, [0.0, 0.0], 1.0);
+    draw.0
+}
+
 #[test]
 fn teammates_are_dots() {
     let s = scanner(&[(normal(0), &[[0, 0]], true)]);
-    let mates = [
-        Mate { at: Some([-153.0, 70.0, -185.0]), color: 0xFF123456, initial: "S".into() },
-        Mate { at: None, color: 0xFF654321, initial: "T".into() },
-    ];
+    let mates = [mate(-153.0, -185.0, 0xFF123456, "S"), Mate { color: 0xFF654321, initial: "T".into(), ..Default::default() }];
     let mut map = Map::default();
     let v = map.view(&s, "F7", PLAYER, 0.0, None, &mates);
-    let dot = v.fills.iter().find(|f| f.1 == 0xFF123456).unwrap().0;
-    // In the middle of the second cell.
-    assert_eq!(dot, [PAD + PITCH + 4.5, PAD + 4.5, 3.0, 3.0]);
-    assert!(v.labels.is_empty() && !v.fills.iter().any(|f| f.1 == 0xFF654321));
+    // In the middle of the second cell; one never seen has none.
+    assert_eq!(v.dots.len(), 1);
+    assert_eq!((v.dots[0].at, v.dots[0].color), ([PAD + PITCH + CELL / 2.0, PAD + CELL / 2.0], 0xFF123456));
+    assert!(v.dots[0].letter.is_none());
     map.names = true;
-    assert_eq!(map.view(&s, "F7", PLAYER, 0.0, None, &mates).labels[0].1, "S");
+    assert_eq!(map.view(&s, "F7", PLAYER, 0.0, None, &mates).dots[0].letter.as_deref(), Some("S"));
+}
+
+#[test]
+fn counts_lie_under_teammates_and_letters_stay_on_the_map() {
+    let s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let mut map = Map { names: true, ..Default::default() };
+    map.known = vec![Known { found: Some((0, 4)), ..Default::default() }];
+    let mates = [mate(-185.0, -200.0, 0xFF123456, "S"), mate(-185.0, -90.0, 0xFF654321, "T")];
+    let out = drawn(&map.view(&s, "F7", PLAYER, 0.0, None, &mates));
+    let at = |what: &str| out.iter().position(|d| d.0.as_deref() == Some(what)).unwrap();
+    let dot = |color| out.iter().position(|d| d.0.is_none() && d.2 == color).unwrap();
+    assert!(at("0/4") < dot(0xFF123456) && dot(0xFF654321) < at("S"));
+    // The top row's letter goes below its dot, the other stays above.
+    assert!(out[at("S")].1[1] > out[dot(0xFF123456)].1[1]);
+    assert!(out[at("T")].1[1] < out[dot(0xFF654321)].1[1]);
+}
+
+#[test]
+fn counts_are_as_large_as_their_square_allows() {
+    let s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    for (found, size) in [((0, 4), 0.7), ((10, 10), 14.0 / 30.0)] {
+        let mut map = Map { known: vec![Known { found: Some(found), ..Default::default() }], ..Default::default() };
+        let v = view(&mut map, &s);
+        let text = drawn(&v).into_iter().find(|d| d.0.is_some()).unwrap().1;
+        assert_eq!(text[3], size);
+        // Its middle is the label's point.
+        assert_eq!(text[1] + 4.0 * size, v.base.1[0].0[1]);
+    }
+}
+
+#[test]
+fn a_dot_follows_its_teammate_every_frame() {
+    let s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let body = EntityRef::new(mod_api::WorldEpoch::new(1), 7);
+    let mates = [Mate { body: Some(body), ..mate(-185.0, -185.0, 1, "S") }, mate(-185.0, -185.0, 2, "T")];
+    let mut v = Map::default().view(&s, "F7", PLAYER, 0.0, None, &mates);
+    v.follow(|e| (e == body).then_some([-153.0, 70.0, -185.0]));
+    assert_eq!(v.dots.iter().map(|d| d.at).collect::<Vec<_>>(), [[24.0, 9.0], [9.0, 9.0]]);
+}
+
+fn member(name: &str) -> Teammate {
+    Teammate { name: name.into(), class: "Mage".into(), level: "1".into(), dead: false }
+}
+
+#[test]
+fn a_teammate_out_of_view_leaves_a_faded_dot() {
+    let s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let mut team = [member("Steve")];
+    let mut map = Map { names: true, ..Default::default() };
+    let body = EntityRef::new(mod_api::WorldEpoch::new(1), 7);
+    let there = [-153.0, 70.0, -185.0];
+    let seen = map.lineup(&team, "Me", 0, |_| Some((body, there)));
+    assert_eq!((seen[0].at, seen[0].ghost), (Some(there), None));
+    let gone = map.lineup(&team, "Me", REMEMBER, |_| None);
+    // Not "in view" for the clear rules.
+    assert_eq!((gone[0].at, gone[0].ghost), (None, Some(there)));
+    let v = map.view(&s, "F7", PLAYER, 0.0, None, &gone);
+    assert!(v.dots[0].ghost && v.dots[0].letter.is_none() && v.dots[0].follow.is_none());
+    assert!(drawn(&v).iter().any(|d| d.2 >> 24 == 0x99 && d.1[2] == 2.0));
+    // Too long ago.
+    assert_eq!(map.lineup(&team, "Me", REMEMBER + 4, |_| None)[0].ghost, None);
+    // Dead.
+    map.lineup(&team, "Me", 400, |_| Some((body, there)));
+    team[0].dead = true;
+    assert!(map.lineup(&team, "Me", 404, |_| None).is_empty());
+    team[0].dead = false;
+    assert_eq!(map.lineup(&team, "Me", 408, |_| None)[0].ghost, None);
+    // A new run.
+    map.lineup(&team, "Me", 412, |_| Some((body, there)));
+    map.reset();
+    assert_eq!(map.lineup(&team, "Me", 416, |_| None)[0].ghost, None);
+}
+
+#[test]
+fn teammates_with_one_first_letter_get_two() {
+    let team = [member("Steve"), member("sam"), member("Alex"), member("Me"), member("Mo")];
+    let mates = Map::default().lineup(&team, "Me", 0, |_| None);
+    assert_eq!(mates.iter().map(|m| m.initial.as_str()).collect::<Vec<_>>(), ["St", "sa", "A", "M"]);
 }
 
 #[test]
@@ -669,4 +780,88 @@ fn a_room_barely_entered_is_not_yours_yet() {
         map.update(&mut s, &Facts { percent, ..facts(ticks, Some(1), &[], &[]) });
     }
     assert_eq!(marks(&map, &s), [WHITE, None]);
+}
+
+#[test]
+fn a_count_in_a_room_the_list_has_wrong_is_taken_later() {
+    let mut s = scanner(&[(normal(0), &[[0, 0]], true)]);
+    let max = u64::from(s.rooms[0].def.secrets) + 1;
+    let mut map = Map::default();
+    for ticks in [0, ARRIVED, BEFORE - 4] {
+        map.update(&mut s, &Facts { secrets: Some((max, max)), ..facts(ticks, Some(0), &[], &[]) });
+    }
+    assert_eq!(map.known[0].found, None);
+    map.update(&mut s, &Facts { secrets: Some((1, max)), ..facts(BEFORE, Some(0), &[], &[]) });
+    assert_eq!(map.known[0].found, Some((1, max)));
+    map.update(&mut s, &facts(200, None, &[], &[]));
+    assert_eq!(view(&mut map, &s).base.1[0].1, format!("1/{max}"));
+}
+
+#[test]
+fn the_title_says_what_is_known_of_the_secrets() {
+    let stand = |name: &str| {
+        let mut s = scanner(&[(name, &[[0, 0]], true)]);
+        // Stood in before its facing is known.
+        s.test_stand([0, 0]);
+        s
+    };
+    let (s, name) = (stand(normal(0)), normal(0));
+    let max = u64::from(s.rooms[0].def.secrets);
+    let mut map = Map { known: vec![Known::default()], ..Default::default() };
+    assert_eq!(map.title(&s, None), (format!("{name} ?/{max}"), super::WHITE));
+    // Another room's count, still on the bar.
+    assert_eq!(map.title(&s, Some((1, max + 1))).0, format!("{name} ?/{max}"));
+    assert_eq!(map.title(&s, Some((1, max))), (format!("{name} 1/{max}"), super::WHITE));
+    map.known[0].found = Some((max, max));
+    assert_eq!(map.title(&s, None), (format!("{name} {max}/{max}"), ALL_FOUND));
+    assert_eq!(map.title(&stand(bare()), Some((1, 3))), (bare().to_string(), super::WHITE));
+    assert_eq!(map.title(&scanner(&[]), None).0, "");
+}
+
+#[test]
+fn the_entrance_has_no_check() {
+    let s = scanner(&[("Entrance", &[[0, 0]], true)]);
+    let v = view(&mut Map::default(), &s);
+    assert!(painted(&v, FULL).is_empty() && painted(&v, DONE).is_empty());
+}
+
+#[test]
+fn the_question_mark_is_black_without_an_edge() {
+    let mut out = Vec::new();
+    question([9.0, 9.0], &mut out);
+    assert!(out.len() == 5 && out.iter().all(|f| f.1 == 0xFF0C_0C0C));
+}
+
+#[test]
+fn a_count_stays_clear_of_a_cross() {
+    let s = scanner(&[("Higher Blaze", &[[0, 0]], true)]);
+    let known = Known { failed: true, found: Some((0, 1)), ..Default::default() };
+    let v = view(&mut Map { known: vec![known], ..Default::default() }, &s);
+    // The digits are 8 font pixels high at 0.7.
+    let middle = v.base.1[0].0[1];
+    let cross = painted(&v, CROSS);
+    assert!(cross.len() == 12 && cross.iter().all(|r| r[1] + r[3] <= middle - 4.0 * 0.7), "{cross:?} {middle}");
+    assert!(middle + 4.0 * 0.7 <= PAD + CELL);
+}
+
+#[test]
+fn an_l_without_its_top_left_has_its_mark_on_the_left() {
+    let s = scanner(&[(shaped("L"), &[[1, 0], [0, 1], [1, 1]], true)]);
+    let known = Known { cleared: true, ..Default::default() };
+    let v = view(&mut Map { known: vec![known], ..Default::default() }, &s);
+    let check = painted(&v, DONE);
+    assert!(check.len() == 7 && check.iter().all(|r| r[0] < PAD + CELL && r[1] > PAD + PITCH), "{check:?}");
+}
+
+#[test]
+fn room_in_the_boss_fight_names_no_room() {
+    let mut state = crate::State::default();
+    state.scan = scanner(&[("Blood", &[[0, 0]], true)]);
+    state.scan.test_stand([0, 0]);
+    let said = |state: &crate::State| {
+        state.describe_room().iter().map(|line| crate::text::raw(line)).collect::<Vec<_>>().join(" ")
+    };
+    assert!(said(&state).contains("Blood"));
+    state.dungeon.in_boss = true;
+    assert!(said(&state).ends_with("In the boss fight: no room here") && !said(&state).contains("Blood"));
 }
