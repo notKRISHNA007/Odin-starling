@@ -81,7 +81,7 @@ Puzzles:
 - **Boulder**: numbers the boxes to click in the Boulder room.
 - **Ice Fill**: draws the path through the Ice Fill room.
 - **Creeper Beams**: draws each pair of lit beams in its own colour.
-- **Water Board**: shows the levers to click, with countdowns.
+- **Water Board**: shows the levers to click, with countdowns and labels such as "CLICK ME!", "CLICK AGAIN!", "WAIT", "WATER OFF", "PUT BACK" and "STOP SNEAKING". It follows the levers themselves, so a lost tap or a teammate's pull does not throw it off.
 - **Teleport Maze**: colours usable pads and the best one.
 - **Tic Tac Toe**: boxes the best square. Join early, ideally move one.
 - **Ice Path**: draws where to hit the silverfish, and which way.

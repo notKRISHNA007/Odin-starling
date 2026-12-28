@@ -2,9 +2,29 @@
 
 Newest first.
 
-## 0.9.8 (not built yet)
+## 0.9.8
+
+Fixes:
 
 - Room clear alert: "Room Cleared!" is white and "Room Complete!" is green, like the check marks on the map. Both were red.
+- Water Board: the solver follows the levers and the gates themselves instead of counting your taps. A tap that did not pull, a lever pulled twice or a teammate's pull no longer throws it off, and it no longer goes quiet too early. If a run fails it says "WATER OFF", waits for the board to drain, then gives a new plan for the gates that are still shut. It can also take over a board somebody else has started ("PUT BACK"), and it says "STOP SNEAKING" when sneaking keeps a lever from moving.
+- Boulder: a step is done when the box has really moved, not when you tap. A lost tap comes back, and a teammate's push counts.
+- Teleport Maze: the pad you stepped on is marked as used too.
+- Ice Fill: three more versions of the room are recognised, and each floor shows as soon as it is known.
+- Tic Tac Toe: keeps giving advice after a lost tap or a teammate's move.
+- Three Weirdos: a line said before the NPC or the chest is loaded is no longer lost.
+- Blaze: blazes far away stay in the list, so it no longer says "solved" too early.
+- Quiz: updated answers, 69 unique minions.
+- Secret waypoints on chests, levers and skulls stay until you open them, also when you walk past. A locked chest's waypoint comes back.
+- Sharp Shooter: the marks stay when the server lags.
+- Blood camp keeps mobs you walk away from. A dragon's messages no longer stop after one died unseen. A relic's time is only saved once it is really placed.
+- The room is kept while you stand in a doorway.
+
+Changed:
+
+- Creeper Beams: eleven pair colours, so no two pairs share one.
+- Boss and dungeon countdowns follow the server's time, so lag no longer shifts them.
+- Team box: new place left of the crosshair, off the hearts and the hotbar. A box you moved yourself stays.
 
 ## 0.9.7
 

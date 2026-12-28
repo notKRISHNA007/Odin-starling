@@ -80,7 +80,7 @@ The mod has built-in prices too. The newer of the two is used.
 
 ## Where the saga stands
 
-**Version 0.9.7**, tested on a phone.
+**Version 0.9.8**. Version 0.9.7 was tested on a phone.
 If something looks wrong, stand in that room, type `/odin room` and send the reply.
 
 See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md).
