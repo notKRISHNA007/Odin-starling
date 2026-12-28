@@ -101,9 +101,18 @@ room, type `/odin room` and send the reply.
 - [ ] Blood Camp: boxes where mobs stop, "Kill Mobs" alert, no boxes on pets
 - [ ] Secret waypoints: click a secret, `/odin secret add chest`, and check it is there next run
 
+## Before the submission to Starling
+- [x] Docs, banner, `page.toml` and icon (A for now, B is in `art/`)
+- [x] Five preview pictures in `page/`, drawn by the mod's own code outside the game
+- [ ] One real phone screenshot: the HUD with the map during a dungeon run
+- [ ] Test the newest version on the phone
+- [ ] Make the repository public, then add `Cargo.lock`, the release workflow and a `v` + version tag
+- [ ] Send the form
+
 ## Known problems
 - [ ] First quiz question not confirmed: the mod prints an unmatched question in chat
 - [ ] Kuudra tracker box can overlap the middle boxes
+- [ ] The Team box (off by default) covers the hearts and part of the hotbar with five players in it: move it with Edit HUD for now
 - [ ] On very small screens the dungeon column covers the end of the hotbar, and the Party tab has many pages
 - [ ] Three long alerts briefly cover the top left box
 - [ ] Party leader is unknown when the game starts mid-party, until `/p list` is typed

@@ -3027,6 +3027,17 @@ mod tests {
     }
 
     #[test]
+    fn a_rooms_news_has_the_colour_of_its_check_mark() {
+        let mut s = State::default();
+        s.important("Answer: Paris", 6);
+        s.alert("Room Cleared!");
+        s.alert("Room Complete!");
+        s.refresh_hud();
+        let colors: Vec<u32> = s.lines[ui::ALERT].iter().map(|l| l[0].1).collect();
+        assert_eq!(colors, [0xFF55FF55, ui::WHITE, 0xFFFF5555]);
+    }
+
+    #[test]
     fn low_risk_mode_restores_what_was_on_even_after_a_restart() {
         let mut s = State::default();
         s.set(Action::Solver("quiz"), false);

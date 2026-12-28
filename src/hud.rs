@@ -140,9 +140,14 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
     }
 }
 
-/// Newest first.
+/// Newest first. A room's news has the colour of its check mark, as in Odin.
 pub fn alert_lines(alerts: &Alerts) -> Vec<Line> {
-    alerts.texts().map(|text| vec![(text.to_string(), ALERT_RED)]).collect()
+    let color = |text: &str| match text {
+        "Room Cleared!" => WHITE,
+        "Room Complete!" => 0xFF55FF55,
+        _ => ALERT_RED,
+    };
+    alerts.texts().map(|text| vec![(text.to_string(), color(text))]).collect()
 }
 
 fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
