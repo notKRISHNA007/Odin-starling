@@ -13,6 +13,8 @@ mod draw;
 mod dungeon;
 mod etherwarp;
 mod extras;
+#[allow(dead_code)]
+mod fresh;
 mod gyro;
 mod helditem;
 mod help;
@@ -2173,6 +2175,7 @@ impl Hooks for OdinPort {
 
     fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
         let id = event.packet.id.as_str();
+        fresh::packet(id);
         if id == "minecraft:use_item_on" {
             let mut s = lock(&self.state);
             if s.world.clicked() {
@@ -2231,6 +2234,7 @@ impl Hooks for OdinPort {
     /// Teleport pads are followed from the moment the server moves the player.
     /// The server's time packets give its tick rate.
     fn client_packet(&self, _host: &mut dyn ClientHost, event: &mut ClientPacketEvent<'_>) {
+        fresh::packet(event.packet.id.as_str());
         match event.packet.id.as_str() {
             "minecraft:player_position" => {
                 let mut s = lock(&self.state);
