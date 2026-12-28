@@ -111,9 +111,9 @@ room, type `/odin room` and send the reply.
 - [ ] One real phone screenshot: the HUD with the map during a dungeon run
 - [ ] Test the newest version on the phone
 - [x] Make the repository public
-- [ ] GitHub release with the `.smod` and a `v` + version tag
+- [x] GitHub release with the `.smod` and a `v` + version tag (0.9.7)
 - [ ] For the Sunrise registry: `Cargo.lock` and the release workflow
-- [ ] Send the email with the submission zip to Starling
+- [ ] Send the submission email to Starling
 
 ## Known problems
 - [ ] First quiz question not confirmed: the mod prints an unmatched question in chat
