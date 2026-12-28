@@ -1,11 +1,12 @@
 //! Port of Odin's `Croesus` profit for the chest preview screen. Prices are
 //! built in, or come from a newer file the player saves; the mod does no
 //! networking. Display only.
+use crate::fresh::Fresh;
 use crate::json::{self, Json};
 use crate::prices_data::{DATA, TAKEN};
 use crate::text::{number, raw, strip_codes};
 use crate::ui::prefixed;
-use mod_api::{ClientHost, DrawContext, ItemStack, Text};
+use mod_api::{ClientHost, DrawContext, ItemStack, MenuRef, Text};
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -402,12 +403,18 @@ pub struct Profit {
     pub ask: bool,
     /// Each preview slot's stack and its chest, so lore is read once.
     seen: Vec<(Option<ItemStack>, Option<Chest>)>,
+    fresh: Fresh<(MenuRef, [f32; 2])>,
+    boxes: Vec<Option<[f32; 4]>>,
+    /// The best two slots, and every slot with a chest, most profit first.
+    best: Vec<usize>,
+    order: Vec<usize>,
 }
 
 impl Profit {
     /// Reads the prices anew and says which are used.
     pub fn load(&mut self, folder: &Path) -> String {
         self.seen.clear();
+        self.fresh.forget();
         let (prices, source) = choose(find(&folder.join(FILE)), built_in(), taken());
         self.prices = prices;
         self.source = Some(source);
@@ -448,33 +455,40 @@ impl Profit {
     ) {
         self.prices(host.config_dir());
         let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
-        let Some(boxes) = menu.slot_boxes(host) else { return };
-        self.seen.resize_with(slots, || (None, None));
-        let prices = &self.prices;
-        for (i, seen) in self.seen.iter_mut().enumerate().take(boxes.len()) {
-            let stack = menu.slot(host, i).flatten();
-            if seen.0 != stack {
-                let found = stack.as_ref().and_then(|s| read(prices, i, s));
-                *seen = (stack, found);
+        if self.fresh.due((menu, draw.size())) {
+            let Some(boxes) = menu.slot_boxes(host) else { return self.fresh.forget() };
+            self.boxes = boxes;
+            self.seen.resize_with(slots, || (None, None));
+            let prices = &self.prices;
+            for (i, seen) in self.seen.iter_mut().enumerate().take(self.boxes.len()) {
+                let stack = menu.slot(host, i).flatten();
+                if seen.0 != stack {
+                    let found = stack.as_ref().and_then(|s| read(prices, i, s));
+                    *seen = (stack, found);
+                }
             }
+            // A chest of unknown cost is never called the best.
+            let profits: Vec<Option<f64>> =
+                self.seen.iter().map(|s| s.1.as_ref().filter(|c| !c.cost_unknown).map(|c| c.profit)).collect();
+            self.best = best(&profits).to_vec();
+            let mut order: Vec<(usize, f64)> =
+                self.seen.iter().enumerate().filter_map(|(i, s)| Some((i, s.1.as_ref()?.profit))).collect();
+            order.sort_by(|a, b| b.1.total_cmp(&a.1));
+            self.order = order.into_iter().map(|o| o.0).collect();
         }
-        // A chest of unknown cost is never called the best.
-        let profits: Vec<Option<f64>> =
-            self.seen.iter().map(|s| s.1.as_ref().filter(|c| !c.cost_unknown).map(|c| c.profit)).collect();
-        for (&slot, color) in best(&profits).iter().zip([0x80468F68, 0x80B8863C]) {
-            if let Some(Some(rect)) = boxes.get(slot) {
+        for (&slot, color) in self.best.iter().zip([0x80468F68, 0x80B8863C]) {
+            if let Some(Some(rect)) = self.boxes.get(slot) {
                 draw.fill(*rect, color);
             }
         }
-        let mut chests: Vec<&Chest> = self.seen.iter().filter_map(|s| s.1.as_ref()).collect();
-        chests.sort_by(|a, b| b.profit.total_cmp(&a.profit));
+        let chests: Vec<&Chest> = self.order.iter().filter_map(|&i| self.seen[i].1.as_ref()).collect();
         let since = match self.source {
             Some(Source::File { modified, .. }) => modified,
             _ => taken(),
         };
         let old = stale(since, SystemTime::now());
         if !chests.is_empty() {
-            panel(draw, &boxes, &chests, old.as_deref());
+            panel(draw, &self.boxes, &chests, old.as_deref());
         }
     }
 }

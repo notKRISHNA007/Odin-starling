@@ -1,8 +1,9 @@
 //! Odin's `LeapMenu` as marks on the game's own menu: each teammate's head
 //! gets their class colour and letter, with a name strip large enough to read
 //! on a phone. Taps still go to the game's slots. Display only.
+use crate::fresh::Fresh;
 use crate::dungeon::Teammate;
-use mod_api::DrawContext;
+use mod_api::{DrawContext, MenuRef};
 
 const WHITE: u32 = 0xFFFFFFFF;
 const BLACK: u32 = 0xFF101010;
@@ -31,25 +32,34 @@ fn ink(back: u32) -> u32 {
 
 /// The item name in each slot, so that it is read only when the stack changes.
 /// `K` is the game's stack.
-pub struct Cache<K>(Vec<(Option<K>, String)>);
+pub struct Cache<K> {
+    names: Vec<(Option<K>, String)>,
+    pub fresh: Fresh<(MenuRef, [f32; 2])>,
+    pub boxes: Vec<Option<[f32; 4]>>,
+}
 
 impl<K> Default for Cache<K> {
     fn default() -> Self {
-        Self(Vec::new())
+        Self { names: Vec::new(), fresh: Fresh::default(), boxes: Vec::new() }
     }
 }
 
 impl<K: PartialEq> Cache<K> {
     pub fn name(&mut self, i: usize, now: Option<K>, read: impl FnOnce(&K) -> String) -> &str {
-        if i >= self.0.len() {
-            self.0.resize_with(i + 1, || (None, String::new()));
+        if i >= self.names.len() {
+            self.names.resize_with(i + 1, || (None, String::new()));
         }
-        let slot = &mut self.0[i];
+        let slot = &mut self.names[i];
         if slot.0 != now {
             slot.1 = now.as_ref().map(read).unwrap_or_default();
             slot.0 = now;
         }
         &slot.1
+    }
+
+    /// The name last read in slot `i`.
+    pub fn kept(&self, i: usize) -> &str {
+        self.names.get(i).map_or("", |slot| &slot.1)
     }
 }
 
@@ -102,6 +112,8 @@ mod tests {
         };
         assert_eq!((get(Some(7)), get(Some(7)), reads.get()), ("7".into(), "7".into(), 1));
         assert_eq!((get(Some(8)), get(None), reads.get()), ("8".into(), "".into(), 2));
+        cache.name(2, Some(9), |k| k.to_string());
+        assert_eq!((cache.kept(2), cache.kept(5)), ("9", ""));
     }
 
     #[test]

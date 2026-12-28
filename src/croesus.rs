@@ -1,7 +1,8 @@
 //! Port of Odin's `Croesus` chest states and chest count. Display only: nothing
 //! is clicked. Profit is in `profit.rs`.
+use crate::fresh::Fresh;
 use crate::text::{raw, strip_codes};
-use mod_api::{ClientHost, DrawContext, ItemStack};
+use mod_api::{ClientHost, DrawContext, ItemStack, MenuRef};
 
 /// Odin warns above this many unclaimed chests.
 const LIMIT: u64 = 55;
@@ -70,11 +71,13 @@ pub struct Croesus {
     pub chests: Option<u64>,
     /// Each slot's stack and what it showed, so lore is read once.
     seen: Vec<(Option<ItemStack>, Option<Status>)>,
+    fresh: Fresh<(MenuRef, [f32; 2])>,
+    boxes: Vec<Option<[f32; 4]>>,
 }
 
 impl Default for Croesus {
     fn default() -> Self {
-        Self { on: true, chests: None, seen: Vec::new() }
+        Self { on: true, chests: None, seen: Vec::new(), fresh: Fresh::default(), boxes: Vec::new() }
     }
 }
 
@@ -93,6 +96,7 @@ impl Croesus {
     /// Reads every slot again on the next draw.
     pub fn forget(&mut self) {
         self.seen.clear();
+        self.fresh.forget();
     }
 
     /// Fills the slots `status` gives a state, from each item's name and lore.
@@ -103,21 +107,26 @@ impl Croesus {
         status: &dyn Fn(&str, &[String]) -> Option<Status>,
     ) {
         let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
-        let Some(boxes) = menu.slot_boxes(host) else { return };
-        self.seen.resize(SLOTS, (None, None));
-        for (i, seen) in self.seen.iter_mut().enumerate().take(boxes.len()) {
-            let stack = menu.slot(host, i).flatten();
-            if seen.0 != stack {
-                let state = stack.as_ref().and_then(|s| {
-                    let name = s.custom_name(host).ok().flatten().map(|t| strip_codes(&raw(&t)))?;
-                    let lore: Vec<String> =
-                        s.lore(host).unwrap_or_default().iter().map(|t| strip_codes(&raw(t))).collect();
-                    status(&name, &lore)
-                });
-                *seen = (stack, state);
+        if self.fresh.due((menu, draw.size())) {
+            let Some(boxes) = menu.slot_boxes(host) else { return self.fresh.forget() };
+            self.boxes = boxes;
+            self.seen.resize(SLOTS, (None, None));
+            for (i, seen) in self.seen.iter_mut().enumerate().take(self.boxes.len()) {
+                let stack = menu.slot(host, i).flatten();
+                if seen.0 != stack {
+                    let state = stack.as_ref().and_then(|s| {
+                        let name = s.custom_name(host).ok().flatten().map(|t| strip_codes(&raw(&t)))?;
+                        let lore: Vec<String> =
+                            s.lore(host).unwrap_or_default().iter().map(|t| strip_codes(&raw(t))).collect();
+                        status(&name, &lore)
+                    });
+                    *seen = (stack, state);
+                }
             }
-            if let (Some(state), Some(rect)) = (seen.1, boxes[i]) {
-                draw.fill(rect, color(state));
+        }
+        for (seen, rect) in self.seen.iter().zip(&self.boxes) {
+            if let (Some(state), Some(rect)) = (seen.1, rect) {
+                draw.fill(*rect, color(state));
             }
         }
     }
