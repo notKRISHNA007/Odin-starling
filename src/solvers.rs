@@ -84,6 +84,10 @@ pub struct Solvers {
     pub room: Option<(&'static str, Frame)>,
     /// Blazes by maximum health, lowest first.
     blazes: Vec<(u64, EntityRef)>,
+    /// Name tags of shot blazes: they may still stand.
+    dead: Vec<u32>,
+    /// The last blaze listed was just shot.
+    pub blaze_solved: bool,
     /// Count them even with the Blaze solver off.
     pub count_blazes: bool,
     pub rubix: Option<usize>,
@@ -295,6 +299,14 @@ fn around(host: &dyn ClientHost, level: LevelRef, at: [f64; 3], reach: f64, stan
     out
 }
 
+/// Whether the blaze under a name tag is dead; its id is one below the tag's.
+fn shot(host: &dyn ClientHost, tag: EntityRef) -> bool {
+    let blaze = tag.id().checked_sub(1).and_then(|id| host.entity(id));
+    blaze.is_some_and(|b| {
+        b.is_alive(host) == Some(false) && b.kind(host).and_then(|k| k.id(host)).is_some_and(|id| &*id == "minecraft:blaze")
+    })
+}
+
 fn here(host: &dyn ClientHost) -> Option<([f64; 3], LevelRef)> {
     let player = host.local_player()?;
     Some((player.entity().position_at(host, 1.0)?, player.entity().level(host)?))
@@ -360,6 +372,19 @@ impl Solvers {
                 self.simon.starts = 0;
             }
         }
+        if !self.blazes.is_empty() {
+            let dead = &mut self.dead;
+            let before = dead.len();
+            self.blazes.retain(|&(_, tag)| {
+                if shot(host, tag) {
+                    dead.push(tag.id());
+                    return false;
+                }
+                tag.position(host).is_some()
+            });
+            // As Odin: only a death can solve it, not a tag going out of sight.
+            self.blaze_solved |= self.dead.len() > before && self.blazes.is_empty();
+        }
         if ticks % 10 != 0 {
             return;
         }
@@ -374,7 +399,7 @@ impl Solvers {
                     if option(&name).is_some_and(|(_, text)| self.right(text)) {
                         self.quiz_marks.extend(entity.position(host));
                     }
-                    if let Some(hp) = blaze_health(&name) {
+                    if let Some(hp) = blaze_health(&name).filter(|_| !self.dead.contains(&entity.id()) && !shot(host, entity)) {
                         self.blazes.push((hp, entity));
                     }
                 }
@@ -387,10 +412,6 @@ impl Solvers {
                 self.livid_body = around(host, level, at, 40.0, false).into_iter().find(|e| e.1 == wanted).map(|e| e.0);
             }
         }
-    }
-
-    pub fn blazes_left(&self) -> usize {
-        self.blazes.len()
     }
 
     /// Countdowns for the boss timer box.

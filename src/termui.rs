@@ -422,6 +422,8 @@ impl State {
         if let Some(left) = self.termui.read.slots.get_mut(slot) {
             *left = before(was_empty, carried, std::mem::take(left), settled);
         }
+        // What this very click put on the pointer does not hide the window.
+        self.termui.read.held &= !was_empty;
         self.term_look(&title);
         // What was put back is not what the window shows.
         self.termui.fresh.forget();

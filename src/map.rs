@@ -142,6 +142,12 @@ pub struct Map {
     pub names: bool,
     /// "Map arrow".
     pub arrow: Arrow,
+    /// "Room clear alert".
+    pub clear_alert: bool,
+    /// What to say about your own room; lib.rs takes it.
+    pub message: Option<&'static str>,
+    /// The action bar showed secrets left during this visit.
+    short: bool,
     /// By the scanner's room index.
     known: Vec<Known>,
     /// Teammates' entities, by name.
@@ -162,6 +168,9 @@ impl Default for Map {
             secrets: true,
             names: false,
             arrow: Arrow::default(),
+            clear_alert: false,
+            message: None,
+            short: false,
             known: Vec::new(),
             bodies: Vec::new(),
             percent: None,
@@ -221,12 +230,13 @@ impl Map {
         match name {
             "map-secrets" => Some(&mut self.secrets),
             "map-names" => Some(&mut self.names),
+            "room-clear" => Some(&mut self.clear_alert),
             _ => None,
         }
     }
 
     pub fn serialize(&self) -> String {
-        format!("mapopt\t{}\t{}\nmaparrow\t{}\n", self.secrets, self.names, self.arrow.name())
+        format!("mapopt\t{}\t{}\t{}\nmaparrow\t{}\n", self.secrets, self.names, self.clear_alert, self.arrow.name())
     }
 
     pub fn load(&mut self, data: &str) {
@@ -234,7 +244,8 @@ impl Map {
             if let Some(&(arrow, _)) = line.strip_prefix("maparrow\t").and_then(|n| Arrow::ALL.iter().find(|a| a.1 == n)) {
                 self.arrow = arrow;
             }
-            if let ["mapopt", a, b] = line.split('\t').collect::<Vec<_>>()[..] {
+            if let ["mapopt", a, b, ref rest @ ..] = line.split('\t').collect::<Vec<_>>()[..] {
+                self.clear_alert = rest.first() == Some(&"true");
                 if let (Ok(secrets), Ok(names)) = (a.parse(), b.parse()) {
                     (self.secrets, self.names) = (secrets, names);
                 }
@@ -244,12 +255,13 @@ impl Map {
 
     /// A new run: only the settings stay.
     pub fn reset(&mut self) {
-        *self = Self { secrets: self.secrets, names: self.names, arrow: self.arrow, ..Default::default() };
+        *self = Self { secrets: self.secrets, names: self.names, arrow: self.arrow, clear_alert: self.clear_alert, ..Default::default() };
     }
 
     /// The map is switched off: what changes until it is back is unknown.
     pub fn pause(&mut self) {
         (self.percent, self.rise, self.here) = (None, None, (None, 0));
+        self.message = None;
     }
 
     /// Whether every cell of a room has been seen up close.
@@ -294,7 +306,8 @@ impl Map {
         for &i in facts.starred {
             self.known[i].had_starred = true;
         }
-        if self.here.0 != facts.here {
+        let entered = self.here.0 != facts.here;
+        if entered {
             // Its mobs are dead, but the number has not moved for it yet.
             if let Some(i) = self.here.0 {
                 if self.known[i].had_starred && !left(i) && !self.known[i].cleared {
@@ -302,7 +315,10 @@ impl Map {
                 }
             }
             self.here = (facts.here, ticks);
+            self.short = false;
         }
+        let own_mark = |map: &Self, scan: &Scanner| facts.here.and_then(|i| map.mark_of(i, &scan.rooms[i]));
+        let before = own_mark(self, scan);
         let inside = ticks.wrapping_sub(self.here.1);
         if let Some(i) = facts.here {
             for &cell in &scan.rooms[i].cells {
@@ -329,6 +345,7 @@ impl Map {
         if let (Some(i), Some((found, max))) = (facts.here, facts.secrets) {
             if inside >= ARRIVED && max == u64::from(scan.rooms[i].def.secrets) && max > 0 {
                 self.known[i].found = Some(found.min(max));
+                self.short |= found < max;
             }
         }
         // Back in a room that was left unsettled.
@@ -346,6 +363,17 @@ impl Map {
         if let Some(rise) = self.rise.take_if(|r| ticks.wrapping_sub(r.at) >= SETTLE) {
             if self.explained.is_none_or(|e| e.abs_diff(rise.at) > EXPLAINS) {
                 self.settle(scan, facts.starred, rise);
+            }
+        }
+        // Your own room's new mark. A room walked into with its mark, or
+        // green from secrets never seen missing, is no news.
+        let after = own_mark(self, scan);
+        let special = facts.here.is_some_and(|i| matches!(scan.rooms[i].def.kind, "ENTRANCE" | "FAIRY"));
+        if !entered && !special && before != after {
+            match after {
+                Some(Mark::White) => self.message = Some("Room Cleared!"),
+                Some(Mark::Green) if before != Some(Mark::White) || self.short => self.message = Some("Room Complete!"),
+                _ => {}
             }
         }
         // Cleared before you came, out of anyone's sight. A rise being

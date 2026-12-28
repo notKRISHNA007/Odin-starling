@@ -314,8 +314,8 @@ pub struct Announce {
     downtime: Vec<(String, String)>,
     /// When the Melody terminal was last drawn, and the row last seen.
     melody: Option<(Instant, Option<usize>)>,
-    /// The Blaze room, its blazes at the last look, and whether it is over.
-    blaze: Option<(&'static str, usize, bool)>,
+    /// The Blaze room and whether it is over.
+    blaze: Option<(&'static str, bool)>,
     seed: u64,
 }
 
@@ -440,19 +440,18 @@ impl Announce {
         }
     }
 
-    /// A look at the Blaze room. Solved once the last blazes seen are gone.
-    pub fn blaze(&mut self, room: Option<&'static str>, count: usize, now: Instant) {
+    /// The Blaze room; `solved` when its last blaze was just shot.
+    pub fn blaze(&mut self, room: Option<&'static str>, solved: bool, now: Instant) {
         let Some(room) = room.filter(|r| r.ends_with(" Blaze")) else {
             self.blaze = None;
             return;
         };
-        let (left, mut done) = self.blaze.filter(|b| b.0 == room).map_or((0, false), |b| (b.1, b.2));
-        // Many vanishing at once is a reset, not the last kill.
-        if !done && count == 0 && (1..=2).contains(&left) {
+        let mut done = self.blaze.filter(|b| b.0 == room).is_some_and(|b| b.1);
+        if solved && !done {
             done = true;
             self.say("a-blaze", "Blaze puzzle solved!", now);
         }
-        self.blaze = Some((room, count, done));
+        self.blaze = Some((room, done));
     }
 
     /// `/odin coords [text]`.
@@ -483,7 +482,7 @@ impl Announce {
                 self.say("a-bat", "Bat Killed!", now);
             } else if message.starts_with("PUZZLE FAIL!") && message.contains("Blaze") {
                 if let Some(blaze) = &mut self.blaze {
-                    blaze.2 = true;
+                    blaze.1 = true;
                 }
             }
         }
@@ -753,8 +752,7 @@ mod tests {
         a.no_pre(Spot::Shop, t);
         a.mana("5", Some(1), t);
         a.melody(Some(2), t);
-        a.blaze(Some("Lower Blaze"), 1, t);
-        a.blaze(Some("Lower Blaze"), 0, t);
+        a.blaze(Some("Lower Blaze"), false, t);
         let d = about(Island::Dungeon);
         for line in [
             "A Prince falls. +1 Bonus Score",
@@ -804,18 +802,15 @@ mod tests {
         }
         assert_eq!(drain(&mut a, later(t, 300)), ["x: 1, y: 70, z: -3", "Melody 33%", "Melody 67%"]);
         let t = later(t, 20_000);
-        for count in [10, 6, 0, 0, 1, 0, 0] {
-            a.blaze(Some("Higher Blaze"), count, t);
+        for solved in [false, true, true] {
+            a.blaze(Some("Higher Blaze"), solved, t);
         }
         assert_eq!(drain(&mut a, t), ["Blaze puzzle solved!"]);
-        // Leaving the room is not solving it.
-        a.blaze(None, 0, t);
-        a.blaze(Some("Lower Blaze"), 1, t);
-        a.blaze(None, 0, t);
-        a.blaze(Some("Lower Blaze"), 0, t);
-        a.blaze(Some("Lower Blaze"), 2, t);
+        // Outside a blaze room nothing is solved, nor after a fail.
+        a.blaze(None, true, t);
+        a.blaze(Some("Lower Blaze"), false, t);
         a.chat("PUZZLE FAIL! Steve killed a Blaze in the wrong order! Yikes!", &about(Island::Dungeon), t);
-        a.blaze(Some("Lower Blaze"), 0, t);
+        a.blaze(Some("Lower Blaze"), true, t);
         assert!(drain(&mut a, later(t, 20_000)).is_empty());
     }
 
