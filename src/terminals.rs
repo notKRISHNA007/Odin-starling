@@ -88,6 +88,54 @@ impl Kind {
     }
 }
 
+/// The English name of an item that has no name of its own, where its id says
+/// something else. "What starts with" goes by the first letter.
+pub fn item_name(id: &str) -> String {
+    let name = match id {
+        "cooked_beef" => "Steak",
+        "beef" => "Raw Beef",
+        "porkchop" => "Raw Porkchop",
+        "chicken" => "Raw Chicken",
+        "mutton" => "Raw Mutton",
+        "cod" => "Raw Cod",
+        "salmon" => "Raw Salmon",
+        "rabbit" => "Raw Rabbit",
+        "chest_minecart" => "Minecart with Chest",
+        "furnace_minecart" => "Minecart with Furnace",
+        "tnt_minecart" => "Minecart with TNT",
+        "hopper_minecart" => "Minecart with Hopper",
+        "command_block_minecart" => "Minecart with Command Block",
+        "writable_book" => "Book and Quill",
+        "map" => "Empty Map",
+        "filled_map" => "Map",
+        "spawner" => "Monster Spawner",
+        "quartz" => "Nether Quartz",
+        "comparator" => "Redstone Comparator",
+        "repeater" => "Redstone Repeater",
+        "experience_bottle" => "Bottle o' Enchanting",
+        "ender_eye" => "Eye of Ender",
+        "quartz_block" => "Block of Quartz",
+        "iron_block" => "Block of Iron",
+        "gold_block" => "Block of Gold",
+        "diamond_block" => "Block of Diamond",
+        "emerald_block" => "Block of Emerald",
+        "lapis_block" => "Block of Lapis Lazuli",
+        "redstone_block" => "Block of Redstone",
+        "coal_block" => "Block of Coal",
+        "netherite_block" => "Block of Netherite",
+        "copper_block" => "Block of Copper",
+        "raw_iron_block" => "Block of Raw Iron",
+        "raw_gold_block" => "Block of Raw Gold",
+        "raw_copper_block" => "Block of Raw Copper",
+        "amethyst_block" => "Block of Amethyst",
+        "bamboo_block" => "Block of Bamboo",
+        "stripped_bamboo_block" => "Block of Stripped Bamboo",
+        "resin_block" => "Block of Resin",
+        _ => return id.replace('_', " "),
+    };
+    name.into()
+}
+
 const RUBIX: [&str; 5] = ["orange", "yellow", "green", "blue", "red"];
 
 fn prefixes(color: &str) -> Vec<&str> {
@@ -256,5 +304,40 @@ mod tests {
         let got = solve(&Kind::Rubix, &rubix, &mut None);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].2.as_deref(), Some("1"));
+    }
+
+    fn marked(title: &str, slots: &[Stack]) -> Vec<usize> {
+        solve(&kind(title).unwrap(), slots, &mut None).iter().map(|m| m.0).collect()
+    }
+
+    #[test]
+    fn an_item_without_a_name_goes_by_its_english_name() {
+        let item = |id: &str| Stack { name: item_name(id), ..s(id, 1) };
+        let slots = [item("cooked_beef"), item("spawner"), item("beef"), item("quartz_block"), item("quartz"), item("stick")];
+        assert_eq!(marked("What starts with: 'S'?", &slots), [0, 5]);
+        assert_eq!(marked("What starts with: 'R'?", &slots), [2]);
+        assert_eq!(marked("What starts with: 'B'?", &slots), [3]);
+        assert!(marked("What starts with: 'Q'?", &slots).is_empty());
+        assert_eq!(marked("What starts with: 'M'?", &slots), [1]);
+        assert_eq!(marked("What starts with: 'N'?", &slots), [4]);
+        // The colour words the Select terminal goes by are untouched.
+        for (id, color) in [("lapis_lazuli", "BLUE"), ("ink_sac", "BLACK"), ("bone_meal", "WHITE"), ("rose_bush", "RED")] {
+            assert_eq!(marked(&format!("Select all the {color} items!"), &[item(id)]), [0], "{id}");
+        }
+    }
+
+    #[test]
+    fn select_goes_by_other_names_of_a_colour() {
+        let slots = [s("light_gray_dye", 1), s("gray_dye", 1), s("lapis_lazuli", 1), s("light_blue_dye", 1)];
+        assert_eq!(marked("Select all the SILVER items!", &slots), [0]);
+        assert_eq!(marked("Select all the BLUE items!", &slots), [2]);
+        assert_eq!(marked("Select all the GRAY items!", &slots), [1]);
+    }
+
+    #[test]
+    fn a_glint_rules_an_item_out_except_a_golden_apple() {
+        let glint = |id: &str| Stack { glint: true, ..s(id, 1) };
+        let slots = [glint("golden_apple"), glint("gold_ingot"), s("gold_nugget", 1)];
+        assert_eq!(marked("What starts with: 'G'?", &slots), [0, 2]);
     }
 }

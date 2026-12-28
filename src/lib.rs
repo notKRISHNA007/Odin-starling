@@ -1691,7 +1691,7 @@ fn stack_info(host: &dyn ClientHost, stack: &ItemStack) -> terminals::Stack {
         .custom_name(host)
         .ok()
         .flatten()
-        .map_or_else(|| id.replace('_', " "), |t| text::strip_codes(&text::raw(&t)));
+        .map_or_else(|| terminals::item_name(&id), |t| text::strip_codes(&text::raw(&t)));
     let glint = stack.components().is_some_and(|c| {
         let nbt = c.as_nbt();
         ["minecraft:enchantments", "minecraft:enchantment_glint_override"]
