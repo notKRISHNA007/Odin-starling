@@ -170,9 +170,9 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
                 String::new()
             };
             let mut lines = vec![vec![("Score ".into(), ACCENT), (score.to_string(), color)]];
-            let total = dg.total_secrets();
-            if total > 0 {
-                let secrets = format!("{}/{} of {total}", dg.secrets, dg.needed_secrets());
+            // Found, and needed for 300. Kept short: the middle boxes are near.
+            if dg.total_secrets() > 0 {
+                let secrets = format!("{}/{}", dg.secrets, dg.needed_secrets());
                 lines.push(vec![("Secrets ".into(), ACCENT), (secrets, WHITE)]);
             }
             if !d.room_box {
@@ -187,7 +187,7 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
             };
             lines.push(vec![
                 ("Crypts ".into(), ACCENT),
-                (format!("{crypts}/5  "), crypts_color),
+                (format!("{crypts} "), crypts_color),
                 ("Deaths ".into(), ACCENT),
                 (dg.deaths.to_string(), WHITE),
             ]);
@@ -323,14 +323,14 @@ mod tests {
     fn score_box_counts_secrets_and_crypts() {
         let mut d = floor("F7");
         let score = |d: &Dungeon| shown("score", Island::Dungeon, d, true);
-        assert_eq!(text(&score(&d))[1..], ["Crypts 0/5  Deaths 0", "M✘ P✘ Bats 0"]);
+        assert_eq!(text(&score(&d))[1..], ["Crypts 0 Deaths 0", "M✘ P✘ Bats 0"]);
         (d.secrets, d.secrets_percent) = (12, 31.6);
-        assert_eq!(text(&score(&d))[1], "Secrets 12/38 of 38");
+        assert_eq!(text(&score(&d))[1], "Secrets 12/38");
         let apart = shown("score", Island::Dungeon, &d, false);
-        assert_eq!(text(&apart)[1..3], ["Secrets 12/38 of 38", "Room secrets -"]);
+        assert_eq!(text(&apart)[1..3], ["Secrets 12/38", "Room secrets -"]);
         for (crypts, color) in [(2, 0xFFFF5555), (3, 0xFFFFFF55), (4, 0xFFFFFF55), (7, 0xFF55FF55)] {
             d.crypts = crypts;
-            assert_eq!(score(&d)[2][1], (format!("{}/5  ", crypts.min(5)), color));
+            assert_eq!(score(&d)[2][1], (format!("{} ", crypts.min(5)), color));
         }
         assert_eq!(score(&d)[3][0].1, GRAY);
         d.floor = "F5".into();
@@ -380,8 +380,7 @@ mod tests {
     }
 
     /// The default boxes of the clear phase, at the sizes of ui.rs's test,
-    /// with the score box as the game would fill it. On the narrower screen
-    /// its long lines reach the middle column, whose place is set in ui.rs.
+    /// with the score box as the game would fill it.
     #[test]
     fn the_score_box_covers_no_other_box() {
         let others = [
@@ -410,11 +409,7 @@ mod tests {
             assert_eq!(panels.len(), names.len(), "{panels:?}");
             let s = names.iter().position(|n| *n == "score").unwrap();
             let [x, y, w, h] = panels[s];
-            let middle = ["spring", "warp", "gyrocd", "saves", "ticks"];
             for (i, &[x2, y2, w2, h2]) in panels.iter().enumerate().filter(|&(i, _)| i != s) {
-                if screen[0] < 537.0 && middle.contains(&names[i]) {
-                    continue;
-                }
                 let apart = x + w <= x2 || x2 + w2 <= x || y + h <= y2 || y2 + h2 <= y;
                 assert!(apart, "{screen:?}: score {:?} covers {} {:?}", panels[s], names[i], panels[i]);
             }
