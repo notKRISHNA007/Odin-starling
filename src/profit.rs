@@ -35,7 +35,8 @@ const ULTIMATES: [&str; 10] = [
     "No Pain No Gain",
 ];
 
-const RENAMED: [(&str, &str); 16] = [
+/// Drops named unlike their price id: by the lore line, or by the id made of it.
+const RENAMED: [(&str, &str); 25] = [
     ("Shiny Wither Chestplate", "WITHER_CHESTPLATE"),
     ("Shiny Wither Leggings", "WITHER_LEGGINGS"),
     ("Shiny Necron's Handle", "NECRON_HANDLE"),
@@ -52,6 +53,15 @@ const RENAMED: [(&str, &str); 16] = [
     ("SHADOW_WARP", "SHADOW_WARP_SCROLL"),
     ("SPIRIT_STONE", "SPIRIT_DECOY"),
     ("WARPED_STONE", "AOTE_STONE"),
+    ("BONZOS_STAFF", "BONZO_STAFF"),
+    ("BONZOS_MASK", "BONZO_MASK"),
+    ("SCARFS_STUDIES", "SCARF_STUDIES"),
+    ("SADANS_BROOCH", "SADAN_BROOCH"),
+    ("Adaptive Blade", "STONE_BLADE"),
+    ("Spirit Boots", "THORNS_BOOTS"),
+    ("Spirit Shortbow", "ITEM_SPIRIT_BOW"),
+    ("Spirit Bow", "ITEM_SPIRIT_BOW"),
+    ("Wither Cloak Sword", "WITHER_CLOAK"),
 ];
 
 pub type Prices = HashMap<String, f64>;
@@ -85,6 +95,19 @@ pub(crate) fn id(name: &str) -> String {
     name.to_uppercase().replace(' ', "_")
 }
 
+fn renamed(name: &str) -> Option<&'static str> {
+    RENAMED.iter().find(|r| r.0 == name).map(|r| r.1)
+}
+
+/// The price id of a "<name> Shard". Two are spelled unlike their name.
+pub(crate) fn shard(name: &str) -> String {
+    match name {
+        "Wither Spectre" => "SHARD_WITHER_SPECTER".into(),
+        "Cinderbat" => "SHARD_CINDER_BAT".into(),
+        _ => format!("SHARD_{}", id(name)),
+    }
+}
+
 /// What one preview lore line is worth, or `None` when it has no price.
 pub fn item_value(prices: &Prices, line: &str) -> Option<f64> {
     let price = |key: &str| prices.get(key).copied();
@@ -99,12 +122,13 @@ pub fn item_value(prices: &Prices, line: &str) -> Option<f64> {
         return Some(price(&format!("ESSENCE_{}", id(name)))? * number(count)? as f64);
     }
     if let Some(name) = line.strip_suffix(" Shard").or_else(|| line.strip_suffix(" Shard x1")) {
-        return price(&format!("SHARD_{}", id(name)));
+        return price(&shard(name));
     }
-    if let Some((_, key)) = RENAMED.iter().find(|r| r.0 == line) {
+    if let Some(key) = renamed(line) {
         return price(key);
     }
-    price(&id(&line.replace('\'', "").replace(" -", "")))
+    let key = id(&line.replace('\'', "").replace(" -", ""));
+    price(renamed(&key).unwrap_or(&key))
 }
 
 #[derive(Debug, PartialEq)]
@@ -524,6 +548,29 @@ mod tests {
         }
         assert_eq!((roman("IV"), roman("X"), roman("3"), roman("?")), (Some(4), Some(10), Some(3), None));
         assert!(parse_prices("[1]").is_none() && parse_prices("nope").is_none());
+    }
+
+    #[test]
+    fn drops_named_unlike_their_id_are_priced() {
+        let p = built_in();
+        for name in [
+            "Bonzo's Staff", "Bonzo's Mask", "Scarf's Studies", "Sadan's Brooch", "Necromancer's Brooch",
+            "Adaptive Blade", "Spirit Boots", "Spirit Shortbow", "Spirit Bow", "Spirit Stone", "Warped Stone",
+            "Wither Cloak Sword",
+        ] {
+            assert!(item_value(&p, name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn shards_named_unlike_their_id_are_priced() {
+        let p = built_in();
+        for name in ["Wither Spectre Shard", "Cinderbat Shard x1"] {
+            assert!(item_value(&p, name).is_some(), "{name}");
+        }
+        for name in ["Wither Spectre Shard", "Cinderbat Shard"] {
+            assert!(crate::vesuvius::value(&p, name, 1).is_some(), "{name}");
+        }
     }
 
     #[test]

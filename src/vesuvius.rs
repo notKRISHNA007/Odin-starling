@@ -1,7 +1,7 @@
 //! Port of Odin's `Vesuvius` (Kuudra reward chests) and `KuudraTracker`.
 //! Prices are `profit.rs`'s. Display only: nothing is clicked or blocked.
 use crate::croesus::{self, Status};
-use crate::profit::{Chest, Prices, coins, id, roman};
+use crate::profit::{Chest, Prices, coins, id, roman, shard};
 use crate::splits;
 use crate::ui::{ACCENT, GRAY, Line, WHITE};
 use std::collections::BTreeMap;
@@ -82,7 +82,7 @@ pub fn value(prices: &Prices, name: &str, count: u64) -> Option<f64> {
     } else if let Some(kind) = name.strip_suffix(" Essence") {
         price(&format!("ESSENCE_{}", id(kind)))
     } else if let Some(kind) = name.strip_suffix(" Shard") {
-        price(&format!("SHARD_{}", id(kind)))
+        price(&shard(kind))
     } else {
         match name {
             "Hellstorm Wand" => price("HELLSTORM_STAFF"),
