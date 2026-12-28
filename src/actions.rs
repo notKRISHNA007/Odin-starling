@@ -164,8 +164,10 @@ pub struct Actions {
     /// Who wants downtime.
     downtime: Vec<String>,
     hinted: bool,
-    /// When the last run ended.
-    ended: Option<Instant>,
+    /// The run is over: set once per run, cleared when the world is left.
+    ended: bool,
+    /// `/odin stop` before the end of this run.
+    halted: bool,
 }
 
 impl Default for Actions {
@@ -178,7 +180,8 @@ impl Default for Actions {
             left: false,
             downtime: Vec::new(),
             hinted: false,
-            ended: None,
+            ended: false,
+            halted: false,
         }
     }
 }
@@ -223,7 +226,7 @@ impl Actions {
     }
 
     fn stopped(&self) -> bool {
-        self.left || !self.downtime.is_empty()
+        self.halted || self.left || !self.downtime.is_empty()
     }
 
     /// `/odin stop`. True if a requeue was waiting.
@@ -231,9 +234,29 @@ impl Actions {
         outbox.cancel(|act| matches!(act, Act::Requeue { .. }))
     }
 
+    /// The answer to `/odin stop`. Before the end of a run it also stops the
+    /// requeue still to come.
+    pub fn typed_stop(&mut self, outbox: &mut Outbox) -> &'static str {
+        if Self::stop(outbox) {
+            "Requeue cancelled"
+        } else if !self.ended && (self.live("p-requeue") || self.live("p-requeue-k")) {
+            self.halted = true;
+            "No requeue for this run"
+        } else {
+            "No requeue is waiting"
+        }
+    }
+
     /// The world was left: nothing waits for the next one.
     pub fn leave(&mut self) {
+        self.forget_stops();
+        self.ended = false;
+    }
+
+    /// Every reason to stop covers one run only.
+    fn forget_stops(&mut self) {
         self.left = false;
+        self.halted = false;
         self.downtime.clear();
     }
 
@@ -270,8 +293,8 @@ impl Actions {
         let stats = island == Island::Dungeon && message.starts_with(' ') && message.trim() == "> EXTRA STATS <";
         let elle = island == Island::Kuudra && message == ELLE_DONE;
         // /showextrastats may bring the header again: one end per run.
-        if (stats || elle) && !self.ended.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60)) {
-            self.ended = Some(now);
+        if (stats || elle) && !self.ended {
+            self.ended = true;
             let switch = if elle { "p-requeue-k" } else { "p-requeue" };
             self.run_over(switch, elle, outbox, &mut notes, now);
             if stats && self.live("p-extra") {
@@ -298,14 +321,14 @@ impl Actions {
     }
 
     fn run_over(&mut self, switch: &str, kuudra: bool, outbox: &mut Outbox, notes: &mut Vec<Note>, now: Instant) {
-        // Both reasons to stop cover one run only.
-        let stopped = self.stopped();
-        self.leave();
+        let (stopped, halted) = (self.stopped(), self.halted);
+        self.forget_stops();
         if !self.live(switch) {
             return;
         }
         if stopped {
-            notes.push(line("Not requeueing: someone left or asked for downtime"));
+            let why = if halted { "you typed /odin stop" } else { "someone left or asked for downtime" };
+            notes.push(line(format!("Not requeueing: {why}")));
             return;
         }
         let due = now + Duration::from_secs(self.delay.into());
@@ -320,11 +343,13 @@ impl Actions {
             return;
         }
         let mut reasons = Vec::new();
+        // Only a low level is held against them next time, not a second class.
+        let low = join.level < self.level;
         if self.live("p-autokick") {
             if self.on("p-remember") && self.kicked.contains(&join.name) {
                 reasons.push("kicked before".to_string());
             }
-            if join.level < self.level {
+            if low {
                 reasons.push(format!("level {} is under {}", join.level, self.level));
             }
             if self.on("p-dupes") && join.class.as_deref().is_some_and(|c| party.class_taken(c)) {
@@ -345,7 +370,7 @@ impl Actions {
             outbox.act(Act::Why(join.name.clone(), reasons), "auto kick", now, now);
         }
         outbox.act(Act::AutoKick(join.name.clone()), "auto kick", now, now + SOON);
-        if self.on("p-remember") && !self.kicked.contains(&join.name) {
+        if low && self.on("p-remember") && !self.kicked.contains(&join.name) {
             self.kicked.push(join.name.clone());
         }
     }
@@ -440,6 +465,10 @@ impl Actions {
                 },
             }
         };
+        // Otherwise the waiting requeue would refuse it and start the old floor.
+        if matches!(act, Act::Join(_)) && Self::stop(outbox) {
+            notes.push(line(format!("Requeue replaced: {name} asked for !{word}")));
+        }
         let wait = if matches!(act, Act::Reinvite(_)) { Duration::from_secs(5) } else { SOON };
         outbox.act(act, name, now, now + wait);
     }
@@ -528,7 +557,7 @@ mod tests {
             sent
         }
 
-        /// The next run's end.
+        /// A run's end a minute later. A new run needs `a.leave()` first.
         fn end(&mut self, header: &str) -> Vec<Note> {
             self.t += Duration::from_secs(61);
             self.say(header)
@@ -699,6 +728,7 @@ mod tests {
         assert!(t.run(1).is_empty());
         assert_eq!(t.run(2), ["/instancerequeue"]);
         t.island = Island::Kuudra;
+        t.a.leave();
         t.end(ELLE_DONE);
         assert_eq!(t.run(3), ["/instancerequeue"]);
         t.island = Island::Dungeon;
@@ -730,22 +760,106 @@ mod tests {
         let mut t = Test::new();
         t.a.set("p-extra", false, &mut t.out);
         for stop in ["Alex has left the party.", "Party > Bob: !dt"] {
+            t.a.leave();
             t.say(stop);
             t.end(STATS);
             // Nor does the header coming twice bring it back.
             t.say(STATS);
             assert!(t.run(20).is_empty(), "{stop}");
+            t.a.leave();
             t.end(STATS);
             assert_eq!(t.run(20), ["/instancerequeue"], "{stop}");
         }
+        t.a.leave();
         t.say("Party > Bob: !dt");
         t.say("Party > Bob: !undt");
         t.end(STATS);
         assert_eq!(t.run(20), ["/instancerequeue"]);
         t.a.set("p-leave", false, &mut t.out);
+        t.a.leave();
         t.say("Alex has left the party.");
         t.end(STATS);
         assert_eq!(t.run(20), ["/instancerequeue"]);
+    }
+
+    #[test]
+    fn a_second_header_never_requeues() {
+        let mut t = Test::new();
+        t.a.set("p-extra", false, &mut t.out);
+        t.say("Party > Bob: !dt");
+        t.say(STATS);
+        // As after /showextrastats, minutes later in the same lobby.
+        assert!(t.end(STATS).is_empty());
+        t.t += Duration::from_secs(60);
+        assert!(t.end(STATS).is_empty());
+        assert!(t.run(20).is_empty());
+        t.a.leave();
+        t.say(STATS);
+        assert_eq!(t.run(20), ["/instancerequeue"]);
+    }
+
+    #[test]
+    fn odin_stop_before_the_end_stops_this_run() {
+        let mut t = Test::new();
+        t.a.set("p-extra", false, &mut t.out);
+        assert_eq!(t.a.typed_stop(&mut t.out), "No requeue for this run");
+        assert_eq!(t.say(STATS), [line("Not requeueing: you typed /odin stop")]);
+        assert!(t.run(20).is_empty());
+        // After the end there is nothing left to stop.
+        assert_eq!(t.a.typed_stop(&mut t.out), "No requeue is waiting");
+        t.a.leave();
+        t.say(STATS);
+        assert_eq!(t.a.typed_stop(&mut t.out), "Requeue cancelled");
+        assert!(t.run(20).is_empty());
+        // Leaving the world forgets it.
+        t.a.leave();
+        t.a.typed_stop(&mut t.out);
+        t.a.leave();
+        t.say(STATS);
+        assert_eq!(t.run(20), ["/instancerequeue"]);
+        t.a.leave();
+        t.a.set("p-requeue", false, &mut t.out);
+        t.a.set("p-requeue-k", false, &mut t.out);
+        assert_eq!(t.a.typed_stop(&mut t.out), "No requeue is waiting");
+    }
+
+    #[test]
+    fn a_floor_command_replaces_a_waiting_requeue() {
+        let mut t = Test::new();
+        t.a.set("p-extra", false, &mut t.out);
+        t.say(STATS);
+        assert_eq!(t.say("Party > Bob: !m7"), [line("Requeue replaced: Bob asked for !m7")]);
+        assert_eq!(t.run(20), ["/joininstance master_catacombs_floor_seven"]);
+        // Without the switch or the lead the requeue stays.
+        for off in [true, false] {
+            let mut t = Test::new();
+            t.a.set("p-extra", false, &mut t.out);
+            if off {
+                t.a.set("p-join", false, &mut t.out);
+            } else {
+                t.say("The party was transferred to Bob by Me");
+            }
+            t.say(STATS);
+            assert!(t.say("Party > Bob: !m7").is_empty());
+            assert_eq!(t.run(20), ["/instancerequeue"]);
+        }
+    }
+
+    #[test]
+    fn only_a_level_kick_is_remembered() {
+        let mut t = Test::new();
+        t.a.set("p-why", false, &mut t.out);
+        t.a.level = 20;
+        t.say("Party Finder > Ann joined the dungeon group! (Mage Level 30)");
+        t.say("Party Finder > Twin joined the dungeon group! (Mage Level 30)");
+        assert_eq!(t.run(5), ["/party kick Twin"]);
+        assert!(t.a.kicked.is_empty());
+        t.say("Twin has been removed from the party.");
+        t.run(20);
+        t.say("Party Finder > Twin joined the dungeon group! (Tank Level 30)");
+        assert!(t.run(5).is_empty());
+        t.say("Party Finder > Weak joined the dungeon group! (Healer Level 3)");
+        assert_eq!(t.a.kicked, [Name::new("Weak").unwrap()]);
     }
 
     #[test]
