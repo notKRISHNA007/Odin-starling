@@ -45,36 +45,85 @@ fn value(board: &mut [Option<Owner>; 9], who: Owner) -> i32 {
     best
 }
 
-/// The square to take, unless the game is over.
-fn best_move(mut board: [Option<Owner>; 9]) -> Option<usize> {
-    if won(&board, You) || won(&board, Computer) {
-        return None;
-    }
-    let mut best: Option<(i32, usize)> = None;
-    // Centre, then corners, among equal moves.
-    for i in [4, 0, 2, 6, 8, 1, 3, 5, 7] {
-        if board[i].is_none() {
-            board[i] = Some(You);
-            let v = -value(&mut board, Computer);
-            board[i] = None;
-            if best.is_none_or(|b| v > b.0) {
-                best = Some((v, i));
+/// Centre, then corners, among equal moves.
+const ORDER: [usize; 9] = [4, 0, 2, 6, 8, 1, 3, 5, 7];
+/// Readings a press waits for its mark, about 3 s.
+const PRESS_WAIT: u8 = 12;
+
+type Board = [Option<Owner>; 9];
+
+/// Every way of giving the marks an owner that fits the turns (the computer
+/// has one more, or as many), the known owners and the maps: one sign per map.
+fn possible(seen: &[Taken; 9], known: &Board) -> Vec<Board> {
+    let taken: Vec<usize> = (0..9).filter(|&i| seen[i].is_some()).collect();
+    let id = |i: usize| seen[i].flatten();
+    (0u32..1 << taken.len())
+        .filter(|bits| bits.count_ones() as usize == taken.len() / 2)
+        .filter_map(|bits| {
+            let mut board = [None; 9];
+            for (n, &i) in taken.iter().enumerate() {
+                board[i] = Some(if bits >> n & 1 == 1 { You } else { Computer });
             }
+            let fits = taken.iter().all(|&i| {
+                known[i].is_none_or(|o| board[i] == Some(o))
+                    && taken.iter().all(|&k| id(i).is_none() || id(i) != id(k) || board[i] == board[k])
+            });
+            fits.then_some(board)
+        })
+        .collect()
+}
+
+/// The square to take, over boards that are not over: one that is best in all
+/// of them, else one that loses in none (best in the most), else nothing.
+fn best_move(boards: &[Board]) -> Option<usize> {
+    let values: Vec<[Option<i32>; 9]> = boards
+        .iter()
+        .map(|&(mut board)| {
+            std::array::from_fn(|i| {
+                if board[i].is_some() {
+                    return None;
+                }
+                board[i] = Some(You);
+                let v = -value(&mut board, Computer);
+                board[i] = None;
+                Some(v)
+            })
+        })
+        .collect();
+    let mut pick: Option<(usize, usize)> = None;
+    for i in ORDER {
+        let mut best_in = 0;
+        let mut safe = true;
+        for v in &values {
+            let Some(here) = v[i] else {
+                safe = false;
+                break;
+            };
+            let top = v.iter().flatten().max() == Some(&here);
+            best_in += usize::from(top);
+            safe &= top || here >= 0;
+        }
+        if safe && !values.is_empty() && pick.is_none_or(|p| best_in > p.0) {
+            pick = Some((best_in, i));
         }
     }
-    best.map(|b| b.1)
+    pick.map(|p| p.1)
 }
 
 /// Follows one game from reading to reading.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Tracker {
     seen: [Taken; 9],
-    owner: [Option<Owner>; 9],
+    /// The owners that are certain.
+    owner: Board,
     /// An earlier reading of this game exists.
     started: bool,
-    /// The square this player pressed on their turn.
-    clicked: Option<usize>,
+    /// The square this player pressed on their turn, the marks there were then
+    /// and the readings since.
+    clicked: Option<(usize, usize, u8)>,
     advice: Option<usize>,
+    /// Why there is no advice.
+    why: &'static str,
 }
 
 impl Tracker {
@@ -84,100 +133,94 @@ impl Tracker {
 
     pub fn click(&mut self, square: usize) {
         if self.count() % 2 == 1 && self.seen[square].is_none() {
-            self.clicked = Some(square);
+            self.clicked = Some((square, self.count(), 0));
         }
     }
 
     /// A new reading of the nine squares.
-    pub fn read(&mut self, now: [Taken; 9]) {
+    pub fn read(&mut self, mut now: [Taken; 9]) {
+        // A press whose mark does not come was lost.
+        if let Some(press) = &mut self.clicked {
+            press.2 += 1;
+            if press.2 > PRESS_WAIT {
+                self.clicked = None;
+            }
+        }
+        // An id that cannot be read for a moment is still the same map.
+        for (new, old) in now.iter_mut().zip(&self.seen) {
+            if *new == Some(None) && old.is_some() {
+                *new = *old;
+            }
+        }
         if self.started && now == self.seen {
             return;
         }
-        // A mark that went or changed means a new game.
-        if self.seen.iter().zip(&now).any(|(old, new)| old.is_some() && old != new) {
+        let pairs = || self.seen.iter().zip(&now);
+        let changed = pairs().any(|(old, new)| matches!((old, new), (Some(Some(a)), Some(Some(b))) if a != b));
+        let lost = pairs().any(|(old, new)| old.is_some() && new.is_none());
+        let gained = pairs().any(|(old, new)| old.is_none() && new.is_some());
+        let n = now.iter().flatten().count();
+        if changed || (lost && (gained || n <= 1)) {
             *self = Self::default();
+        } else if lost {
+            // Frames not all there: keep what is known until they are.
+            return;
         }
         let new: Vec<usize> = (0..9).filter(|&i| self.seen[i].is_none() && now[i].is_some()).collect();
         let followed = self.started;
         self.seen = now;
         self.started = true;
-        let n = self.count();
         // One new mark in a followed game: its turn number says whose it is.
         if followed && new.len() == 1 {
             self.owner[new[0]] = Some(if n % 2 == 1 { Computer } else { You });
         }
-        if let Some(i) = self.clicked.filter(|i| new.contains(i)) {
-            self.owner[i] = Some(You);
-            self.clicked = None;
+        // A press counts only for the very next mark, perhaps read together
+        // with the reply. Any later, the square may be anyone's.
+        if let Some((i, before, _)) = self.clicked {
+            if new.contains(&i) && n <= before + 2 {
+                self.owner[i] = Some(You);
+            }
+            if n != before {
+                self.clicked = None;
+            }
         }
-        self.by_map(n);
-        self.by_count(n);
-        let have = |who| self.owner.iter().filter(|&&o| o == Some(who)).count();
-        if have(Computer) > n.div_ceil(2) || have(You) > n / 2 {
-            // The readings disagree with the turn order: trust none of it.
-            self.owner = [None; 9];
-        }
-        let known = (0..9).all(|i| self.seen[i].is_none() || self.owner[i].is_some());
-        self.advice = (known && n % 2 == 1).then(|| best_move(self.owner)).flatten();
+        self.work_out(n);
     }
 
-    /// Where the same map id means the same sign.
-    fn by_map(&mut self, n: usize) {
-        let id = |i: usize| self.seen[i].flatten();
-        // A square whose owner is known lends it to others with its map.
-        for i in 0..9 {
-            if let (None, Some(map)) = (self.owner[i], id(i)) {
-                let mut owners = (0..9).filter(|&k| id(k) == Some(map)).filter_map(|k| self.owner[k]);
-                if let Some(first) = owners.next() {
-                    if owners.all(|o| o == first) {
-                        self.owner[i] = Some(first);
-                    }
+    fn work_out(&mut self, n: usize) {
+        let mut boards = possible(&self.seen, &self.owner);
+        if boards.is_empty() {
+            // The readings disagree with the turn order: trust none of it.
+            self.owner = [None; 9];
+            boards = possible(&self.seen, &self.owner);
+        }
+        if let Some(&first) = boards.first() {
+            for i in 0..9 {
+                if boards.iter().all(|b| b[i] == first[i]) {
+                    self.owner[i] = first[i];
                 }
             }
         }
-        // Exactly two maps, in the numbers the turns allow: the bigger group
-        // is the computer's.
-        let mut maps: Vec<i32> = (0..9).filter_map(id).collect();
-        if maps.len() != n || n % 2 == 0 {
-            return;
-        }
-        maps.sort_unstable();
-        maps.dedup();
-        let [a, b] = maps[..] else { return };
-        let size = |map| (0..9).filter(|&i| id(i) == Some(map)).count();
-        let computer = if size(a) == n.div_ceil(2) && size(b) == n / 2 {
-            a
-        } else if size(b) == n.div_ceil(2) && size(a) == n / 2 {
-            b
+        let some = !boards.is_empty();
+        boards.retain(|b| !won(b, You) && !won(b, Computer));
+        self.advice = None;
+        self.why = if some && (boards.is_empty() || n == 9) {
+            "game over"
+        } else if n % 2 == 0 {
+            "waiting for the computer"
         } else {
-            return;
+            self.advice = best_move(&boards);
+            "not sure whose marks are whose"
         };
-        for i in 0..9 {
-            if let Some(map) = id(i) {
-                self.owner[i] = Some(if map == computer { Computer } else { You });
-            }
-        }
-    }
-
-    /// Once one side has all its marks, the rest are the other's.
-    fn by_count(&mut self, n: usize) {
-        let have = |who| self.owner.iter().filter(|&&o| o == Some(who)).count();
-        let rest = if have(Computer) == n.div_ceil(2) {
-            You
-        } else if have(You) == n / 2 {
-            Computer
-        } else {
-            return;
-        };
-        for i in 0..9 {
-            if self.seen[i].is_some() && self.owner[i].is_none() {
-                self.owner[i] = Some(rest);
-            }
-        }
     }
 
     pub fn advice(&self) -> Option<usize> {
         self.advice
+    }
+
+    fn next(&self) -> String {
+        let why = if self.started { self.why } else { "not read yet" };
+        self.advice.map_or_else(|| why.into(), |i| format!("take square {}", i + 1))
     }
 }
 
@@ -318,6 +361,10 @@ impl TicTacToe {
         free.sort();
         free.dedup();
         self.free = free.join(", ");
+        // A wall still loading says nothing about the marks.
+        if free.iter().any(|id| id == "not loaded") {
+            return;
+        }
         self.game.read(grid.map(|p| frames.iter().find(|f| f.0 == p).map(|f| f.1)));
     }
 
@@ -335,7 +382,7 @@ impl TicTacToe {
             return "board not found".into();
         }
         let how = if self.back.is_some() { "known squares" } else { "searched squares" };
-        let next = self.game.advice().map_or("nothing to show".into(), |i| format!("take square {}", i + 1));
+        let next = self.game.next();
         format!("{} marks, {next} ({how}; free squares hold: {})", self.game.count(), self.free)
     }
 
@@ -355,6 +402,17 @@ mod tests {
         std::array::from_fn(|i| board[i].map(|o| maps(i, o)))
     }
 
+    /// Shown advice loses in no way the marks could be owned, unless that way
+    /// was lost already.
+    fn assert_safe(t: &Tracker) {
+        let Some(i) = t.advice() else { return };
+        for mut b in possible(&t.seen, &t.owner) {
+            let lost = value(&mut b, You) < 0;
+            b[i] = Some(You);
+            assert!(lost || value(&mut b, Computer) <= 0, "{i} can lose: {b:?}");
+        }
+    }
+
     /// Every game the computer can play against the advice, read after each
     /// move or only on the player's turns (with the click known).
     fn play(board: [Option<Owner>; 9], game: &Tracker, every: bool, games: &mut u32) {
@@ -364,7 +422,7 @@ mod tests {
             }
             let mut board = board;
             board[c] = Some(Computer);
-            let mut game = Tracker { ..*game };
+            let mut game = *game;
             // Every frame has its own map: order alone must do.
             game.read(frames(&board, |i, _| Some(i as i32)));
             assert!(!won(&board, Computer), "lost: {board:?}");
@@ -402,32 +460,27 @@ mod tests {
     #[test]
     fn wins_at_once_and_blocks() {
         let (c, y) = (Some(Computer), Some(You));
-        assert_eq!(best_move([y, y, None, c, c, None, c, None, None]), Some(2));
-        assert_eq!(best_move([c, c, None, None, y, None, None, None, None]), Some(2));
-        assert_eq!(best_move([c, c, c, y, y, None, None, None, None]), None);
+        assert_eq!(best_move(&[[y, y, None, c, c, None, c, None, None]]), Some(2));
+        assert_eq!(best_move(&[[c, c, None, None, y, None, None, None, None]]), Some(2));
+        assert_eq!(best_move(&[]), None);
     }
 
     #[test]
     fn entering_mid_game_needs_shared_maps() {
         let (c, y) = (Some(Computer), Some(You));
         let board = [c, c, None, None, y, None, None, None, None];
-        // A map of its own per frame: undecidable, and stays so.
+        // A map of its own per frame: blocking is safe whoever owns what, or
+        // nothing is shown.
         let mut t = Tracker::default();
         t.read(frames(&board, |i, _| Some(i as i32)));
-        assert_eq!(t.advice(), None);
-        let mut next = board;
-        next[2] = y;
-        t.read(frames(&next, |i, _| Some(i as i32)));
-        next[5] = c;
-        t.read(frames(&next, |i, _| Some(i as i32)));
-        assert_eq!(t.advice(), None);
+        assert_safe(&t);
         // One map per sign: decided at once. Without ids: nothing.
         let mut t = Tracker::default();
         t.read(frames(&board, |_, o| Some(o as i32 + 7)));
         assert_eq!(t.advice(), Some(2));
         let mut t = Tracker::default();
         t.read(frames(&board, |_, _| None));
-        assert_eq!(t.advice(), None);
+        assert_safe(&t);
         // The computer's one opening mark is always clear.
         let mut t = Tracker::default();
         t.read(frames(&[None, None, None, None, c, None, None, None, None], |_, _| None));
@@ -444,7 +497,7 @@ mod tests {
         let mut t = Tracker::default();
         t.read(frames(&first, unique));
         t.read(frames(&two, unique));
-        assert_eq!(t.advice(), None);
+        assert_safe(&t);
         // Our own click settles it.
         let mut t = Tracker::default();
         t.read(frames(&first, unique));
@@ -456,6 +509,104 @@ mod tests {
         assert_eq!(t.advice(), None);
         t.read(frames(&first, unique));
         assert_eq!(t.advice(), Some(0));
+    }
+
+    fn board(c: &[usize], y: &[usize]) -> Board {
+        std::array::from_fn(|i| {
+            if c.contains(&i) { Some(Computer) } else { y.contains(&i).then_some(You) }
+        })
+    }
+
+    fn see(t: &mut Tracker, c: &[usize], y: &[usize]) {
+        t.read(frames(&board(c, y), |i, _| Some(i as i32)));
+    }
+
+    #[test]
+    fn a_lost_press_does_not_claim_the_computers_square() {
+        // Pressed 0 but it was refused; a teammate took 2, the computer took 0.
+        for idle in [0, PRESS_WAIT + 1] {
+            let mut t = Tracker::default();
+            see(&mut t, &[], &[]);
+            see(&mut t, &[4], &[]);
+            t.click(0);
+            for _ in 0..idle {
+                see(&mut t, &[4], &[]);
+            }
+            see(&mut t, &[4], &[2]);
+            see(&mut t, &[4, 0], &[2]);
+            assert_eq!(t.owner, board(&[4, 0], &[2]));
+            assert!(t.advice().is_some());
+        }
+        // A press long lost, then two marks at once with its square.
+        let mut t = Tracker::default();
+        see(&mut t, &[4], &[]);
+        t.click(0);
+        for _ in 0..=PRESS_WAIT {
+            see(&mut t, &[4], &[]);
+        }
+        see(&mut t, &[4, 0], &[2]);
+        assert_eq!(t.owner[0], None);
+        assert_safe(&t);
+    }
+
+    #[test]
+    fn missed_turns_and_missing_frames() {
+        let mut t = Tracker::default();
+        see(&mut t, &[4], &[]);
+        // Two marks at once, unknown which is which: the block is still shown.
+        see(&mut t, &[4, 1], &[0]);
+        assert_safe(&t);
+        t.click(8);
+        see(&mut t, &[4, 1], &[0, 8]);
+        see(&mut t, &[4, 1, 7], &[0, 8]);
+        assert_safe(&t);
+        let before = (t.owner, t.advice());
+        // Frames unloading and coming back are not a new game or new moves.
+        see(&mut t, &[4], &[0, 8]);
+        see(&mut t, &[4, 1], &[0, 8]);
+        see(&mut t, &[4, 1, 7], &[0, 8]);
+        assert_eq!((t.owner, t.advice()), before);
+        // An id that cannot be read for a moment changes nothing.
+        t.read(frames(&board(&[4, 1, 7], &[0, 8]), |_, _| None));
+        assert_eq!((t.owner, t.advice()), before);
+        see(&mut t, &[], &[]);
+        assert_eq!(t.next(), "waiting for the computer");
+        see(&mut t, &[0], &[]);
+        assert_eq!(t.advice(), Some(4));
+    }
+
+    #[test]
+    fn says_why_there_is_no_advice() {
+        let mut t = Tracker::default();
+        assert_eq!(t.next(), "not read yet");
+        for (c, y) in [(&[][..], &[][..]), (&[0], &[]), (&[0], &[4]), (&[0, 1], &[4]), (&[0, 1], &[4, 6]), (&[0, 1, 2], &[4, 6])] {
+            see(&mut t, c, y);
+        }
+        assert_eq!(t.next(), "game over");
+        let mut t = Tracker::default();
+        t.read(frames(&board(&[0, 1, 5, 6, 7], &[2, 3, 4, 8]), |_, o| Some(o as i32)));
+        assert_eq!(t.next(), "game over");
+    }
+
+    /// Every board with the player to move, entered without knowing the owners.
+    #[test]
+    fn unsure_advice_never_loses() {
+        let mut shown = 0;
+        for code in 0..3u32.pow(9) {
+            let b: Board = std::array::from_fn(|i| [None, Some(Computer), Some(You)][(code / 3u32.pow(i as u32) % 3) as usize]);
+            let count = |w| b.iter().filter(|&&o| o == Some(w)).count();
+            if count(Computer) != count(You) + 1 || count(You) == 4 || won(&b, You) || won(&b, Computer) {
+                continue;
+            }
+            for maps in [false, true] {
+                let mut t = Tracker::default();
+                t.read(frames(&b, |i, o| Some(if maps { o as i32 } else { i as i32 })));
+                assert_safe(&t);
+                assert!(t.advice().is_some() || !maps, "{b:?}");
+                shown += usize::from(t.advice().is_some() && !maps);
+            }
+        }
+        assert!(shown > 0);
     }
 
     #[test]
@@ -504,7 +655,7 @@ mod tests {
                 for hit in [at(-7, 70, 0), at(-8, 70, 0)] {
                     t.game.clicked = None;
                     t.clicked(hit);
-                    assert_eq!(t.game.clicked, Some(0));
+                    assert_eq!(t.game.clicked.map(|c| c.0), Some(0));
                 }
             }
         }
