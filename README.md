@@ -71,15 +71,19 @@ The mod has built-in prices too. The newer of the two is used.
 
 - The map checks (white, green and red) are worked out by the mod, because a mod cannot read the
   real map picture. One may be missing, and in a big room you must have walked through it.
-- Wrong-click blocking on the normal terminal window may not catch every wrong tap on a touch screen.
-  The custom screen ("Terminal look: Custom") does. On that screen, Rubix only takes forward taps.
+- Wrong-click blocking on the normal terminal window also works by finger and with the MOUSE button.
+  With the MOUSE button the game does not say which button was pressed, so in the colour terminal
+  (Rubix) only panes that are already right are blocked. A blocked tap may leave the pane on your
+  pointer until the server next updates the window. The mod keeps blocking while it is there.
+- The custom screen ("Terminal look: Custom") is the mod's own screen over the terminal. One tap sends
+  at most one click, and Rubix only takes forward taps. Escape (back) closes the terminal.
 
 ## Where the saga stands
 
-**Version 0.9.6.** Most features up to 0.8.1 have been tested on a phone.
+**Version 0.9.7.** Most features up to 0.8.1 have been tested on a phone.
 A first play test of 0.9.0 found that the map showed the whole dungeon without its doors, the first
 quiz question was not solved and shot Creeper Beams seemed to stay. The 0.9.1 fixes for these, and
-the rest of the 0.9.0, 0.9.2, 0.9.3, 0.9.4, 0.9.5 and 0.9.6 additions, are **not yet play-tested**.
+the rest of the 0.9.0, 0.9.2, 0.9.3, 0.9.4, 0.9.5, 0.9.6 and 0.9.7 additions, are **not yet play-tested**.
 If something looks wrong, stand in that room, type `/odin room` and send the reply.
 
 See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md).

@@ -2,6 +2,20 @@
 
 Newest first.
 
+## 0.9.7
+
+not yet play-tested. Fixes:
+
+- In 0.9.6, wrong-click blocking and "Terminal look: Custom" did not work at all. The mod took every
+  terminal for one with an item on the pointer, so nothing was blocked and the custom screen did not
+  show.
+- In 0.9.6 they could also not hear fingers or the MOUSE button on a chest screen. The custom screen
+  is now the mod's own screen over the terminal, and blocking on the normal window stops the click
+  before it is sent.
+- On the custom screen, Escape (back) closes the terminal with one press.
+- `/odin where` has a line about terminals: the look, whether the custom screen is up and if not why,
+  and the clicks sent and blocked since you last asked.
+
 ## 0.9.6
 
 not yet play-tested. New:

@@ -3,8 +3,20 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.6 (all tests pass, builds against the real SDK).
-Nothing in 0.9.5 or 0.9.6 has been tried on a phone yet.
+Current build: 0.9.7 (all tests pass, builds against the real SDK).
+Nothing in 0.9.5, 0.9.6 or 0.9.7 has been tried on a phone yet.
+
+## Next: test 0.9.7 on the phone
+After each try, `/odin where` says what the mod did.
+- [ ] Custom look shows on every terminal, and comes back after each click without the window flashing (0.9.7, needs testing)
+- [ ] Custom look: taps work with the MOUSE button on and off; one tap is one click (0.9.7, needs testing)
+- [ ] Custom look: back closes the terminal with one press and it stays closed (0.9.7, needs testing)
+- [ ] Custom look: the HUD shows as before, and `/odin` works right after a terminal (0.9.7, needs testing)
+- [ ] Custom look: dying, warping or finishing while a terminal is open leaves no screen behind (0.9.7, needs testing)
+- [ ] Normal window, MOUSE on: a wrong tap is blocked and a right one passes, in each terminal (0.9.7, needs testing)
+- [ ] After a blocked tap: what hangs on the pointer, and whether the next right tap counts (0.9.7, needs testing)
+- [ ] Normal window, MOUSE off: pick and place taps still block wrong slots (0.9.7, needs testing)
+- [ ] Arrow Align and Simon Says blocking by finger, MOUSE on and off (0.9.7, needs testing)
 
 ## Next: test 0.9.6 on the phone
 - [ ] Opening menus and standing near chests: no lag spike (0.9.6, needs testing)
@@ -13,7 +25,6 @@ Nothing in 0.9.5 or 0.9.6 has been tried on a phone yet.
 - [ ] Hide dying mobs (0.9.6, needs testing)
 - [ ] Map checks (white, green, red), `?` rooms and doors (0.9.6, needs testing)
 - [ ] Marker look: style and colours on the World tab (0.9.6, needs testing)
-- [ ] Wrong terminal taps are blocked, on the normal window and on the custom screen (0.9.6, needs testing)
 - [ ] Arrow Align and Simon Says, with and without sneaking (0.9.6, needs testing)
 - [ ] Tic Tac Toe and Ice Path (0.9.6, needs testing)
 - [ ] M7 dragons: the line to the dragon and the best times (needs testing)

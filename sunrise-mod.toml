@@ -1,6 +1,6 @@
 id = "odin_port"
 name = "Odin Port"
-version = "0.9.6"
+version = "0.9.7"
 description = "Client-side Hypixel SkyBlock HUD, ported from Odin."
 authors = ["notKRISHNA007"]
 side = "client"

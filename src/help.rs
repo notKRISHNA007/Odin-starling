@@ -85,7 +85,7 @@ const HELP: &[(&str, &str)] = &[
     ("aim", "Where to aim at Sharp Shooter to hit two targets."),
     ("inactive", "Boxes on F7 terminals, devices and levers not done."),
     ("term-gui", "F7 terminals as big squares. A wrong square does nothing, by touch too."),
-    ("block-terms", "Drops wrong terminal taps and too-early last ones. Touch may miss some."),
+    ("block-terms", "Drops wrong terminal taps and too-early last ones, by finger and MOUSE too."),
     ("block-align", "Drops a click on an arrow that is already right. Sneak to click anyway."),
     ("block-simon", "Drops a press on the wrong Simon Says button. Sneak to press anyway."),
     ("block-start", "Drops start button presses past the limit in round one. Sneak to press anyway."),
