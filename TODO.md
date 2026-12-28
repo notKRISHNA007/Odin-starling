@@ -3,8 +3,17 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.7 (all tests pass, builds against the real SDK).
+Current build: 0.9.8 (see "Check on the phone in 0.9.8" and "Fix in 0.9.8").
 0.9.7 was tested on a phone on 28 December 2026. The lists below are for checking single features.
+
+## Check on the phone in 0.9.8
+- [ ] Water Board: a whole run, a failed run ("WATER OFF", then a new plan), and a sneaking tap ("STOP SNEAKING") (0.9.8, needs testing)
+- [ ] Boulder: a step goes when the box moves (0.9.8, needs testing)
+- [ ] Tic Tac Toe: advice goes on after a lost tap or a teammate's move (0.9.8, needs testing)
+- [ ] Ice Fill: each floor shows as soon as it is known (0.9.8, needs testing)
+- [ ] Team box: the place left of the crosshair, with five players, off the hearts and hotbar (0.9.8, needs testing)
+- [ ] Secret boxes on chests: they stay until opened, and a locked chest's box comes back (0.9.8, needs testing)
+- [ ] Boss timers with lag: they follow the server's time (0.9.8, needs testing)
 
 ## Next: test 0.9.7 on the phone
 After each try, `/odin where` says what the mod did.
@@ -102,8 +111,8 @@ room, type `/odin room` and send the reply.
 - [ ] Secret waypoints: click a secret, `/odin secret add chest`, and check it is there next run
 
 ## Fix in 0.9.8
-- [ ] Water Board solver does not work (0.9.7 phone test). Cause not known yet. Needed: what it shows or does wrong, a screenshot of the board, and the reply to `/odin room` in that room, with "Faster Water Board" on or off
-- [ ] The Team box (off by default) covers the hearts and part of the hotbar with five players in it. Until then, move it with Edit HUD. Just raising it puts it under the boss timers, so it needs a new place or has to grow upwards; boxes left at the old place must move too
+- [x] Water Board solver does not work (0.9.7 phone test). Rebuilt in 0.9.8 to follow the levers and gates; in the code, needs testing. Old cause not known: Cause not known yet. Needed: what it shows or does wrong, a screenshot of the board, and the reply to `/odin room` in that room, with "Faster Water Board" on or off
+- [x] The Team box (off by default) covers the hearts and part of the hotbar with five players in it. Until then, move it with Edit HUD. Just raising it puts it under the boss timers, so it needs a new place or has to grow upwards; boxes left at the old place must move too. Now in a new place left of the crosshair (0.9.8, needs testing)
 - [x] "Room Cleared!" was red: now white, and "Room Complete!" green (in the code, not in the 0.9.7 file; needs testing)
 
 ## Before the submission to Starling
