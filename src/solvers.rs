@@ -64,6 +64,8 @@ pub struct Solvers {
     livid_body: Option<EntityRef>,
     /// Three Weirdos chests and whether each holds the reward.
     chests: Vec<(Pos, bool)>,
+    /// NPCs heard whose chest is not found yet.
+    unplaced: Vec<(String, bool)>,
     answers: Vec<String>,
     /// The current question as seen in chat, known or not.
     question: Option<String>,
@@ -389,18 +391,19 @@ impl Solvers {
             return;
         }
         self.quiz_marks.clear();
-        self.blazes.clear();
         self.livid_body = None;
+        self.find_chests(host);
+        let room = self.room.map(|r| r.0);
+        let blaze = self.config.blaze || self.count_blazes;
+        self.keep_blazes(clearing && blaze && room.is_none_or(|r| r.ends_with(" Blaze")));
         if clearing {
-            let room = self.room.map(|r| r.0);
-            let blaze = self.config.blaze || self.count_blazes;
             if let Some(reach) = tag_reach(room, !self.answers.is_empty(), blaze) {
                 for (entity, name) in around(host, level, at, reach, true) {
                     if option(&name).is_some_and(|(_, text)| self.right(text)) {
                         self.quiz_marks.extend(entity.position(host));
                     }
                     if let Some(hp) = blaze_health(&name).filter(|_| !self.dead.contains(&entity.id()) && !shot(host, entity)) {
-                        self.blazes.push((hp, entity));
+                        self.add_blaze(hp, entity);
                     }
                 }
                 self.blazes.sort_by_key(|b| b.0);
@@ -412,6 +415,61 @@ impl Solvers {
                 self.livid_body = around(host, level, at, 40.0, false).into_iter().find(|e| e.1 == wanted).map(|e| e.0);
             }
         }
+    }
+
+    /// Outside the blaze room the list is forgotten. Inside, a blaze stays
+    /// until its tag unloads or it dies, also beyond the reach of a scan.
+    fn keep_blazes(&mut self, keep: bool) {
+        if !keep {
+            self.blazes.clear();
+        }
+    }
+
+    fn add_blaze(&mut self, hp: u64, tag: EntityRef) {
+        self.blazes.retain(|b| b.1.id() != tag.id());
+        self.blazes.push((hp, tag));
+    }
+
+    /// Marks the chests of the NPCs heard so far. An NPC or chest that is not
+    /// loaded yet is tried again.
+    fn find_chests(&mut self, host: &dyn ClientHost) {
+        if self.unplaced.is_empty() {
+            return;
+        }
+        let Some((at, level)) = here(host) else { return };
+        let stands = around(host, level, at, 16.0, true);
+        self.place_chests(
+            |npc| stands.iter().find(|e| e.1 == npc)?.0.position(host),
+            |pos| level.block_state(host, pos).is_some_and(|s| id_of(host, s).ends_with("chest")),
+        );
+    }
+
+    fn place_chests(&mut self, npc_at: impl Fn(&str) -> Option<[f64; 3]>, chest: impl Fn(Pos) -> bool) {
+        // Odin's side first: one block along the room's x from the NPC.
+        let odin = self.room.filter(|r| r.0 == "Three Weirdos").map(|(_, f)| {
+            let [a, b] = [f.real([0, 0, 0]), f.real([1, 0, 0])];
+            [b[0] - a[0], b[2] - a[2]]
+        });
+        let chests = &mut self.chests;
+        self.unplaced.retain(|(npc, right)| {
+            let Some(p) = npc_at(npc) else { return true };
+            let [x, z] = [p[0].floor() as i32, p[2].floor() as i32];
+            let sides = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]];
+            let found = odin.into_iter().chain(sides).map(|[dx, dz]| [x + dx, 69, z + dz]).find(|&pos| chest(pos));
+            let Some(pos) = found else { return true };
+            chests.retain(|c| c.0 != pos);
+            chests.push((pos, *right));
+            false
+        });
+    }
+
+    /// Notes what a Three Weirdos NPC said.
+    fn heard_weirdo(&mut self, message: &str) -> bool {
+        let weirdos = self.room.is_none_or(|r| r.0 == "Three Weirdos");
+        let Some((npc, right)) = weirdo(message).filter(|_| weirdos) else { return false };
+        self.unplaced.retain(|u| u.0 != npc);
+        self.unplaced.push((npc.to_string(), right));
+        true
     }
 
     /// Countdowns for the boss timer box.
@@ -460,20 +518,8 @@ impl Solvers {
                 self.sharp.chat(message, &own, at);
             }
         }
-        let weirdos = self.room.is_none_or(|r| r.0 == "Three Weirdos");
-        if let Some((npc, right)) = weirdo(message).filter(|_| weirdos) {
-            let Some((at, level)) = here(host) else { return None };
-            let Some(stand) = around(host, level, at, 16.0, true).into_iter().find(|e| e.1 == npc) else { return None };
-            let Some(p) = stand.0.position(host) else { return None };
-            let [x, z] = [p[0].floor() as i32, p[2].floor() as i32];
-            for [dx, dz] in [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]] {
-                let pos = [x + dx, 69, z + dz];
-                if level.block_state(host, pos).is_some_and(|s| id_of(host, s).ends_with("chest")) {
-                    self.chests.retain(|c| c.0 != pos);
-                    self.chests.push((pos, right));
-                    break;
-                }
-            }
+        if self.heard_weirdo(message) {
+            self.find_chests(host);
         }
         self.countdowns(message, Instant::now());
         self.quiz(message, Instant::now())
@@ -781,6 +827,91 @@ mod tests {
         assert!(!simon.allows(START, false, Some(4)));
         simon.later = true;
         assert!(simon.allows(START, false, Some(4)));
+    }
+
+    #[test]
+    fn whole_quiz_as_it_comes_in_chat() {
+        const O: &str = "[STATUE] Oruo the Omniscient: ";
+        let year = known("What SkyBlock year is it?").unwrap().remove(0);
+        let ask = |number: u8, question: &str, right: &str| {
+            [
+                format!("                                Question #{number}"),
+                format!("          {question}"),
+                "     ⓐ Wrong one".into(),
+                format!("     ⓑ {right}"),
+                "     ⓒ Wrong two".into(),
+            ]
+        };
+        let intro = [
+            "I am Oruo the Omniscient. I have lived many lives. I have learned all there is to know.",
+            "Though I sit stationary in this prison that is The Catacombs, my knowledge knows no bounds.",
+            "Prove your knowledge by answering 3 questions and I shall reward you in ways that transcend time!",
+            "Answer incorrectly, and your moment of ineptitude will live on for generations.",
+        ];
+        let rounds = [
+            ask(1, "What is the status of The Watcher?", "Stalker"),
+            ask(2, "How many unique minions are there?", "69 Minions"),
+            ask(3, "What SkyBlock year is it?", &year),
+        ];
+        // The first round before and after the room is known, line by line and in one burst.
+        for room in [None, Some(("Quiz", Frame { rotation: crate::scan::Rotation::South, clay: [0, 0] }))] {
+            for burst in [false, true] {
+                let mut s = Solvers::default();
+                for attempt in 0..2 {
+                    for line in intro {
+                        assert_eq!(s.quiz(&format!("{O}{line}"), Instant::now()), None);
+                    }
+                    s.room = room;
+                    for (n, round) in rounds.iter().enumerate() {
+                        let alerts: Vec<String> = if burst {
+                            s.quiz(&round.join("\n"), Instant::now()).into_iter().collect()
+                        } else {
+                            round.iter().filter_map(|l| s.quiz(l, Instant::now())).collect()
+                        };
+                        assert_eq!(alerts.len(), 1, "attempt {attempt} question {}", n + 1);
+                        assert_eq!(s.correct, Some(1));
+                        // The first try fails on question 2 and starts over.
+                        if attempt == 0 && n == 1 {
+                            s.quiz(&format!("{O}Steve chose the wrong answer! I shall never forget this moment of misrememberance."), Instant::now());
+                            break;
+                        }
+                        let said = if n == 2 { "the final question".into() } else { format!("Question #{}", n + 1) };
+                        s.quiz(&format!("{O}Steve answered {said} correctly!"), Instant::now());
+                        assert_eq!(s.correct, None);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn weirdo_waits_for_its_npc_and_takes_odins_side() {
+        let mut s = Solvers::default();
+        assert!(s.heard_weirdo("[NPC] Baxter: The reward is not in my chest!"));
+        let chests = |p: Pos| p == [-99, 69, -100] || p == [-101, 69, -100];
+        s.place_chests(|_| None, chests);
+        assert!(s.chests.is_empty());
+        s.place_chests(|_| Some([-99.5, 69.0, -99.5]), |_| false);
+        assert!(s.chests.is_empty());
+        // Turned half round, the room's x points to the world's west.
+        s.room = Some(("Three Weirdos", Frame { rotation: crate::scan::Rotation::North, clay: [0, 0] }));
+        s.place_chests(|_| Some([-99.5, 69.0, -99.5]), chests);
+        assert_eq!(s.chests, [([-101, 69, -100], true)]);
+        assert!(s.unplaced.is_empty());
+    }
+
+    #[test]
+    fn blaze_beyond_a_later_scan_is_not_forgotten() {
+        let mut s = Solvers::default();
+        let tag = |id| EntityRef::new(mod_api::WorldEpoch::new(1), id);
+        s.add_blaze(100, tag(2));
+        s.add_blaze(200, tag(4));
+        // The next scan reaches only one of them.
+        s.keep_blazes(true);
+        s.add_blaze(100, tag(2));
+        assert_eq!(s.blazes.len(), 2);
+        s.keep_blazes(false);
+        assert!(s.blazes.is_empty());
     }
 
     #[test]

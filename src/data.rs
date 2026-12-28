@@ -63,7 +63,7 @@ pub const ROOMS: &[RoomDef] = &[
     RoomDef { name: "Hall", kind: "NORMAL", shape: "1x1", secrets: 0, cores: &[-442394410] },
     RoomDef { name: "Hallway", kind: "NORMAL", shape: "1x4", secrets: 3, cores: &[-1326659171, 1051405699, -1454277723, 1020848351] },
     RoomDef { name: "Higher Blaze", kind: "PUZZLE", shape: "1x1", secrets: 1, cores: &[-1752027278, -1477567187] },
-    RoomDef { name: "Ice Fill", kind: "PUZZLE", shape: "1x1", secrets: 0, cores: &[1140917779, 72131612, -1936614296] },
+    RoomDef { name: "Ice Fill", kind: "PUZZLE", shape: "1x1", secrets: 0, cores: &[1140917779, -1871216735, 72131612, -1936614296, 1408903757, 1631109472] },
     RoomDef { name: "Ice Path", kind: "PUZZLE", shape: "1x1", secrets: 0, cores: &[-145184586] },
     RoomDef { name: "Jumping Skulls", kind: "NORMAL", shape: "1x1", secrets: 1, cores: &[205151025] },
     RoomDef { name: "King Midas", kind: "CHAMPION", shape: "1x1", secrets: 0, cores: &[-1916395486] },
