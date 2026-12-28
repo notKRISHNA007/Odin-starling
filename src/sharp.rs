@@ -135,7 +135,6 @@ mod tests {
         let mut s = one_hit();
         // The last block goes out and the next one is long in coming.
         s.went_out(B);
-        std::thread::sleep(std::time::Duration::from_millis(2100));
         assert_eq!((s.marked.as_slice(), s.target), (&[A, B][..], None));
         // The device starts over: a block lit again is open again.
         s.lit(A);
