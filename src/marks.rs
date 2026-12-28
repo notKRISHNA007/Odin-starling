@@ -76,8 +76,7 @@ impl Marks {
     }
 
     /// A flower pot appeared during the floor 6 fight.
-    pub fn pot(&mut self, at: [i32; 3], floor: &str) {
-        let now = Instant::now();
+    pub fn pot(&mut self, at: [i32; 3], floor: &str, now: Instant) {
         self.pots.retain(|p| p.1 > now);
         if self.pots.iter().all(|p| p.0 != at) {
             let secs = if floor == "M6" { 12 } else { 15 };

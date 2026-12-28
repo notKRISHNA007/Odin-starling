@@ -147,11 +147,30 @@ impl Tps {
         }
     }
 
+    /// `now` in server time: less what the server has fallen behind. It runs
+    /// with this clock for at most a second past the last packet, then stands
+    /// until the next. Without packets, or once they stop, it is just `now`.
+    pub fn server(&self, now: Instant) -> Instant {
+        let (Some(first), Some(last)) = (self.first, self.last) else { return now };
+        let since = now.saturating_duration_since(last);
+        if self.packets == 0 || since > Duration::from_secs(10) {
+            return now;
+        }
+        let run = Duration::from_secs(self.packets.into()) + since.min(Duration::from_secs(1));
+        let lost = now.saturating_duration_since(first).saturating_sub(run);
+        now.checked_sub(lost).unwrap_or(now)
+    }
+
     pub fn packet(&mut self, now: Instant) {
         if self.first.is_none() {
             self.first = Some(now);
         } else {
             self.packets += 1;
+        }
+        // An extra packet must not leave credit that would hide later lag.
+        let ran = Duration::from_secs(self.packets.into());
+        if self.first.is_some_and(|first| now.saturating_duration_since(first) + Duration::from_millis(500) < ran) {
+            self.first = now.checked_sub(ran).or(self.first);
         }
         if let Some(last) = self.last.replace(now) {
             self.gaps[self.next] = now.saturating_duration_since(last);
@@ -203,6 +222,57 @@ mod tests {
         t.packet(at(0));
         t.packet(at(0));
         assert_eq!(t.read(at(0)), Some(20.0));
+    }
+
+    /// Packets at these milliseconds, and server time as milliseconds.
+    fn clock(packets: &[u64]) -> (Tps, Instant) {
+        let start = Instant::now() + Duration::from_secs(100);
+        let mut t = Tps::default();
+        for &ms in packets {
+            t.packet(start + Duration::from_millis(ms));
+        }
+        (t, start)
+    }
+
+    fn server_ms(t: &Tps, start: Instant, ms: u64) -> u128 {
+        t.server(start + Duration::from_millis(ms)).duration_since(start).as_millis()
+    }
+
+    #[test]
+    fn server_time() {
+        // No packets, or one, is this clock.
+        for packets in [&[][..], &[0]] {
+            let (t, start) = clock(packets);
+            assert_eq!(server_ms(&t, start, 4000), 4000);
+        }
+        // A steady server is real time.
+        let (t, start) = clock(&[0, 1000, 2000]);
+        assert_eq!(server_ms(&t, start, 2500), 2500);
+        // 15 TPS: a packet every 4/3 s.
+        let ms: Vec<u64> = (0..=23).map(|i| i * 4000 / 3).collect();
+        let (t, start) = clock(&ms[..23]);
+        assert!((22_300..=23_000).contains(&server_ms(&t, start, 30_000)));
+        // A freeze stands still after a second, and never goes back.
+        let (mut t, start) = clock(&[0, 1000, 2000]);
+        assert_eq!(server_ms(&t, start, 3000), 3000);
+        assert_eq!(server_ms(&t, start, 6000), 3000);
+        t.packet(start + Duration::from_millis(6000));
+        assert_eq!(server_ms(&t, start, 6000), 3000);
+        assert_eq!(t.lost(), 3.0);
+        // A server that stopped sending them.
+        assert_eq!(server_ms(&t, start, 17_000), 17_000);
+    }
+
+    #[test]
+    fn server_time_jitter_and_extra_packet() {
+        let ms: Vec<u64> = (0..=40).map(|i| i * 1000 - if i % 2 == 1 { 200 } else { 0 }).collect();
+        let (t, start) = clock(&ms);
+        assert_eq!(server_ms(&t, start, 40_500), 40_500);
+        assert_eq!(t.lost(), 0.0);
+        // One packet too many, then 3 s of lag: all of it still counts.
+        let (t, start) = clock(&[0, 100, 1100, 2100, 6100]);
+        assert_eq!(t.lost(), 3.0);
+        assert_eq!(server_ms(&t, start, 6100), 3100);
     }
 
     #[test]
