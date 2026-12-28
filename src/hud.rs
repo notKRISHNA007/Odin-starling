@@ -81,7 +81,7 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
         // Out of the way while a run is on.
         "ktracker" if loc.island == Island::CrimsonIsle
             || (loc.island == Island::Kuudra && !matches!(d.kuudra.phase, 1..=3)) => d.tracker.to_vec(),
-        "area" => {
+        "area" if loc.island != Island::Unknown => {
             let kind = if loc.island.is_mining() { " (mining)" } else { "" };
             pair("Area", format!("{}{kind}", loc.island.name()))
         }
@@ -169,20 +169,29 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
             } else {
                 String::new()
             };
-            let mut lines = vec![
-                vec![("Score ".into(), ACCENT), (score.to_string(), color)],
-                vec![
-                    ("Crypts ".into(), ACCENT),
-                    (format!("{}  ", dg.crypts.min(5)), WHITE),
-                    ("Deaths ".into(), ACCENT),
-                    (dg.deaths.to_string(), WHITE),
-                ],
-                vec![(format!("{mimic}P{} Bats {}", mark(dg.prince), dg.bats.len()), GRAY)],
-            ];
+            let mut lines = vec![vec![("Score ".into(), ACCENT), (score.to_string(), color)]];
+            let total = dg.total_secrets();
+            if total > 0 {
+                let secrets = format!("{}/{} of {total}", dg.secrets, dg.needed_secrets());
+                lines.push(vec![("Secrets ".into(), ACCENT), (secrets, WHITE)]);
+            }
             if !d.room_box {
                 let secrets = d.room.map_or("-".into(), |(found, max)| format!("{found}/{max}"));
-                lines.insert(1, vec![("Room secrets ".into(), ACCENT), (secrets, WHITE)]);
+                lines.push(vec![("Room secrets ".into(), ACCENT), (secrets, WHITE)]);
             }
+            let crypts = dg.crypts.min(5);
+            let crypts_color = match crypts {
+                5.. => 0xFF55FF55,
+                3.. => 0xFFFFFF55,
+                _ => 0xFFFF5555,
+            };
+            lines.push(vec![
+                ("Crypts ".into(), ACCENT),
+                (format!("{crypts}/5  "), crypts_color),
+                ("Deaths ".into(), ACCENT),
+                (dg.deaths.to_string(), WHITE),
+            ]);
+            lines.push(vec![(format!("{mimic}P{} Bats {}", mark(dg.prince), dg.bats.len()), GRAY)]);
             lines
         }
         "breaker" => d.gear.breaker.filter(|(left, most)| left != most).map_or(Vec::new(), |(left, most)| {
@@ -209,7 +218,13 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
                 let (puzzle, by) = if p.by.is_empty() {
                     (p.name.as_str(), String::new())
                 } else {
-                    let first = p.name.split(' ').next().unwrap_or_default();
+                    // Two puzzles start with "Ice"; "Higher" says little.
+                    let first = match p.name.as_str() {
+                        "Ice Fill" => "Fill",
+                        "Ice Path" => "Path",
+                        "Higher Or Lower" => "Blaze",
+                        name => name.split(' ').next().unwrap_or_default(),
+                    };
                     (first, format!(" {}", p.by.chars().take(7).collect::<String>()))
                 };
                 vec![(format!("{puzzle} "), WHITE), (p.mark.to_string(), color), (by, GRAY)]
@@ -250,5 +265,165 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
             .map(|(label, secs)| vec![(format!("{label} "), ACCENT), (format!("{secs:.2}s"), WHITE)])
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dungeon::Puzzle;
+    use crate::map;
+    use crate::ui::{self, Ui};
+    use mod_api::DrawContext;
+
+    /// The lines of one box in an F7 run.
+    fn shown(name: &str, island: Island, dungeon: &Dungeon, room_box: bool) -> Vec<Line> {
+        let location = Location { in_skyblock: true, island, ..Default::default() };
+        let data = Data {
+            location: &location,
+            stats: &Default::default(),
+            performance: &Default::default(),
+            gear: &Default::default(),
+            spring: &Default::default(),
+            splits: &Default::default(),
+            dungeon,
+            saves: &Default::default(),
+            ticks: &Default::default(),
+            warp: None,
+            gyro: None,
+            chests: None,
+            room: None,
+            alerts: &Default::default(),
+            room_box,
+            kuudra: &Default::default(),
+            tracker: &[],
+        };
+        lines(name, &data)
+    }
+
+    fn text(lines: &[Line]) -> Vec<String> {
+        lines.iter().map(|l| l.iter().map(|(t, _)| t.as_str()).collect()).collect()
+    }
+
+    fn floor(name: &str) -> Dungeon {
+        let mut d = Dungeon::default();
+        d.floor = name.into();
+        d
+    }
+
+    /// A long but real F7 state.
+    fn busy() -> Dungeon {
+        let mut d = floor("F7");
+        (d.secrets, d.secrets_percent, d.crypts, d.deaths) = (40, 66.7, 4, 10);
+        d.bats = vec!["a".into(), "b".into()];
+        d
+    }
+
+    #[test]
+    fn score_box_counts_secrets_and_crypts() {
+        let mut d = floor("F7");
+        let score = |d: &Dungeon| shown("score", Island::Dungeon, d, true);
+        assert_eq!(text(&score(&d))[1..], ["Crypts 0/5  Deaths 0", "M✘ P✘ Bats 0"]);
+        (d.secrets, d.secrets_percent) = (12, 31.6);
+        assert_eq!(text(&score(&d))[1], "Secrets 12/38 of 38");
+        let apart = shown("score", Island::Dungeon, &d, false);
+        assert_eq!(text(&apart)[1..3], ["Secrets 12/38 of 38", "Room secrets -"]);
+        for (crypts, color) in [(2, 0xFFFF5555), (3, 0xFFFFFF55), (4, 0xFFFFFF55), (7, 0xFF55FF55)] {
+            d.crypts = crypts;
+            assert_eq!(score(&d)[2][1], (format!("{}/5  ", crypts.min(5)), color));
+        }
+        assert_eq!(score(&d)[3][0].1, GRAY);
+        d.floor = "F5".into();
+        assert_eq!(text(&score(&d))[3], "P✘ Bats 0");
+    }
+
+    #[test]
+    fn puzzle_names_stay_apart_beside_a_player() {
+        let mut d = Dungeon::default();
+        d.puzzle_count = 4;
+        for name in ["Ice Fill", "Ice Path", "Higher Or Lower", "Water Board"] {
+            d.puzzles.push(Puzzle { name: name.into(), mark: '✔', by: "Alex".into() });
+        }
+        let lines = text(&shown("puzzles", Island::Dungeon, &d, true));
+        assert_eq!(lines[1..], ["Fill ✔ Alex", "Path ✔ Alex", "Blaze ✔ Alex", "Water ✔ Alex"]);
+    }
+
+    #[test]
+    fn no_area_line_before_the_island_is_known() {
+        let d = Dungeon::default();
+        assert!(shown("area", Island::Unknown, &d, true).is_empty());
+        assert_eq!(text(&shown("area", Island::Hub, &d, true)), ["Area Hub"]);
+    }
+
+    /// Keeps the filled rectangles: every box but the map fills its own.
+    struct Panels {
+        screen: [f32; 2],
+        fills: Vec<[f32; 4]>,
+    }
+
+    impl DrawContext for Panels {
+        fn size(&self) -> [f32; 2] {
+            self.screen
+        }
+        fn fill(&mut self, rect: [f32; 4], color: u32) {
+            if color == ui::BACKDROPS[1].1 {
+                self.fills.push(rect);
+            }
+        }
+        fn text_scaled(&mut self, _: &str, _: [f32; 2], _: f32, _: u32, _: bool) {}
+        fn text_width(&self, text: &str) -> f32 {
+            text.chars().count() as f32 * 6.0
+        }
+        fn with_scissor(&mut self, _: [f32; 4], _: &mut dyn FnMut(&mut dyn DrawContext)) -> Result<(), mod_api::GuiClipRefusal> {
+            Ok(())
+        }
+    }
+
+    /// The default boxes of the clear phase, at the sizes of ui.rs's test,
+    /// with the score box as the game would fill it. On the narrower screen
+    /// its long lines reach the middle column, whose place is set in ui.rs.
+    #[test]
+    fn the_score_box_covers_no_other_box() {
+        let others = [
+            ("area", 1, 14), ("zone", 1, 23), ("floor", 1, 8), ("health", 1, 22), ("mana", 1, 18),
+            ("defense", 1, 14), ("perf", 1, 22), ("quiver", 1, 23), ("spring", 1, 11), ("splits", 4, 21),
+            ("alert", 1, 33), ("warp", 1, 9), ("gyrocd", 1, 9), ("puzzles", 6, 18), ("blessings", 3, 16),
+            ("saves", 3, 13), ("ticks", 1, 17), ("room", 1, 18),
+        ];
+        let score = shown("score", Island::Dungeon, &busy(), true);
+        assert_eq!(score.len(), 4);
+        let content: Vec<Vec<Line>> = ui::names()
+            .map(|name| match others.iter().find(|o| o.0 == name) {
+                _ if name == "score" => score.clone(),
+                Some(&(_, rows, chars)) => vec![vec![("x".repeat(chars), WHITE)]; rows],
+                None => Vec::new(),
+            })
+            .collect();
+        for screen in [[537.0, 240.0], [427.0, 240.0]] {
+            let mut ui = Ui::default();
+            let mut draw = Panels { screen, fills: Vec::new() };
+            ui.render(&mut draw, &content, Some(&map::View::default()));
+            // Leave out the thin accent bars.
+            let panels: Vec<[f32; 4]> = draw.fills.iter().copied().filter(|r| r[2] > 2.0).collect();
+            let at = ui::names().filter(|n| content[ui::names().position(|m| m == *n).unwrap()].len() > 0);
+            let names: Vec<&str> = at.collect();
+            assert_eq!(panels.len(), names.len(), "{panels:?}");
+            let s = names.iter().position(|n| *n == "score").unwrap();
+            let [x, y, w, h] = panels[s];
+            let middle = ["spring", "warp", "gyrocd", "saves", "ticks"];
+            for (i, &[x2, y2, w2, h2]) in panels.iter().enumerate().filter(|&(i, _)| i != s) {
+                if screen[0] < 537.0 && middle.contains(&names[i]) {
+                    continue;
+                }
+                let apart = x + w <= x2 || x2 + w2 <= x || y + h <= y2 || y2 + h2 <= y;
+                assert!(apart, "{screen:?}: score {:?} covers {} {:?}", panels[s], names[i], panels[i]);
+            }
+            // The longer column still ends clear of the hotbar.
+            for name in ["score", "room", "puzzles", "blessings"] {
+                let [x, y, w, h] = panels[names.iter().position(|n| *n == name).unwrap()];
+                let clear = y + h <= screen[1] - 72.0 || x >= screen[0] * 2.0 / 3.0 || x + w <= screen[0] / 3.0;
+                assert!(clear, "{screen:?}: {name} is on the hotbar {:?}", [x, y, w, h]);
+            }
+        }
     }
 }
