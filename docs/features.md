@@ -49,7 +49,7 @@ The boxes on your screen. Turn a box on to show it, and move boxes with `/odin h
 - **Chests**: unclaimed chests from the tab list, in dungeon or hub.
 - **Secrets on map**: shows on the map how many secrets you found in a room.
 - **Names on map**: puts a teammate's first letter by their dot on the map.
-- **Room clear alert**: shows "Room Cleared!" or "Room Complete!" for the room you are in. Off by default. New in 0.9.7, not yet play-tested.
+- **Room clear alert**: shows "Room Cleared!" or "Room Complete!" for the room you are in. Off by default. New in 0.9.7.
 - **Map arrow**: your marker on the map. The button shows the current arrow: Mint, White, Chevron or Beam.
 - **Paul +10**: adds Mayor Paul's +10 to the dungeon score.
 - **Terminal sim**: opens the terminal practice screen (see `/odin sim` in [commands.md](commands.md)).
@@ -101,8 +101,8 @@ Floor 7:
 - **Server lag lost**: the time the server has fallen behind, in boss timers.
 - **Shooter aim spots**: where to aim at Sharp Shooter to hit two targets.
 - **Unfinished terminals**: boxes on F7 terminals, devices and levers not done.
-- **Terminal look: Custom** (or **Overlay**): F7 terminals as big squares, drawn by the mod. One tap sends at most one click, and in Rubix only forward taps count. Escape (back) closes the terminal. Off by default. New in 0.9.7, not yet play-tested.
-- **Block wrong terminal clicks**: drops wrong terminal taps and too-early last ones, by finger and with the MOUSE button too. Off by default. Working since 0.9.7, not yet play-tested. With the MOUSE button, the game does not say which button was pressed, so in Rubix only panes that are already right are blocked. A blocked tap may leave the pane on your pointer until the server next updates the window.
+- **Terminal look: Custom** (or **Overlay**): F7 terminals as big squares, drawn by the mod. One tap sends at most one click, and in Rubix only forward taps count. Escape (back) closes the terminal. Off by default. New in 0.9.7.
+- **Block wrong terminal clicks**: drops wrong terminal taps and too-early last ones, by finger and with the MOUSE button too. Off by default. Working since 0.9.7. With the MOUSE button, the game does not say which button was pressed, so in Rubix only panes that are already right are blocked. A blocked tap may leave the pane on your pointer until the server next updates the window.
 - **Block wrong Arrow Align clicks**: drops a click on an arrow that is already right. Sneak to click anyway.
 - **Block wrong Simon Says clicks**: drops a press on the wrong button. Sneak to press anyway.
 - **Block wrong on start**: drops start button presses past the limit in round one. Sneak to press anyway.

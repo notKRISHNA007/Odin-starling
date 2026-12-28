@@ -4,7 +4,7 @@ Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
 Current build: 0.9.7 (all tests pass, builds against the real SDK).
-Nothing in 0.9.5, 0.9.6 or 0.9.7 has been tried on a phone yet.
+0.9.7 was tested on a phone on 28 December 2026. The lists below are for checking single features.
 
 ## Next: test 0.9.7 on the phone
 After each try, `/odin where` says what the mod did.

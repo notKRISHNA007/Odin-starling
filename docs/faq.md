@@ -43,11 +43,11 @@ Put your Odin pack files in the folder that holds `odin_port.txt`, then type `/o
 
 Wrong-click blocking on the normal terminal window works by finger and with the MOUSE button since 0.9.7. When the mod is not sure, it lets the tap through. With the MOUSE button, the game does not say which button was pressed, so in Rubix only panes that are already right are blocked. A blocked tap may leave the pane on your pointer until the server next updates the window.
 
-The custom screen ("Terminal look: Custom") is the mod's own screen over the terminal. One tap sends at most one click, and in Rubix only forward taps count. Escape (back) closes the terminal. Both are new in 0.9.7 and not yet play-tested.
+The custom screen ("Terminal look: Custom") is the mod's own screen over the terminal. One tap sends at most one click, and in Rubix only forward taps count. Escape (back) closes the terminal. Both are new in 0.9.7.
 
 ## Which features have been tested?
 
-Most features up to 0.8.1 have been tested on a phone. Version 0.9.0 was partly played. The 0.9.1 fixes and the rest of the 0.9.0, 0.9.2, 0.9.3, 0.9.4, 0.9.5, 0.9.6 and 0.9.7 additions are not yet play-tested. The [changelog](../CHANGELOG.md) lists what changed in each version.
+Version 0.9.7 has been tested on a phone. The [changelog](../CHANGELOG.md) lists what changed in each version.
 
 ## How do I report a bug?
 

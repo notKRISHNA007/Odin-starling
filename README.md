@@ -80,10 +80,7 @@ The mod has built-in prices too. The newer of the two is used.
 
 ## Where the saga stands
 
-**Version 0.9.7.** Most features up to 0.8.1 have been tested on a phone.
-A first play test of 0.9.0 found that the map showed the whole dungeon without its doors, the first
-quiz question was not solved and shot Creeper Beams seemed to stay. The 0.9.1 fixes for these, and
-the rest of the 0.9.0, 0.9.2, 0.9.3, 0.9.4, 0.9.5, 0.9.6 and 0.9.7 additions, are **not yet play-tested**.
+**Version 0.9.7**, tested on a phone.
 If something looks wrong, stand in that room, type `/odin room` and send the reply.
 
 See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md).

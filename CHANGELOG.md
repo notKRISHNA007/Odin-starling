@@ -8,7 +8,7 @@ Newest first.
 
 ## 0.9.7
 
-not yet play-tested. Fixes:
+Fixes:
 
 - In 0.9.6, wrong-click blocking and "Terminal look: Custom" did not work at all. The mod took every
   terminal for one with an item on the pointer, so nothing was blocked and the custom screen did not
@@ -35,7 +35,7 @@ Changed:
 
 ## 0.9.6
 
-not yet play-tested. New:
+New:
 
 - Dungeon map: a white check means the room is cleared, a green check means cleared with all secrets
   (or with none to find), and a red cross means a failed puzzle. A `?` marks rooms you have not seen.
@@ -69,7 +69,7 @@ Changed:
 
 ## 0.9.5
 
-not yet play-tested. New:
+New:
 
 - HUD: boxes stack in columns and close up when empty. Snapping, docking and Undo in the editor.
   Up to three alerts at once. New boxes for speed, effective health, overflow mana and vitality, and
@@ -109,7 +109,7 @@ Fixed:
 
 ## 0.9.4
 
-not yet play-tested. New, all display only:
+New, all display only:
 
 - Croesus menu: runs are tinted green (unopened), gold (a chest opened) or dark red (no more chests),
   and a Chests box (Dungeon tab, off by default) counts unclaimed chests, with one alert above 55.
@@ -140,20 +140,20 @@ Fixed:
 
 ## 0.9.3
 
-not yet play-tested. Spring Boots now draws a red box where you will land (World tab switch, or
+Spring Boots now draws a red box where you will land (World tab switch, or
 /odin way toggle spring-box). The performance box shows the server's TPS. New Breaker charges box
 for the Dungeon Breaker in your hotbar (Dungeon tab, off by default), hidden when full.
 
 ## 0.9.2
 
-not yet play-tested. /odin secret import now reads every .json file with "waypoint" in its name in the
+/odin secret import now reads every .json file with "waypoint" in its name in the
 config folder, so packs need no renaming, or one file by name (/odin secret import my pack.json). It
 also reads Odin's export string saved to a file. The reply counts what each file gave. Etherwarp steps
 of route packs are skipped for now. New: /odin secret clear all removes the saved points of all rooms.
 
 ## 0.9.1
 
-fixes from the first 0.9.0 play test, not yet play-tested themselves. The map shows only rooms you
+Fixes from the first 0.9.0 play test. The map shows only rooms you
 have walked into, with a grey square behind each of their doors, and now draws normal, wither and
 blood doors. Quiz: answers match despite different apostrophes, spacing or case, in either order,
 and a question nothing matches is printed in chat for you to report. Creeper Beams: a shot pair goes
