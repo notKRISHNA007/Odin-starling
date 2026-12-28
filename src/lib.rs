@@ -1697,15 +1697,6 @@ fn players_near(host: &dyn ClientHost, real: &players::Players) -> Option<usize>
     Some(count)
 }
 
-/// The row of the moving pane in the Melody terminal.
-fn melody_row(host: &dyn ClientHost) -> Option<usize> {
-    let menu = host.local_player().and_then(|p| p.container_menu(host))?;
-    (0..terminals::Kind::Melody.size()).rev().find_map(|i| {
-        let stack = menu.slot(host, i).flatten()?;
-        (stack.item().id(host)? == "minecraft:lime_stained_glass_pane").then_some(i / 9)
-    })
-}
-
 /// Marks the teammates' heads in the leap menu.
 fn mark_leap(
     host: &dyn ClientHost,
@@ -1731,27 +1722,6 @@ fn mark_leap(
         if let Some(mate) = leap::teammate(team, cache.kept(i)) {
             leap::mark(draw, found, *slot, mate);
             found += 1;
-        }
-    }
-}
-
-fn mark_terminal(
-    host: &dyn ClientHost,
-    title: &str,
-    kind: &terminals::Kind,
-    cache: &mut terminals::Cache<ItemStack>,
-    goal: &mut Option<usize>,
-    draw: &mut dyn mod_api::DrawContext,
-) {
-    let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
-    let Some(boxes) = menu.slot_boxes(host) else { return };
-    let now = (0..kind.size().min(boxes.len())).map(|i| menu.slot(host, i).flatten());
-    let slots = cache.update(title, now, |s| stack_info(host, s));
-    for (slot, color, label) in terminals::solve(kind, &slots, goal) {
-        let Some(Some([x, y, w, h])) = boxes.get(slot).copied() else { continue };
-        draw.fill([x, y, w, h], color);
-        if let Some(label) = label {
-            draw.text(&label, [x + 4.0, y + 4.0], 0xFFFFFFFF, true);
         }
     }
 }
@@ -2548,11 +2518,11 @@ impl Hooks for OdinPort {
             }
             if let Some(kind) = terminals::kind(&title) {
                 let mut s = lock(&self.state);
+                s.termui.size = event.draw.size();
                 s.term_watch(host, &title, &kind);
-                s.term_melody(host, Some(&kind));
+                s.term_melody(host, Some((&kind, &title)));
                 if s.location.island == Island::Dungeon && s.solvers.config.terminals {
-                    let State { solvers, term_cache, .. } = &mut *s;
-                    mark_terminal(host, &title, &kind, term_cache, &mut solvers.rubix, &mut *event.draw);
+                    s.mark_terminal(host, &title, &kind, &mut *event.draw);
                 }
             }
         }
