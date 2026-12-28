@@ -1,4 +1,5 @@
 //! Ports of Odin's `QuiverDisplay`, `SpringBoots` and `Ragnarock`.
+use crate::fresh::Fresh;
 use crate::text::{number, raw, strip_codes};
 use mod_api::{ClientHost, ItemStack, Tag};
 
@@ -27,6 +28,8 @@ pub struct Gear {
     pub breaker: Option<(u64, u64)>,
     /// Hotbar stacks last looked at, with the charges each one had.
     bar: [(Option<ItemStack>, Option<(u64, u64)>); 9],
+    /// The selected slot and hotbar flag the items were last read with.
+    fresh: Fresh<(u32, bool)>,
     /// The stacks last converted, so unchanged ones are not read again.
     seen: [Option<ItemStack>; 5],
 }
@@ -77,6 +80,9 @@ pub fn read(host: &dyn ClientHost, gear: &mut Gear, hotbar: bool) {
     let Some(player) = host.local_player() else { return };
     let selected = player.selected_slot(host).unwrap_or(0) as u32;
     gear.sneaking = player.entity().is_shift_key_down(host).unwrap_or(false);
+    if !gear.fresh.due((selected, hotbar)) {
+        return;
+    }
     // Copy the stacks out first: converting needs the host again.
     let stacks = player.with_inventory(host, |inv| {
         // 36 is feet, 39 head; 8 and 9 are where Hypixel shows the arrows.
@@ -84,7 +90,7 @@ pub fn read(host: &dyn ClientHost, gear: &mut Gear, hotbar: bool) {
         let bar: [u32; 9] = std::array::from_fn(|i| i as u32);
         ([selected, 36, 39, 8, 9].map(stack), hotbar.then(|| bar.map(stack)))
     });
-    let Some((stacks, bar)) = stacks else { return };
+    let Some((stacks, bar)) = stacks else { return gear.fresh.forget() };
     if let Some(bar) = bar {
         for (seen, stack) in gear.bar.iter_mut().zip(bar) {
             if seen.0 != stack {

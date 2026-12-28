@@ -13,7 +13,6 @@ mod draw;
 mod dungeon;
 mod etherwarp;
 mod extras;
-#[allow(dead_code)]
 mod fresh;
 mod gyro;
 mod helditem;
@@ -257,6 +256,9 @@ struct State {
     tracker: vesuvius::Tracker,
     /// The reward chest the tracker last read.
     reward: Option<ItemStack>,
+    /// Slot 31 of a reward chest as last read, `None` when it was empty.
+    reward_slot: Option<ItemStack>,
+    reward_fresh: fresh::Fresh<mod_api::MenuRef>,
     /// Marks of the Vesuvius list and the perk menu.
     vesuvius: croesus::Croesus,
     perks: croesus::Croesus,
@@ -1128,6 +1130,8 @@ impl State {
         self.kuudra.leave();
         self.tracker.open = None;
         self.reward = None;
+        self.reward_slot = None;
+        self.reward_fresh.forget();
         self.vesuvius.forget();
         self.perks.forget();
         self.started = None;
@@ -1351,7 +1355,10 @@ impl State {
     fn see_reward(&mut self, host: &dyn ClientHost, paid: bool) {
         let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
         // Empty while the chest is on the cursor: keep what was read.
-        let Some(stack) = menu.slot(host, 31).flatten() else { return };
+        if self.reward_fresh.due(menu) {
+            self.reward_slot = menu.slot(host, 31).flatten();
+        }
+        let Some(stack) = self.reward_slot.clone() else { return };
         let now = Instant::now();
         let fresh = self.tracker.open.as_ref().is_some_and(|o| now.duration_since(o.seen).as_secs() < 1);
         if !fresh || self.reward.as_ref() != Some(&stack) {
@@ -1703,16 +1710,21 @@ fn mark_leap(
     draw: &mut dyn mod_api::DrawContext,
 ) {
     let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
-    let Some(boxes) = menu.slot_boxes(host) else { return };
+    if cache.fresh.due((menu, draw.size())) {
+        let Some(boxes) = menu.slot_boxes(host) else { return cache.fresh.forget() };
+        // A leap menu is a small chest; its slots come before the inventory's.
+        for (i, _) in boxes.iter().take(27).enumerate().filter(|(_, slot)| slot.is_some()) {
+            cache.name(i, menu.slot(host, i).flatten(), |stack| {
+                let name = stack.custom_name(host).ok().flatten();
+                name.map_or_else(String::new, |t| text::strip_codes(&text::raw(&t)))
+            });
+        }
+        cache.boxes = boxes;
+    }
     let mut found = 0;
-    // A leap menu is a small chest; its slots come before the inventory's.
-    for (i, slot) in boxes.iter().take(27).enumerate() {
+    for (i, slot) in cache.boxes.iter().take(27).enumerate() {
         let Some(slot) = slot else { continue };
-        let name = cache.name(i, menu.slot(host, i).flatten(), |stack| {
-            let name = stack.custom_name(host).ok().flatten();
-            name.map_or_else(String::new, |t| text::strip_codes(&text::raw(&t)))
-        });
-        if let Some(mate) = leap::teammate(team, name) {
+        if let Some(mate) = leap::teammate(team, cache.kept(i)) {
             leap::mark(draw, found, *slot, mate);
             found += 1;
         }
