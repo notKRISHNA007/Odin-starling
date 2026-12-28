@@ -48,6 +48,8 @@ pub struct Dungeon {
     pub paul: bool,
     watcher_done: bool,
     blood_done: bool,
+    /// The party said Blaze is done, which the tab list may not show yet.
+    blaze_said: bool,
     /// Which of the 270 and 300 alerts have shown.
     announced: u64,
 }
@@ -75,7 +77,14 @@ impl Dungeon {
         } else if let Some(v) = field("Puzzles:") {
             let count = v.trim_matches(['(', ')']);
             self.puzzle_count = number(count).unwrap_or(self.puzzle_count);
-        } else if let Some(puzzle) = puzzle(trimmed) {
+        } else if let Some(mut puzzle) = puzzle(trimmed) {
+            // An unsolved row is older news than the party's "blaze done".
+            if self.blaze_said && blaze(&puzzle.name) {
+                match puzzle.mark {
+                    '✦' => puzzle.mark = '✔',
+                    _ => self.blaze_said = false,
+                }
+            }
             // Undiscovered puzzles all read "???" and are counted by the header.
             if puzzle.name != "???" {
                 match self.puzzles.iter_mut().find(|p| p.name == puzzle.name) {
@@ -132,6 +141,12 @@ impl Dungeon {
             "mimic killed" | "mimic slain" | "mimic dead" if matches!(self.floor_number(), 6 | 7) => self.mimic = true,
             "prince killed" | "prince slain" | "prince dead" => self.prince = true,
             "bat killed" | "bat slain" | "bat dead" => self.bat(sender),
+            "blaze done" | "blaze puzzle solved" => {
+                if let Some(p) = self.puzzles.iter_mut().find(|p| blaze(&p.name) && p.mark != '✖') {
+                    p.mark = '✔';
+                    self.blaze_said = true;
+                }
+            }
             _ => {}
         }
     }
@@ -194,10 +209,11 @@ impl Dungeon {
     }
 
     /// Secrets still needed for a 300 run.
-    #[allow(dead_code)]
     pub fn needed_secrets(&self) -> u64 {
-        let share = (40 + self.death_penalty()).saturating_sub(self.bonus()) as f64 / 40.0;
-        (self.total_secrets() as f64 * self.required_secrets() * share).ceil() as u64
+        let points = (40 + self.death_penalty()).saturating_sub(self.bonus());
+        // Whole numbers: in floats 100 * (22 / 40) rounds up to 56.
+        let percent = (self.required_secrets() * 100.0).round() as u64;
+        self.total_secrets().saturating_mul(percent).saturating_mul(points).div_ceil(4000)
     }
 
     /// Odin's score estimate, floor by floor of each part.
@@ -228,6 +244,10 @@ impl Dungeon {
             mark
         })
     }
+}
+
+fn blaze(name: &str) -> bool {
+    matches!(name, "Higher Or Lower" | "Blaze")
 }
 
 /// `Quiz: [✦]` or `Water Board: [✔] (name)`.
@@ -340,5 +360,44 @@ mod tests {
         assert_eq!(d.score(), 305);
         assert_eq!(d.score_alert(), Some(300));
         assert_eq!(d.score_alert(), None);
+    }
+
+    #[test]
+    fn needed_secrets_matches_odin() {
+        let mut d = Dungeon { floor: "F7".into(), secrets: 10, secrets_percent: 10.0, ..Default::default() };
+        assert_eq!((d.total_secrets(), d.needed_secrets()), (100, 100));
+        // 18 bonus points leave 22 of 40: exactly 55.
+        (d.crypts, d.mimic, d.prince, d.paul) = (5, true, true, true);
+        assert_eq!(d.needed_secrets(), 55);
+        d.floor = "F6".into();
+        assert_eq!(d.needed_secrets(), 47);
+        d.bats = (0..30).map(|i| i.to_string()).collect();
+        assert_eq!(d.needed_secrets(), 0);
+    }
+
+    #[test]
+    fn party_blaze_done_solves_the_listed_blaze() {
+        let mark = |d: &Dungeon| d.puzzles.iter().map(|p| p.mark).collect::<String>();
+        for said in ["blaze done", "Blaze done!", "blaze puzzle solved!"] {
+            let line = format!("Party > [VIP] Alex: {said}");
+            let mut d = Dungeon::default();
+            d.chat(&line, "Me");
+            assert!(d.puzzles.is_empty());
+            d.tab_line(" Higher Or Lower: [✦]");
+            assert_eq!(mark(&d), "✦");
+            d.chat(&line, "Me");
+            assert_eq!(mark(&d), "✔", "{said}");
+            // The tab list is read again and again before it changes.
+            d.tab_line(" Higher Or Lower: [✦]");
+            assert_eq!(mark(&d), "✔");
+            d.tab_line(" Higher Or Lower: [✖] (Sam)");
+            assert_eq!(mark(&d), "✖");
+            d.chat(&line, "Me");
+            assert_eq!(mark(&d), "✖");
+        }
+        let mut d = Dungeon::default();
+        d.puzzles.push(Puzzle { name: "Blaze".into(), mark: '✦', by: String::new() });
+        d.chat("Party > Alex: blaze done", "Me");
+        assert_eq!(mark(&d), "✔");
     }
 }
