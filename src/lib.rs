@@ -54,6 +54,7 @@ mod timers;
 mod ui;
 mod unpack;
 mod vesuvius;
+mod water;
 mod world;
 
 use location::{Island, Location, Snapshot};
@@ -925,6 +926,11 @@ impl State {
         }
     }
 
+    /// The clock the puzzles are timed by.
+    fn puzzle_time(&self) -> Instant {
+        Instant::now()
+    }
+
     /// The recognised room the player is in, once its facing is known.
     fn room(&self) -> Option<(&'static str, scan::Frame)> {
         self.scan.room().filter(|_| !self.dungeon.in_boss).and_then(|r| r.frame.map(|f| (r.def.name, f)))
@@ -945,7 +951,8 @@ impl State {
         }
         let room = self.room();
         self.solvers.room = room;
-        self.puzzles.tick(host, level, room, self.ticks.wrapping_add(7));
+        let now = self.puzzle_time();
+        self.puzzles.tick(host, level, room, self.ticks.wrapping_add(7), now);
         if let Some(turn) = entity.rotation(host) {
             self.puzzles.follow(at, turn);
         }
@@ -2165,7 +2172,8 @@ impl Hooks for OdinPort {
         if s.location.island == Island::Dungeon {
             if let Some([x, y, z]) = feet {
                 s.beams.draw(&mut *event.draw, [x, y, z]);
-                s.puzzles.draw(&mut *event.draw, [x, y + 1.62, z]);
+                let now = s.puzzle_time();
+                s.puzzles.draw(&mut *event.draw, [x, y + 1.62, z], now);
             }
             s.boss.draw(&mut *event.draw, feet.map(|[x, y, z]| [x, y + 1.62, z]));
         }
@@ -2209,7 +2217,8 @@ impl Hooks for OdinPort {
             let mut s = lock(&self.state);
             if s.location.island == Island::Dungeon {
                 let room = s.room();
-                s.puzzles.clicked(click.pos);
+                let now = s.puzzle_time();
+                s.puzzles.clicked(click.pos, now);
                 if s.dungeon.in_boss && s.dungeon.floor_number() == 7 {
                     if let Some(count) = s.solvers.simon.finished(click.pos) {
                         s.announce.simon(count, Instant::now());
@@ -2419,7 +2428,8 @@ impl Hooks for OdinPort {
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         s.solvers.block_changed(host, pos, event.old, event.new);
         if let (Some(old), Some(new)) = (event.old.block().id(host), event.new.block().id(host)) {
-            s.puzzles.block_changed(pos, old, new);
+            let now = s.puzzle_time();
+            s.puzzles.block_changed(pos, old, new, now);
         }
         if s.dungeon.in_boss {
             let short = |b: mod_api::BlockState| b.block().id(host).unwrap_or_default().trim_start_matches("minecraft:");

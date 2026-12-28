@@ -1,10 +1,11 @@
 //! Puzzles that need the room's position: Boulder, Ice Fill, Creeper Beams,
 //! Water Board and Teleport Maze. Ported from Odin. Display only.
-use crate::data::{BEAMS, BOULDER, ICE_EASY, ICE_HARD, ICE_ID, WATER, WATER_OPTIMIZED};
+use crate::data::{BEAMS, BOULDER, ICE_EASY, ICE_HARD, ICE_ID};
 use crate::draw::{self, AQUA, GOLD, GREEN, RED, WHITE};
 use crate::icepath::IcePath;
 use crate::scan::{Frame, Pos};
 use crate::tictactoe::TicTacToe;
+use crate::water::Water;
 use mod_api::{ClientHost, LevelRef, WorldDrawContext, WorldLine};
 use std::time::Instant;
 
@@ -41,58 +42,12 @@ impl Default for Config {
 /// Block id without `minecraft:`, or nothing while the chunk is not loaded.
 type Blocks<'a> = &'a dyn Fn(Pos) -> Option<String>;
 
-/// Room coordinates of the water board levers, in Odin's order.
-const LEVERS: [(&str, Pos); 7] = [
-    ("coal_block", [20, 61, 10]),
-    ("gold_block", [20, 61, 15]),
-    ("quartz_block", [20, 61, 20]),
-    ("diamond_block", [10, 61, 20]),
-    ("emerald_block", [10, 61, 15]),
-    ("hardened_clay", [10, 61, 10]),
-    ("water", [15, 60, 5]),
-];
-const WATER_LEVER: usize = 6;
-
 /// Teleport pads, four to a small room; the last two are the start and end.
 const PADS: [[i32; 2]; 30] = [
     [4, 12], [4, 6], [10, 12], [10, 6], [4, 20], [4, 14], [10, 20], [10, 14], [4, 28], [4, 22],
     [10, 28], [10, 22], [12, 28], [12, 22], [18, 28], [18, 22], [20, 28], [20, 22], [26, 28], [26, 22],
     [26, 20], [26, 14], [20, 20], [20, 14], [26, 12], [26, 6], [20, 12], [20, 6], [15, 14], [15, 12],
 ];
-
-#[derive(Default)]
-struct Water {
-    /// Times in seconds for each lever, in `LEVERS` order.
-    times: [Vec<f32>; 7],
-    clicked: [usize; 7],
-    opened: Option<Instant>,
-    found: bool,
-    /// Which solutions were loaded.
-    optimized: bool,
-}
-
-impl Water {
-    fn load(&mut self, pattern: u8, slots: &str, optimized: bool) {
-        let set = if optimized { WATER_OPTIMIZED } else { WATER };
-        let Some((.., levers)) = set.iter().find(|w| w.0 == pattern && w.1 == slots) else { return };
-        for (name, times) in levers.iter() {
-            if let Some(i) = LEVERS.iter().position(|l| l.0 == *name) {
-                self.times[i] = times.to_vec();
-            }
-        }
-        self.found = true;
-        self.optimized = optimized;
-    }
-
-    /// Clicks still to make as `(seconds, lever)`, soonest first.
-    fn remaining(&self) -> Vec<(f32, usize)> {
-        let mut out: Vec<(f32, usize)> = (0..7)
-            .flat_map(|i| self.times[i].iter().skip(self.clicked[i]).map(move |&t| (t, i)))
-            .collect();
-        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        out
-    }
-}
 
 #[derive(Default)]
 pub struct Puzzles {
@@ -174,7 +129,7 @@ impl Puzzles {
     }
 
     /// Every tick while clearing. `room` is the room the player is in.
-    pub fn tick(&mut self, host: &dyn ClientHost, level: LevelRef, room: Option<(&'static str, Frame)>, ticks: u32) {
+    pub fn tick(&mut self, host: &dyn ClientHost, level: LevelRef, room: Option<(&'static str, Frame)>, ticks: u32, now: Instant) {
         let entered = self.room != room;
         self.room = room;
         let reread = std::mem::take(&mut self.reread);
@@ -187,21 +142,24 @@ impl Puzzles {
                 _ => {}
             }
         }
+        let block = |p| {
+            let id = level.block_state(host, p)?.block().id(host)?;
+            Some(id.trim_start_matches("minecraft:").to_string())
+        };
+        // Water Board follows its levers every tick.
+        if let Some(("Water Board", frame)) = room {
+            let lever = |p| level.block_property(host, p, "powered").map(|v| v == "true");
+            let look = entered || ticks % 20 == 0;
+            self.water.tick(&block, &lever, frame, entered, look, self.config.water_opt, now);
+        }
         // Reading blocks once a second is plenty.
         if entered || reread || ticks % 20 == 0 {
-            self.read(&|p| {
-                let id = level.block_state(host, p)?.block().id(host)?;
-                Some(id.trim_start_matches("minecraft:").to_string())
-            });
+            self.read(&block);
         }
     }
 
     fn read(&mut self, block: Blocks) {
         let Some((name, frame)) = self.room else { return };
-        // A switched option is read again, unless a lever was pulled.
-        if self.water.found && self.water.optimized != self.config.water_opt && self.water.clicked == [0; 7] {
-            self.water = Water::default();
-        }
         if self.ice_opt != self.config.ice_opt {
             self.ice.clear();
             self.ice_opt = self.config.ice_opt;
@@ -220,11 +178,6 @@ impl Puzzles {
                     .map(|(i, b)| (i, frame.real([b[0], b[1], b[2]]), frame.real([b[3], b[4], b[5]])))
                     .filter(|b| lit(b.1) && lit(b.2))
                     .collect();
-            }
-            "Water Board" if !self.water.found => {
-                if let Some((pattern, slots)) = read_water(block, frame) {
-                    self.water.load(pattern, &slots, self.config.water_opt);
-                }
             }
             "Teleport Maze" if self.pads.is_empty() => {
                 self.pads = PADS.iter().map(|&[x, z]| frame.real([x, 69, z])).collect();
@@ -271,7 +224,10 @@ impl Puzzles {
     }
 
     /// A block changed. The level may not show it yet, so go by `new`.
-    pub fn block_changed(&mut self, pos: Pos, old: &str, new: &str) {
+    pub fn block_changed(&mut self, pos: Pos, old: &str, new: &str, now: Instant) {
+        if self.room.is_some_and(|r| r.0 == "Water Board") {
+            self.water.block_changed(old, new, now);
+        }
         if self.room.is_some_and(|r| r.0 == "Ice Path") {
             self.path.block_changed(pos);
         }
@@ -289,7 +245,7 @@ impl Puzzles {
     }
 
     /// The player right-clicked a block.
-    pub fn clicked(&mut self, pos: Pos) {
+    pub fn clicked(&mut self, pos: Pos, now: Instant) {
         let Some((name, frame)) = self.room else { return };
         if name == "Tic Tac Toe" {
             self.ttt.clicked(pos);
@@ -297,13 +253,8 @@ impl Puzzles {
             if let Some(list) = &mut self.boulder {
                 list.retain(|b| b.1 != pos);
             }
-        } else if name == "Water Board" && self.water.found {
-            if let Some(i) = LEVERS.iter().position(|l| frame.real(l.1) == pos) {
-                if i == WATER_LEVER {
-                    self.water.opened.get_or_insert_with(Instant::now);
-                }
-                self.water.clicked[i] += 1;
-            }
+        } else if name == "Water Board" {
+            self.water.clicked(frame, pos, now);
         }
     }
 
@@ -318,8 +269,7 @@ impl Puzzles {
             "Ice Fill" => format!("path of {} points", self.ice.len()),
             "Creeper Beams" if self.beams_done => "solved".into(),
             "Creeper Beams" => format!("{} lit pairs", self.beams.len()),
-            "Water Board" if !self.water.found => "layout not recognised (already started?)".into(),
-            "Water Board" => format!("{} clicks left", self.water.remaining().len()),
+            "Water Board" => self.water.status(),
             "Teleport Maze" => format!("{} pads used, {} possible", self.visited.len(), self.correct.len()),
             "Tic Tac Toe" => self.ttt.status(),
             "Ice Path" => self.path.status(),
@@ -327,7 +277,7 @@ impl Puzzles {
         })
     }
 
-    pub fn draw(&self, draw: &mut dyn WorldDrawContext, eye: [f64; 3]) {
+    pub fn draw(&self, draw: &mut dyn WorldDrawContext, eye: [f64; 3], now: Instant) {
         let Some((name, frame)) = self.room else { return };
         let c = self.config;
         let mut lines: Vec<WorldLine> = Vec::new();
@@ -356,24 +306,7 @@ impl Puzzles {
                     draw::line(draw::middle(a), draw::middle(b), color, &mut lines);
                 }
             }
-            "Water Board" if c.water => {
-                let steps = self.water.remaining();
-                for (n, &(time, i)) in steps.iter().enumerate() {
-                    let at = draw::middle(frame.real(LEVERS[i].1));
-                    let left = self.water.opened.map_or(time, |t| time - t.elapsed().as_secs_f32());
-                    let label = if left > 0.0 { format!("{left:.1}s") } else { "CLICK ME!".into() };
-                    // Stack the labels of one lever.
-                    let above = steps[..n].iter().filter(|s| s.1 == i).count() as f64;
-                    draw::tag_far(draw, [at[0], at[1] + 1.0 + above * 0.4, at[2]], &label);
-                    if n < 2 {
-                        let color = if n == 0 { GREEN } else { GOLD };
-                        draw::cube(frame.real(LEVERS[i].1), color, &mut lines);
-                        if n == 0 {
-                            draw::line(hand, at, color, &mut lines);
-                        }
-                    }
-                }
-            }
+            "Water Board" if c.water => self.water.draw(draw, frame, hand, &mut lines, now),
             "Teleport Maze" if c.tpmaze => {
                 for pad in &self.pads {
                     let color = match () {
@@ -419,30 +352,6 @@ fn read_ice(block: Blocks, frame: Frame, paths: &[&[&[Pos]]; 3]) -> Option<Vec<P
     Some(path)
 }
 
-/// The board pattern and which three wool gates are shut.
-fn read_water(block: Blocks, frame: Frame) -> Option<(u8, String)> {
-    let mut slots = String::new();
-    // Purple, orange, blue, green, red.
-    for (i, z) in [19, 18, 17, 16, 15].into_iter().enumerate() {
-        if !is_air(&block(frame.real([15, 56, z]))?) {
-            slots += &i.to_string();
-        }
-    }
-    let is = |p: Pos, wanted: &str| block(frame.real(p)).is_some_and(|id| id == wanted);
-    let pattern = if is([14, 77, 27], "terracotta") {
-        0
-    } else if is([16, 78, 27], "emerald_block") {
-        1
-    } else if is([14, 78, 27], "diamond_block") {
-        2
-    } else if is([14, 78, 27], "quartz_block") {
-        3
-    } else {
-        return None;
-    };
-    (slots.len() == 3).then_some((pattern, slots))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,7 +389,7 @@ mod tests {
                 let mut p = enter("Boulder", frame, &room);
                 assert_eq!(p.boulder.as_ref().map(Vec::len), Some(steps.len()), "{layout}");
                 for s in steps.iter() {
-                    p.clicked(frame.real([s[2], 65, s[3]]));
+                    p.clicked(frame.real([s[2], 65, s[3]]), Instant::now());
                 }
                 assert_eq!(p.boulder.as_deref(), Some(&[][..]));
             }
@@ -530,17 +439,7 @@ mod tests {
     #[test]
     fn optimized_routes_can_be_switched_on() {
         let frame = FRAMES[0];
-        let water = [([14, 77, 27], "terracotta"), ([15, 56, 19], "white_wool"), ([15, 56, 18], "white_wool"), ([15, 56, 17], "white_wool")];
-        let mut p = enter("Water Board", frame, &water);
-        let normal = p.water.remaining();
-        p.config.water_opt = true;
-        let world: HashMap<Pos, &str> = water.iter().map(|w| (frame.real(w.0), w.1)).collect();
-        p.read(&|at| Some(world.get(&at).copied().unwrap_or("air").to_string()));
-        assert!(p.water.optimized);
-        assert_ne!(p.water.remaining(), normal);
-        assert_eq!(WATER_OPTIMIZED.len(), WATER.len());
-        assert!(WATER_OPTIMIZED.iter().zip(WATER).all(|(a, b)| (a.0, a.1) == (b.0, b.1)));
-        // Ice: the same floors are recognised, with the other paths.
+        // The same floors are recognised, with the other paths.
         let room: Vec<(Pos, &str)> = (0..3).map(|f| (ICE_ID[f][0][1], "polished_andesite")).collect();
         let mut p = enter("Ice Fill", frame, &room);
         let easy = p.ice.clone();
@@ -576,15 +475,15 @@ mod tests {
                 .collect();
             let mut p = enter("Creeper Beams", frame, &all);
             let (_, a, b) = p.beams[0];
-            p.block_changed(b, "minecraft:sea_lantern", "minecraft:prismarine");
+            p.block_changed(b, "minecraft:sea_lantern", "minecraft:prismarine", Instant::now());
             assert_eq!(p.beams.len(), BEAMS.len() - 1);
             assert!(p.beams.iter().all(|x| x.1 != a));
-            p.block_changed(b, "minecraft:prismarine", "minecraft:sea_lantern");
+            p.block_changed(b, "minecraft:prismarine", "minecraft:sea_lantern", Instant::now());
             assert!(p.reread);
             let chest = frame.real([15, 69, 15]);
-            p.block_changed(chest, "minecraft:stone", "minecraft:chest");
+            p.block_changed(chest, "minecraft:stone", "minecraft:chest", Instant::now());
             assert!(!p.beams_done);
-            p.block_changed(chest, "minecraft:air", "minecraft:chest");
+            p.block_changed(chest, "minecraft:air", "minecraft:chest", Instant::now());
             assert!(p.beams.is_empty());
             // Lanterns still lit are not drawn again.
             p.read(&|_| Some("sea_lantern".into()));
@@ -592,30 +491,6 @@ mod tests {
             assert_eq!(p.status().as_deref(), Some("solved"));
             p.leave();
             assert!(!p.beams_done);
-        }
-    }
-
-    #[test]
-    fn every_water_board_in_every_facing() {
-        let marks = [([14, 77, 27], "terracotta"), ([16, 78, 27], "emerald_block"), ([14, 78, 27], "diamond_block"), ([14, 78, 27], "quartz_block")];
-        assert_eq!(WATER.len(), 40);
-        for frame in FRAMES {
-            for (pattern, slots, levers) in WATER {
-                let mut room = vec![marks[*pattern as usize]];
-                for c in slots.chars() {
-                    room.push(([15, 56, 19 - c.to_digit(10).unwrap() as i32], "white_wool"));
-                }
-                let mut p = enter("Water Board", frame, &room);
-                let total: usize = levers.iter().map(|l| l.1.len()).sum();
-                let steps = p.water.remaining();
-                assert_eq!(steps.len(), total, "pattern {pattern} {slots}");
-                assert!(steps.windows(2).all(|s| s[0].0 <= s[1].0));
-                for (_, lever) in steps {
-                    p.clicked(frame.real(LEVERS[lever].1));
-                }
-                assert!(p.water.remaining().is_empty());
-                assert!(p.water.opened.is_some());
-            }
         }
     }
 

@@ -1,0 +1,645 @@
+//! Water Board. Times from Odin. The levers and gates are followed as they
+//! really are: a tap is not always a pull. Display only.
+use crate::data::{WATER, WATER_OPTIMIZED};
+use crate::draw::{self, GOLD, GREEN};
+use crate::scan::{Frame, Pos};
+use mod_api::{WorldDrawContext, WorldLine};
+use std::time::{Duration, Instant};
+
+/// Room coordinates of the levers, in Odin's order.
+const LEVERS: [(&str, Pos); 7] = [
+    ("coal_block", [20, 61, 10]),
+    ("gold_block", [20, 61, 15]),
+    ("quartz_block", [20, 61, 20]),
+    ("diamond_block", [10, 61, 20]),
+    ("emerald_block", [10, 61, 15]),
+    ("hardened_clay", [10, 61, 10]),
+    ("water", [15, 60, 5]),
+];
+const WATER_LEVER: usize = 6;
+
+/// How long the water must not have moved before the board is judged.
+const CALM: Duration = Duration::from_secs(3);
+/// The same, if no water was ever seen to move, counted from the last pull.
+const BLIND: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Pull,
+    /// The last pull was a mistake or did not stick.
+    Again,
+    /// The run failed: shut the water off.
+    Stop,
+}
+
+#[derive(Clone, Copy)]
+struct Step {
+    /// Seconds after the water is let in.
+    time: f32,
+    lever: usize,
+    kind: Kind,
+    since: Instant,
+}
+
+/// Block id without `minecraft:`, or nothing while the chunk is not loaded.
+type Blocks<'a> = &'a dyn Fn(Pos) -> Option<String>;
+/// Whether the lever there is on, or nothing while the chunk is not loaded.
+type Levers<'a> = &'a dyn Fn(Pos) -> Option<bool>;
+
+#[derive(Default)]
+pub struct Water {
+    pattern: Option<u8>,
+    /// Which solutions are loaded.
+    optimized: bool,
+    /// Each lever as last seen.
+    on: [Option<bool>; 7],
+    /// Levers that are not as they were in the untouched room.
+    pulled: [bool; 7],
+    /// Pulls still to make, soonest first.
+    steps: Vec<Step>,
+    /// When the water was let in.
+    opened: Option<Instant>,
+    /// Seconds after opening at which it was shut off.
+    closed_at: Option<f32>,
+    /// The last tap on the water lever, for the exact opening time.
+    tapped: Option<Instant>,
+    /// The last change of a water block.
+    moved: Option<Instant>,
+    last_pull: Option<Instant>,
+    /// One bit per shut gate: purple, orange, blue, green, red.
+    shut: u8,
+    solved: bool,
+}
+
+impl Water {
+    /// Every tick in the room. `look` allows reading the board's pattern.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(&mut self, block: Blocks, lever: Levers, frame: Frame, entered: bool, look: bool, optimized: bool, now: Instant) {
+        if self.solved {
+            return;
+        }
+        let states = LEVERS.map(|l| lever(frame.real(l.1)));
+        let Some(pattern) = self.pattern else {
+            if !look {
+                return;
+            }
+            if let Some((pattern, shut)) = read_water(block, frame) {
+                (self.pattern, self.optimized, self.on, self.shut) = (Some(pattern), optimized, states, shut);
+                self.plan(pattern, now);
+            }
+            return;
+        };
+        // A switched option is used at once, unless a lever was pulled.
+        if self.optimized != optimized && self.pulled == [false; 7] && self.opened.is_none() {
+            self.optimized = optimized;
+            self.plan(pattern, now);
+        }
+        // Nothing is judged before it has been watched for a while.
+        if entered && self.opened.is_some() {
+            self.moved = Some(now);
+        }
+        for (i, state) in states.into_iter().enumerate() {
+            let Some(state) = state else { continue };
+            if self.on[i].replace(state).is_some_and(|old| old != state) {
+                self.flip(i, now);
+            }
+        }
+        let Some(shut) = read_gates(block, frame) else { return };
+        self.shut = shut;
+        if shut == 0 {
+            self.solved = true;
+            self.steps.clear();
+            return;
+        }
+        let calm = match self.moved {
+            Some(moved) => now.duration_since(moved) >= CALM,
+            None => self.last_pull.is_some_and(|t| now.duration_since(t) >= BLIND),
+        };
+        if self.opened.is_none() || !calm {
+            return;
+        }
+        if !self.pulled[WATER_LEVER] {
+            // The board is dry: a new run from what is really there.
+            self.plan(pattern, now);
+        } else if self.steps.is_empty() {
+            let time = self.elapsed(now);
+            self.steps.push(Step { time, lever: WATER_LEVER, kind: Kind::Stop, since: now });
+        }
+    }
+
+    fn elapsed(&self, now: Instant) -> f32 {
+        self.opened.map_or(0.0, |t| now.duration_since(t).as_secs_f32())
+    }
+
+    /// Lever `i` was really pulled, by anyone.
+    fn flip(&mut self, i: usize, now: Instant) {
+        self.pulled[i] = !self.pulled[i];
+        self.last_pull = Some(now);
+        if i == WATER_LEVER {
+            // The water is about to move: watch it again before judging.
+            self.moved = self.moved.map(|_| now);
+            if self.pulled[i] {
+                // Shut off right after opening: the run starts over.
+                if self.opened.is_none() || self.closed_at.is_some_and(|c| c <= 1.0) {
+                    let tap = self.tapped.filter(|&t| now.duration_since(t) <= Duration::from_secs(2));
+                    self.opened = Some(tap.unwrap_or(now));
+                }
+                self.closed_at = None;
+            } else {
+                self.closed_at = Some(self.elapsed(now));
+            }
+        }
+        let elapsed = self.elapsed(now);
+        let due = |time: f32| match self.opened {
+            Some(_) => time <= elapsed + 0.75,
+            None => time == 0.0,
+        };
+        match self.steps.iter().position(|s| s.lever == i) {
+            Some(n) if due(self.steps[n].time) => {
+                self.steps.remove(n);
+            }
+            _ => self.add(Step { time: elapsed, lever: i, kind: Kind::Again, since: now }),
+        }
+    }
+
+    fn add(&mut self, step: Step) {
+        let n = self.steps.partition_point(|s| s.time.total_cmp(&step.time).then(s.lever.cmp(&step.lever)).is_le());
+        self.steps.insert(n, step);
+    }
+
+    /// A new run for the gates as they are and the levers as they stand.
+    fn plan(&mut self, pattern: u8, now: Instant) {
+        let slots: String = (0..5).filter(|k| target(self.shut) & (1 << k) != 0).map(|k| char::from(b'0' + k)).collect();
+        let set = if self.optimized { WATER_OPTIMIZED } else { WATER };
+        let Some((.., levers)) = set.iter().find(|w| w.0 == pattern && w.1 == slots) else { return };
+        self.steps.clear();
+        (self.opened, self.closed_at, self.moved) = (None, None, None);
+        for (i, &(name, _)) in LEVERS.iter().enumerate() {
+            let times = levers.iter().find(|l| l.0 == name).map_or(&[][..], |l| l.1);
+            let step = |time| Step { time, lever: i, kind: Kind::Pull, since: now };
+            if i == WATER_LEVER {
+                times.iter().for_each(|&t| self.add(step(t)));
+                continue;
+            }
+            // Pulls before the water only matter as odd or even.
+            let early = times.iter().filter(|&&t| t == 0.0).count() + usize::from(self.pulled[i]);
+            if early % 2 == 1 {
+                self.add(step(0.0));
+            }
+            times.iter().filter(|&&t| t != 0.0).for_each(|&t| self.add(step(t)));
+        }
+    }
+
+    /// The player tapped a block. Only the time of it is used.
+    pub fn clicked(&mut self, frame: Frame, pos: Pos, now: Instant) {
+        if pos == frame.real(LEVERS[WATER_LEVER].1) {
+            self.tapped = Some(now);
+        }
+    }
+
+    /// A block changed; water flowing keeps its id.
+    pub fn block_changed(&mut self, old: &str, new: &str, now: Instant) {
+        if [old, new].iter().any(|id| id.trim_start_matches("minecraft:") == "water") {
+            self.moved = Some(now);
+        }
+    }
+
+    pub fn status(&self) -> String {
+        let gates = self.shut.count_ones();
+        match () {
+            () if self.pattern.is_none() => "layout not recognised (already started?)".into(),
+            () if self.solved => "solved".into(),
+            () if self.steps.is_empty() => format!("waiting for the water, {gates} gates shut"),
+            () => format!("{} pulls left, {gates} gates shut", self.steps.len()),
+        }
+    }
+
+    /// What to write over which lever, soonest first.
+    fn labels(&self, now: Instant) -> Vec<(usize, String)> {
+        if self.solved {
+            return Vec::new();
+        }
+        if self.steps.is_empty() {
+            return self.opened.map(|_| (WATER_LEVER, "WAIT".into())).into_iter().collect();
+        }
+        let first = self.steps.iter().any(|s| s.lever != WATER_LEVER && s.time == 0.0);
+        self.steps
+            .iter()
+            // A refused pull can flip back and forth; that must not flash.
+            .filter(|s| s.kind != Kind::Again || now.duration_since(s.since) >= Duration::from_millis(400))
+            .map(|s| {
+                let left = s.time - self.elapsed(now);
+                let label = match s.kind {
+                    Kind::Again => "CLICK AGAIN!".into(),
+                    Kind::Stop => "WATER OFF".into(),
+                    Kind::Pull if left > 0.0 => format!("{left:.1}s"),
+                    Kind::Pull if self.opened.is_none() && s.lever == WATER_LEVER && first => "CLICK LAST".into(),
+                    Kind::Pull => "CLICK ME!".into(),
+                };
+                (s.lever, label)
+            })
+            .collect()
+    }
+
+    pub fn draw(&self, draw: &mut dyn WorldDrawContext, frame: Frame, hand: [f64; 3], lines: &mut Vec<WorldLine>, now: Instant) {
+        let labels = self.labels(now);
+        for (n, (i, label)) in labels.iter().enumerate() {
+            let at = draw::middle(frame.real(LEVERS[*i].1));
+            // Stack the labels of one lever.
+            let above = labels[..n].iter().filter(|l| l.0 == *i).count() as f64;
+            draw::tag_far(draw, [at[0], at[1] + 1.0 + above * 0.4, at[2]], label);
+            if n < 2 && !self.steps.is_empty() {
+                let color = if n == 0 { GREEN } else { GOLD };
+                draw::cube(frame.real(LEVERS[*i].1), color, lines);
+                if n == 0 {
+                    draw::line(hand, at, color, lines);
+                }
+            }
+        }
+    }
+}
+
+/// The gates the next run is for. The water turns those over, so the three
+/// shut ones, or else three that lead to a board one more run can finish.
+fn target(shut: u8) -> u8 {
+    if shut.count_ones() == 3 {
+        return shut;
+    }
+    let threes = || (0..32u8).filter(|t| t.count_ones() == 3);
+    threes()
+        .find(|t| (shut ^ t).count_ones() == 3)
+        .or_else(|| threes().find(|t| matches!((shut ^ t).count_ones(), 2 | 4)))
+        .unwrap_or(shut)
+}
+
+fn read_gates(block: Blocks, frame: Frame) -> Option<u8> {
+    let mut shut = 0;
+    // Purple, orange, blue, green, red.
+    for (i, z) in [19, 18, 17, 16, 15].into_iter().enumerate() {
+        if !matches!(block(frame.real([15, 56, z]))?.as_str(), "air" | "cave_air" | "void_air") {
+            shut |= 1 << i;
+        }
+    }
+    Some(shut)
+}
+
+/// The board pattern and which three wool gates are shut.
+fn read_water(block: Blocks, frame: Frame) -> Option<(u8, u8)> {
+    let shut = read_gates(block, frame)?;
+    let is = |p: Pos, wanted: &str| block(frame.real(p)).is_some_and(|id| id == wanted);
+    let pattern = if is([14, 77, 27], "terracotta") {
+        0
+    } else if is([16, 78, 27], "emerald_block") {
+        1
+    } else if is([14, 78, 27], "diamond_block") {
+        2
+    } else if is([14, 78, 27], "quartz_block") {
+        3
+    } else {
+        return None;
+    };
+    (shut.count_ones() == 3).then_some((pattern, shut))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::Rotation::*;
+
+    const FRAMES: [Frame; 4] = [
+        Frame { rotation: North, clay: [-138, -138] },
+        Frame { rotation: South, clay: [-168, -168] },
+        Frame { rotation: West, clay: [-138, -168] },
+        Frame { rotation: East, clay: [-168, -138] },
+    ];
+    const MARKS: [(Pos, &str); 4] =
+        [([14, 77, 27], "terracotta"), ([16, 78, 27], "emerald_block"), ([14, 78, 27], "diamond_block"), ([14, 78, 27], "quartz_block")];
+
+    /// A room with a lever state each, gates and a clock.
+    struct Room {
+        water: Water,
+        frame: Frame,
+        pattern: u8,
+        levers: [bool; 7],
+        gates: u8,
+        optimized: bool,
+        now: Instant,
+    }
+
+    impl Room {
+        fn new(frame: Frame, pattern: u8, gates: u8, optimized: bool) -> Self {
+            let mut r = Room { water: Water::default(), frame, pattern, levers: [false; 7], gates, optimized, now: Instant::now() };
+            r.see(true);
+            r
+        }
+
+        fn see(&mut self, entered: bool) {
+            let (frame, gates, levers, mark) = (self.frame, self.gates, self.levers, MARKS[self.pattern as usize]);
+            let block = |p: Pos| {
+                let shut = (0..5).any(|k| gates & (1 << k) != 0 && p == frame.real([15, 56, 19 - k]));
+                let id = if p == frame.real(mark.0) { mark.1 } else if shut { "white_wool" } else { "air" };
+                Some(id.to_string())
+            };
+            let lever = |p: Pos| LEVERS.iter().position(|l| frame.real(l.1) == p).map(|i| levers[i]);
+            self.water.tick(&block, &lever, frame, entered, true, self.optimized, self.now);
+        }
+
+        fn wait(&mut self, secs: f32) {
+            self.now += Duration::from_secs_f32(secs);
+            self.see(false);
+        }
+
+        /// Time passes with the water moving.
+        fn flow(&mut self, secs: f32) {
+            for _ in 0..(secs / 0.5).ceil() as u32 {
+                self.water.block_changed("minecraft:water", "minecraft:water", self.now);
+                self.wait(secs / (secs / 0.5).ceil());
+            }
+        }
+
+        fn flip(&mut self, i: usize) {
+            self.levers[i] = !self.levers[i];
+            self.see(false);
+        }
+
+        fn tap(&mut self, i: usize) {
+            self.water.clicked(self.frame, self.frame.real(LEVERS[i].1), self.now);
+        }
+
+        fn pull(&mut self, i: usize) {
+            self.tap(i);
+            self.flip(i);
+        }
+
+        fn labels(&self) -> Vec<(usize, String)> {
+            self.water.labels(self.now)
+        }
+
+        fn says(&self, lever: usize, label: &str) -> bool {
+            self.labels().iter().any(|l| l.0 == lever && l.1 == label)
+        }
+
+        /// Pulls each lever when its label says so until no step is left.
+        fn follow(&mut self) {
+            for _ in 0..2000 {
+                if self.water.steps.is_empty() {
+                    return;
+                }
+                let labels = self.labels();
+                let ready = |wanted: &[&str]| labels.iter().find(|l| wanted.contains(&l.1.as_str())).map(|l| l.0);
+                match ready(&["CLICK ME!", "CLICK AGAIN!"]).or_else(|| ready(&["CLICK LAST"]).filter(|_| labels[0].1 == "CLICK LAST")) {
+                    Some(i) => self.pull(i),
+                    None if self.water.opened.is_some() => self.flow(0.1),
+                    None => self.wait(0.1),
+                }
+            }
+            panic!("steps left: {:?}", self.labels());
+        }
+
+        /// The levers stand as the table for these gates says.
+        fn assert_table(&self, gates: u8) {
+            let slots: String = (0..5).filter(|k| gates & (1 << k) != 0).map(|k| char::from(b'0' + k)).collect();
+            let set = if self.optimized { WATER_OPTIMIZED } else { WATER };
+            let (.., levers) = set.iter().find(|w| w.0 == self.pattern && w.1 == slots).unwrap();
+            for (i, l) in LEVERS.iter().enumerate() {
+                let pulls = levers.iter().find(|x| x.0 == l.0).map_or(0, |x| x.1.len());
+                assert_eq!(self.levers[i], pulls % 2 == 1, "lever {i} pattern {} {slots}", self.pattern);
+            }
+        }
+
+        /// Follows one run; the server then turns its gates over.
+        fn run(&mut self) {
+            let gates = target(self.gates);
+            self.follow();
+            self.assert_table(gates);
+            self.gates ^= gates;
+            self.see(false);
+        }
+    }
+
+    fn bits(slots: &str) -> u8 {
+        slots.bytes().fold(0, |b, c| b | 1 << (c - b'0'))
+    }
+
+    /// Pattern 0, gates purple, orange and blue: gold, quartz (twice),
+    /// diamond, clay and water at the start, emerald at 7.9 s.
+    fn first() -> Room {
+        Room::new(FRAMES[1], 0, 0b111, false)
+    }
+
+    /// Lets the water in after the other pulls of the start.
+    fn start(r: &mut Room) {
+        early(r);
+        assert!(r.says(WATER_LEVER, "CLICK ME!"));
+        r.pull(WATER_LEVER);
+    }
+
+    /// The pulls made before the water.
+    fn early(r: &mut Room) {
+        while let Some(i) = r.labels().iter().find(|l| l.0 != WATER_LEVER && l.1 == "CLICK ME!").map(|l| l.0) {
+            r.pull(i);
+        }
+    }
+
+    #[test]
+    fn every_board_both_tables_every_facing() {
+        assert_eq!(WATER.len(), 40);
+        assert!(WATER_OPTIMIZED.iter().zip(WATER).all(|(a, b)| (a.0, a.1) == (b.0, b.1)));
+        for frame in FRAMES {
+            for optimized in [false, true] {
+                for (pattern, slots, _) in WATER {
+                    let mut r = Room::new(frame, *pattern, bits(slots), optimized);
+                    assert!(r.water.pattern.is_some() && !r.water.steps.is_empty());
+                    r.run();
+                    assert!(r.water.solved, "pattern {pattern} {slots}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_option_is_used_until_a_lever_is_pulled() {
+        let mut r = first();
+        let normal = r.labels();
+        r.optimized = true;
+        r.see(false);
+        assert!(r.water.optimized);
+        assert_ne!(r.labels(), normal);
+        r.pull(r.water.steps[0].lever);
+        r.optimized = false;
+        r.see(false);
+        assert!(r.water.optimized);
+    }
+
+    #[test]
+    fn a_tap_without_a_flip_changes_nothing() {
+        let mut r = first();
+        let before = r.labels();
+        for i in 0..7 {
+            r.tap(i);
+        }
+        r.wait(1.0);
+        assert_eq!(r.labels(), before);
+        assert!(r.water.opened.is_none());
+    }
+
+    #[test]
+    fn a_double_pull_asks_to_click_again() {
+        let mut r = first();
+        r.pull(1);
+        let left = r.water.steps.len();
+        r.pull(1);
+        r.wait(0.5);
+        assert!(r.says(1, "CLICK AGAIN!"));
+        assert_eq!(r.water.steps.len(), left + 1);
+        r.run();
+        assert!(r.water.solved);
+    }
+
+    #[test]
+    fn a_refused_pull_asks_again() {
+        let mut r = first();
+        r.pull(1);
+        r.wait(0.2);
+        r.flip(1);
+        r.wait(0.5);
+        assert!(r.says(1, "CLICK AGAIN!"));
+        r.run();
+        assert!(r.water.solved);
+    }
+
+    #[test]
+    fn flip_back_flip_keeps_the_step_and_the_tap_time() {
+        let mut r = first();
+        early(&mut r);
+        let (left, tapped) = (r.water.steps.len(), r.now);
+        r.tap(WATER_LEVER);
+        r.wait(0.05);
+        for _ in 0..3 {
+            r.flip(WATER_LEVER);
+            r.wait(0.1);
+            assert!(!r.labels().iter().any(|l| l.1 == "CLICK AGAIN!"));
+        }
+        r.wait(1.0);
+        assert!(!r.labels().iter().any(|l| l.1 == "CLICK AGAIN!"));
+        assert_eq!(r.water.steps.len(), left - 1);
+        assert_eq!(r.water.opened, Some(tapped));
+    }
+
+    #[test]
+    fn a_wrong_lever_is_pulled_back() {
+        let mut r = first();
+        r.pull(0);
+        r.wait(0.5);
+        assert!(r.says(0, "CLICK AGAIN!"));
+        r.run();
+        assert!(r.water.solved);
+    }
+
+    #[test]
+    fn water_off_right_after_opening_restarts_the_clock() {
+        let mut r = first();
+        start(&mut r);
+        r.wait(0.3);
+        r.pull(WATER_LEVER);
+        r.wait(2.5);
+        let again = r.now;
+        r.pull(WATER_LEVER);
+        assert_eq!(r.water.opened, Some(again));
+        assert!(r.says(4, "7.9s"), "{:?}", r.labels());
+        r.run();
+        assert!(r.water.solved);
+    }
+
+    #[test]
+    fn a_failed_run_is_drained_and_planned_anew() {
+        let mut r = first();
+        start(&mut r);
+        r.follow();
+        // Only two gates opened.
+        r.gates = 0b100;
+        r.flow(10.0);
+        assert_eq!(r.labels(), [(WATER_LEVER, "WAIT".to_string())]);
+        r.wait(3.1);
+        assert_eq!(r.labels(), [(WATER_LEVER, "WATER OFF".to_string())]);
+        r.pull(WATER_LEVER);
+        assert_eq!(r.labels(), [(WATER_LEVER, "WAIT".to_string())]);
+        r.flow(4.0);
+        assert_eq!(r.water.status(), "waiting for the water, 1 gates shut");
+        r.wait(3.1);
+        assert!(r.water.opened.is_none() && !r.water.steps.is_empty());
+        while r.gates != 0 {
+            r.run();
+            if r.gates != 0 {
+                r.flow(1.0);
+                r.pull(WATER_LEVER);
+                r.wait(3.1);
+            }
+        }
+        assert!(r.water.solved);
+    }
+
+    #[test]
+    fn solved_stays_solved() {
+        let mut r = first();
+        r.gates = 0;
+        r.see(false);
+        assert!(r.labels().is_empty());
+        r.gates = 0b111;
+        r.pull(0);
+        r.wait(20.0);
+        assert!(r.labels().is_empty());
+        assert_eq!(r.water.status(), "solved");
+    }
+
+    #[test]
+    fn every_gate_state_ends_in_three_runs() {
+        for state in 1..32u8 {
+            let mut left = state;
+            let mut runs = 0;
+            while left != 0 {
+                assert_eq!(target(left).count_ones(), 3);
+                left ^= target(left);
+                runs += 1;
+                assert!(runs <= 3, "{state}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_teammate_pulls_without_a_tap() {
+        let mut r = first();
+        let left = r.water.steps.len();
+        r.flip(1);
+        assert_eq!(r.water.steps.len(), left - 1);
+        r.wait(1.0);
+        let now = r.now;
+        r.flip(WATER_LEVER);
+        assert_eq!(r.water.opened, Some(now));
+    }
+
+    #[test]
+    fn coming_back_in_the_middle_of_a_run() {
+        let mut r = first();
+        start(&mut r);
+        r.water.block_changed("minecraft:water", "minecraft:water", r.now);
+        let left = r.water.steps.len();
+        // A teammate makes the 7.9 s pull while we are away.
+        r.levers[4] = !r.levers[4];
+        r.now += Duration::from_secs(20);
+        r.see(true);
+        assert_eq!(r.water.steps.len(), left - 1);
+        assert!(!r.says(WATER_LEVER, "WATER OFF"));
+        r.wait(3.1);
+        assert!(r.water.opened.is_some());
+    }
+
+    #[test]
+    fn no_water_off_while_water_moves() {
+        let mut r = first();
+        start(&mut r);
+        r.follow();
+        r.flow(30.0);
+        assert_eq!(r.labels(), [(WATER_LEVER, "WAIT".to_string())]);
+    }
+}
