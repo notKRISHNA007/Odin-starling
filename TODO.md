@@ -109,11 +109,11 @@ room, type `/odin room` and send the reply.
 - [x] Docs, banner, `page.toml` and icon (A for now, B is in `art/`)
 - [x] Five preview pictures in `page/`, drawn by the mod's own code outside the game
 - [ ] One real phone screenshot: the HUD with the map during a dungeon run
-- [ ] Test the newest version on the phone
+- [x] Test the newest version on the phone (0.9.7)
 - [x] Make the repository public
 - [x] GitHub release with the `.smod` and a `v` + version tag (0.9.7)
 - [ ] For the Sunrise registry: `Cargo.lock` and the release workflow
-- [ ] Send the submission email to Starling
+- [x] Send the submission email to Starling (28 December 2026)
 
 ## Known problems
 - [ ] First quiz question not confirmed: the mod prints an unmatched question in chat
