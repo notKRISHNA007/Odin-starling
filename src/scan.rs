@@ -222,6 +222,11 @@ impl Scanner {
         self.current.map(|i| &self.rooms[i])
     }
 
+    /// Whether a block column lies in a room other than the held one.
+    pub fn elsewhere(&self, [x, _, z]: Pos) -> bool {
+        rooms::cell(f64::from(x), f64::from(z)).is_some_and(|c| self.at(c) != self.current)
+    }
+
     /// Index of the room at a map cell.
     pub fn at(&self, [x, z]: Cell) -> Option<usize> {
         self.owner[index([x, z])]
@@ -523,6 +528,9 @@ mod tests {
         s.step(at(3), &block);
         s.step([50.0, 70.0, 50.0], &block);
         assert_eq!(name(&s), Some("Quiz"));
+        // Only the cells of other rooms, or of none, are elsewhere.
+        let column = |c: i32| [center(c), 70, center(0)];
+        assert!(!s.elsewhere(column(0)) && s.elsewhere(column(1)) && s.elsewhere(column(3)));
         s.add([2, 0], room("Boulder"), 90);
         s.step(at(2), &block);
         assert_eq!(name(&s), Some("Boulder"));

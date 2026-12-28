@@ -22,6 +22,9 @@ const WATER_LEVER: usize = 6;
 const CALM: Duration = Duration::from_secs(3);
 /// The same, if no water was ever seen to move, counted from the last pull.
 const BLIND: Duration = Duration::from_secs(15);
+/// A board somebody else started is only taken over after nothing happened
+/// there for this long: a teammate may be solving it.
+const IDLE: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -72,6 +75,8 @@ pub struct Water {
     planned: u8,
     /// All five gates were seen open since coming in.
     fresh: bool,
+    /// Nobody works on the board somebody started.
+    idle: bool,
     /// The tab list has the puzzle as finished.
     done: bool,
     /// A tap would not reach the lever now.
@@ -88,15 +93,19 @@ impl Water {
         }
         let states = LEVERS.map(|l| lever(frame.real(l.1)));
         let Some(pattern) = self.pattern else {
+            if entered || self.on != states {
+                self.last_pull = Some(now);
+            }
             self.on = states;
+            let still = |since: Option<Instant>, long| since.is_none_or(|t| now.duration_since(t) >= long);
+            self.idle = !entered && (self.idle || (still(self.moved, IDLE) && still(self.last_pull, IDLE)));
             // Nobody was here before us if the gates only shut now.
             self.fresh &= !entered;
             let Some(shut) = read_gates(block, frame) else { return };
             self.shut = shut;
             self.fresh |= shut == 0;
             // Pulled levers move the marker blocks, so a started board is put back first.
-            let calm = self.moved.is_none_or(|m| now.duration_since(m) >= CALM);
-            let untouched = (self.fresh && shut.count_ones() == 3) || (states == [Some(false); 7] && calm);
+            let untouched = (self.fresh && shut.count_ones() == 3) || (states == [Some(false); 7] && still(self.moved, CALM));
             if shut != 0 && untouched {
                 if let Some(pattern) = read_pattern(block, frame) {
                     (self.pattern, self.optimized) = (Some(pattern), optimized);
@@ -236,7 +245,8 @@ impl Water {
         match () {
             () if self.solved() => "solved".into(),
             () if self.pattern.is_none() && self.shut != 0 && self.on.contains(&Some(true)) => {
-                format!("put the levers back, {gates} gates shut")
+                let what = if self.idle { "put the levers back" } else { "somebody started it" };
+                format!("{what}, {gates} gates shut")
             }
             () if self.pattern.is_none() => "layout not recognised (already started?)".into(),
             () if self.steps.is_empty() => format!("waiting for the water, {gates} gates shut"),
@@ -252,7 +262,11 @@ impl Water {
         let act = |label: &str| String::from(if self.sneaking { "STOP SNEAKING" } else { label });
         if self.pattern.is_none() {
             let on = |i: &usize| self.shut != 0 && self.on[*i] == Some(true);
-            return [WATER_LEVER, 0, 1, 2, 3, 4, 5].into_iter().filter(on).map(|i| (i, act("PUT BACK"))).collect();
+            let on: Vec<usize> = [WATER_LEVER, 0, 1, 2, 3, 4, 5].into_iter().filter(on).collect();
+            if !self.idle {
+                return on.first().map(|_| (WATER_LEVER, "WAIT".into())).into_iter().collect();
+            }
+            return on.into_iter().map(|i| (i, act("PUT BACK"))).collect();
         }
         if self.steps.is_empty() {
             return self.opened.map(|_| (WATER_LEVER, "WAIT".into())).into_iter().collect();
@@ -682,12 +696,24 @@ mod tests {
         r.water = Water::default();
         (r.levers[1], r.levers[3], r.levers[WATER_LEVER], r.gates) = (true, true, true, 0b11);
         r.see(true);
+        // Whoever started it may still be at it.
+        r.flow(20.0);
+        r.flip(2);
+        r.wait(7.0);
+        assert_eq!(r.labels(), [(WATER_LEVER, "WAIT".to_string())]);
+        assert_eq!(r.water.status(), "somebody started it, 2 gates shut");
+        r.flip(2);
+        r.wait(8.0);
         let back = |i| (i, "PUT BACK".to_string());
         assert_eq!(r.labels(), [back(WATER_LEVER), back(1), back(3)]);
         assert_eq!(r.water.status(), "put the levers back, 2 gates shut");
-        for i in [WATER_LEVER, 1, 3] {
-            r.flip(i);
-        }
+        r.flip(WATER_LEVER);
+        // Draining does not hide what is left to do.
+        r.flow(2.0);
+        assert_eq!(r.labels(), [back(1), back(3)]);
+        r.flip(1);
+        r.flip(3);
+        r.wait(3.0);
         assert!(r.water.pattern.is_some());
         while r.gates != 0 {
             r.run();
@@ -729,6 +755,7 @@ mod tests {
         // The lever shows another board's marker.
         r.pattern = 2;
         r.see(true);
+        r.wait(8.0);
         assert_eq!(r.labels(), [(1, "PUT BACK".to_string())]);
         r.pattern = 0;
         r.flip(1);

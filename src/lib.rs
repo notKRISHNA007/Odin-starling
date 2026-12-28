@@ -1063,7 +1063,9 @@ impl State {
             self.secrets.clear_all();
             return vec![prefixed("Cleared every room", "green")];
         }
-        let (Some((room, frame)), Some(here)) = (self.room(), self.here) else {
+        // The last room is still held in one not known yet: do not edit that.
+        let here = self.here.filter(|&h| !self.scan.elsewhere(h));
+        let (Some((room, frame)), Some(here)) = (self.room(), here) else {
             return vec![prefixed("This room is not recognised yet.", "red")];
         };
         let text = match word {
