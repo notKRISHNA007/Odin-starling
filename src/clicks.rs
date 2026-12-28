@@ -125,6 +125,11 @@ impl Guard {
             .fold(0, |bits, slot| bits | 1 << slot)
     }
 
+    /// What `slot` held when the pointer was last empty.
+    pub fn settled(&self, slot: usize) -> Stack {
+        self.settled.get(slot).cloned().unwrap_or_default()
+    }
+
     /// A tap on `slot` was passed on and nothing has come back yet.
     pub fn waiting(&self, slot: usize) -> bool {
         self.pending.iter().any(|p| p.slot == slot)

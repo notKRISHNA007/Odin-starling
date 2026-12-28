@@ -6,6 +6,7 @@ mod announce;
 mod beam;
 mod boss;
 mod clicks;
+mod cover;
 mod croesus;
 mod data;
 mod draw;
@@ -66,7 +67,7 @@ use mod_api::{
     RenderGuiPostEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent, ClientStoppingEvent, ClientPacketSendEvent, ClientBlockChangedEvent,
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
     ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay, ScreenClosingEvent,
-    InteractionKeyMappingTriggeredEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenRenderPreEvent, RenderFramePreEvent,
+    InteractionKeyMappingTriggeredEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, RenderFramePreEvent,
 };
 use std::path::PathBuf;
 use std::collections::HashSet;
@@ -1475,6 +1476,7 @@ impl State {
                     ),
                     "white",
                 )];
+                lines.push(prefixed(&self.termui.report(), "white"));
                 lines.extend(self.snapshot.sidebar.iter().filter_map(|line| {
                     let line = text::strip_codes(line);
                     (!line.trim().is_empty())
@@ -1552,12 +1554,6 @@ impl State {
 }
 
 /// A panic elsewhere must not disable the whole mod.
-/// The terminal a screen's title names, and the title as read.
-fn terminal_of(title: Option<&mod_api::Text>) -> Option<(terminals::Kind, String)> {
-    let title = text::strip_codes(&text::raw(title?));
-    Some((terminals::kind(&title)?, title))
-}
-
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -1591,7 +1587,8 @@ struct OdinPort {
     counting: AtomicBool,
     /// A terminal screen or a right click in the world may need judging.
     term_screen: AtomicBool,
-    term_custom: AtomicBool,
+    /// A window was opened that may be a terminal: watched each frame.
+    term_watched: AtomicBool,
     judging: AtomicBool,
     /// The held item size in percent. Kept outside the lock: the hand hook
     /// runs every frame.
@@ -1818,8 +1815,13 @@ impl Hooks for OdinPort {
         if s.open_in > 0 {
             s.open_in -= 1;
             if s.open_in == 0 {
+                // Over a terminal: go back to its window, which the menu replaces.
+                let terminal = s.termui.give_up_screen();
                 // The screen's hooks take the lock, so let go of it first.
                 drop(s);
+                if terminal {
+                    host.mod_screen_close(MOD_ID);
+                }
                 host.mod_screen_open(MOD_ID);
                 s = lock(&self.state);
             }
@@ -1856,7 +1858,6 @@ impl Hooks for OdinPort {
         self.counting.store(count, Ordering::Relaxed);
         let c = s.termui.config;
         self.term_screen.store(c.block_terms, Ordering::Relaxed);
-        self.term_custom.store(c.term_gui, Ordering::Relaxed);
         self.judging.store(c.block_align || c.block_simon || c.block_start, Ordering::Relaxed);
         s.announce.at = host
             .local_player()
@@ -2002,7 +2003,7 @@ impl Hooks for OdinPort {
             s.refresh_hud();
         }
         // Keep one hit area under each drawn button.
-        if host.mod_screen() == Some(MOD_ID) {
+        if host.mod_screen() == Some(MOD_ID) && !s.termui.covering() {
             // A resize drops the widgets, and any drag with them.
             let had = !s.mounted.is_empty();
             drop(s);
@@ -2178,10 +2179,14 @@ impl Hooks for OdinPort {
                 s.secret_chime = true;
             }
         }
-        // Only read, never changed: a click on a reward chest is followed by
-        // the chest showing on the cursor.
+        // A click on a reward chest is followed by the chest showing on the
+        // cursor. Only a wrong terminal click is ever stopped.
         if id == "minecraft:container_click" {
             let mut s = lock(&self.state);
+            // Touch and the MOUSE button reach no mouse hook or widget.
+            if self.term_screen.load(Ordering::Relaxed) && s.term_gate(host) {
+                return Flow::Cancel;
+            }
             let open = s.tracker.open.as_ref();
             if open.is_some_and(|o| !o.claimed && o.seen.elapsed() < Duration::from_secs(1)) {
                 let carried = host
@@ -2233,6 +2238,7 @@ impl Hooks for OdinPort {
                 s.secrets.teleport_packet();
             }
             "minecraft:set_time" => lock(&self.state).performance.tps.packet(Instant::now()),
+            "minecraft:open_screen" => self.term_watched.store(true, Ordering::Relaxed),
             _ => {}
         }
     }
@@ -2418,16 +2424,12 @@ impl Hooks for OdinPort {
         }
     }
 
-    /// The custom terminal's widget goes on here, before the window's first
-    /// frame. Not a screen init hook: having one makes the engine set up every
-    /// screen's widgets as it opens.
+    /// Our screen goes over a terminal here, before the frame is drawn. Not a
+    /// screen init hook: having one makes the engine set up every screen's
+    /// widgets as it opens.
     fn render_frame_pre(&self, host: &mut dyn ClientHost, _event: &mut RenderFramePreEvent) {
-        if !self.term_custom.load(Ordering::Relaxed) {
-            return;
-        }
-        let Some(title) = host.screen_title().map(|t| text::strip_codes(&t)) else { return };
-        if let Some(kind) = terminals::kind(&title) {
-            termui::mount_early(host, &self.state, &title, kind);
+        if self.term_watched.load(Ordering::Relaxed) && !termui::frame(host, &self.state) {
+            self.term_watched.store(false, Ordering::Relaxed);
         }
     }
 
@@ -2436,13 +2438,14 @@ impl Hooks for OdinPort {
     }
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-        if host.hud_mode() != HudMode::AllVisible
-            || host.debug_overlay_visible()
-            || host.mod_screen() == Some(MOD_ID)
-        {
+        if host.hud_mode() != HudMode::AllVisible || host.debug_overlay_visible() {
             return;
         }
         let mut s = lock(&self.state);
+        // Over a terminal the HUD stays, as it does over the normal window.
+        if host.mod_screen() == Some(MOD_ID) && !s.termui.covering() {
+            return;
+        }
         // The arrow turns with every frame, not only when the map is rebuilt.
         if let Some(map) = &mut s.map {
             let me = host.local_player().map(|p| p.entity());
@@ -2466,22 +2469,6 @@ impl Hooks for OdinPort {
         }
     }
 
-    fn screen_render_pre(&self, host: &dyn ClientHost, event: &mut ScreenRenderPreEvent<'_>) -> Flow {
-        if !self.term_custom.load(Ordering::Relaxed) {
-            return Flow::Continue;
-        }
-        let terminal = terminal_of(event.screen.title);
-        let mut s = lock(&self.state);
-        let Some((kind, title)) = terminal else {
-            s.termui.not_a_terminal();
-            return Flow::Continue;
-        };
-        // The panel is drawn after the screen, in the post hook.
-        if s.term_custom(host, &title, &kind, event.draw.size()) {
-            return Flow::Cancel;
-        }
-        Flow::Continue
-    }
     fn screen_mouse_button_pressed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
         if self.term_screen.load(Ordering::Relaxed) && lock(&self.state).term_press(host, event.screen.mouse, event.button) {
             return Flow::Cancel;
@@ -2535,23 +2522,22 @@ impl Hooks for OdinPort {
             }
             if let Some(kind) = terminals::kind(&title) {
                 let mut s = lock(&self.state);
-                if s.termui.drawn() {
-                    s.termui.draw(&mut *event.draw);
-                } else {
-                    s.term_watch(host, &title, &kind);
-                }
-                let goldor = s.location.island == Island::Dungeon && s.dungeon.in_boss && s.dungeon.floor_number() == 7;
-                if kind == terminals::Kind::Melody && goldor && (s.announce.live("a-melody") || s.announce.live("a-melody-at")) {
-                    s.announce.melody(melody_row(host), Instant::now());
-                }
-                if s.location.island == Island::Dungeon && s.solvers.config.terminals && !s.termui.drawn() {
+                s.term_watch(host, &title, &kind);
+                s.term_melody(host, Some(&kind));
+                if s.location.island == Island::Dungeon && s.solvers.config.terminals {
                     let State { solvers, term_cache, .. } = &mut *s;
                     mark_terminal(host, &title, &kind, term_cache, &mut solvers.rubix, &mut *event.draw);
                 }
             }
         }
         if event.screen.mod_screen == Some(MOD_ID) {
-            lock(&self.state).draw_screen(&mut *event.draw, event.screen.mouse);
+            let mut s = lock(&self.state);
+            // One screen for both: the menu never shows over a terminal.
+            if s.termui.covering() {
+                s.termui.draw(&mut *event.draw);
+            } else {
+                s.draw_screen(&mut *event.draw, event.screen.mouse);
+            }
         }
     }
 }
