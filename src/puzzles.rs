@@ -100,7 +100,8 @@ pub struct Puzzles {
     room: Option<(&'static str, Frame)>,
     /// Boxes to push as `(box, button)`. Kept for the run so progress stays.
     boulder: Option<Vec<(Pos, Pos)>>,
-    ice: Vec<Pos>,
+    /// The path of each floor, empty until that floor is recognised.
+    ice: [Vec<Pos>; 3],
     /// Whether `ice` holds the optimized paths.
     ice_opt: bool,
     ttt: TicTacToe,
@@ -203,14 +204,18 @@ impl Puzzles {
             self.water = Water::default();
         }
         if self.ice_opt != self.config.ice_opt {
-            self.ice.clear();
+            self.ice = Default::default();
             self.ice_opt = self.config.ice_opt;
         }
         match name {
             "Boulder" if self.boulder.is_none() => self.boulder = read_boulder(block, frame),
-            "Ice Fill" if self.ice.is_empty() => {
+            "Ice Fill" if self.ice.iter().any(Vec::is_empty) => {
                 let paths = if self.ice_opt { &ICE_HARD } else { &ICE_EASY };
-                self.ice = read_ice(block, frame, paths).unwrap_or_default();
+                for (floor, path) in read_ice(block, frame, paths).into_iter().enumerate() {
+                    if self.ice[floor].is_empty() {
+                        self.ice[floor] = path;
+                    }
+                }
             }
             "Creeper Beams" if !self.beams_done => {
                 let lit = |p| block(p).is_some_and(|id| id == "sea_lantern");
@@ -316,8 +321,14 @@ impl Puzzles {
                 Some(list) => format!("{} boxes left", list.len()),
                 None => "layout not recognised".into(),
             },
-            "Ice Fill" if self.ice.is_empty() => "layout not recognised".into(),
-            "Ice Fill" => format!("path of {} points", self.ice.len()),
+            "Ice Fill" if self.ice.iter().all(Vec::is_empty) => "layout not recognised".into(),
+            "Ice Fill" => {
+                let mut out = format!("path of {} points", self.ice.iter().map(Vec::len).sum::<usize>());
+                for (floor, _) in self.ice.iter().enumerate().filter(|f| f.1.is_empty()) {
+                    out += &format!(" (floor {} not recognised)", floor + 1);
+                }
+                out
+            }
             "Creeper Beams" if self.beams_done => "solved".into(),
             "Creeper Beams" => format!("{} lit pairs", self.beams.len()),
             "Water Board" if !self.water.found => "layout not recognised (already started?)".into(),
@@ -346,8 +357,8 @@ impl Puzzles {
             }
             "Ice Fill" if c.icefill => {
                 let up = |p: Pos| [f64::from(p[0]) + 0.5, f64::from(p[1]) + 0.1, f64::from(p[2]) + 0.5];
-                for pair in self.ice.windows(2) {
-                    draw::line(up(pair[0]), up(pair[1]), GREEN, &mut lines);
+                for (from, to) in ice_lines(&self.ice) {
+                    draw::line(up(from), up(to), GREEN, &mut lines);
                 }
             }
             "Creeper Beams" if c.beams => {
@@ -409,16 +420,23 @@ fn read_boulder(block: Blocks, frame: Frame) -> Option<Vec<(Pos, Pos)>> {
     Some(steps.iter().map(|s| (frame.real([s[0], 65, s[1]]), frame.real([s[2], 65, s[3]]))).collect())
 }
 
-/// The whole path, or nothing until all three floors are recognised.
-fn read_ice(block: Blocks, frame: Frame, paths: &[&[&[Pos]]; 3]) -> Option<Vec<Pos>> {
+/// The path of each floor that is recognised, empty for the others.
+fn read_ice(block: Blocks, frame: Frame, paths: &[&[&[Pos]]; 3]) -> [Vec<Pos>; 3] {
     let air = |p: Pos| block(frame.real(p)).map(|id| is_air(&id));
-    let mut path = Vec::new();
-    for floor in 0..3 {
-        let layout =
-            ICE_ID[floor].iter().position(|[a, b]| air(*a) == Some(true) && air(*b) == Some(false))?;
-        path.extend(paths[floor][layout].iter().map(|&p| frame.real(p)));
-    }
-    Some(path)
+    std::array::from_fn(|floor| {
+        ICE_ID[floor]
+            .iter()
+            .position(|[a, b]| air(*a) == Some(true) && air(*b) == Some(false))
+            .map_or_else(Vec::new, |layout| paths[floor][layout].iter().map(|&p| frame.real(p)).collect())
+    })
+}
+
+/// The pieces of line to draw: along each floor, and up to the next floor when
+/// that one is known too.
+fn ice_lines(floors: &[Vec<Pos>; 3]) -> Vec<(Pos, Pos)> {
+    let mut out: Vec<(Pos, Pos)> = floors.iter().flat_map(|f| f.windows(2).map(|w| (w[0], w[1]))).collect();
+    out.extend(floors.windows(2).filter_map(|w| Some((*w[0].last()?, *w[1].first()?))));
+    out
 }
 
 /// The board pattern and which three wool gates are shut.
@@ -523,7 +541,7 @@ mod tests {
                     let room: Vec<_> = (0..3).flat_map(|f| solid(f, pick(f))).collect();
                     let want: Vec<Pos> =
                         (0..3).flat_map(|f| ICE_EASY[f][pick(f)].iter().map(|&q| frame.real(q))).collect();
-                    assert_eq!(enter("Ice Fill", frame, &room).ice, want, "floor {floor} layout {layout}");
+                    assert_eq!(enter("Ice Fill", frame, &room).ice.concat(), want, "floor {floor} layout {layout}");
                 }
             }
         }
@@ -545,13 +563,13 @@ mod tests {
         // Ice: the same floors are recognised, with the other paths.
         let room: Vec<(Pos, &str)> = (0..3).map(|f| (ICE_ID[f][0][1], "polished_andesite")).collect();
         let mut p = enter("Ice Fill", frame, &room);
-        let easy = p.ice.clone();
+        let easy = p.ice.concat();
         assert!(!easy.is_empty());
         p.config.ice_opt = true;
         let world: HashMap<Pos, &str> = room.iter().map(|w| (frame.real(w.0), w.1)).collect();
         p.read(&|at| Some(world.get(&at).copied().unwrap_or("air").to_string()));
-        assert_eq!(p.ice, (0..3).flat_map(|f| ICE_HARD[f][0]).map(|&q| frame.real(q)).collect::<Vec<_>>());
-        assert_ne!(p.ice, easy);
+        assert_eq!(p.ice.concat(), (0..3).flat_map(|f| ICE_HARD[f][0]).map(|&q| frame.real(q)).collect::<Vec<_>>());
+        assert_ne!(p.ice.concat(), easy);
     }
 
     #[test]
@@ -689,22 +707,42 @@ mod tests {
     }
 
     #[test]
-    fn ice_is_read_again_until_every_floor_shows() {
+    fn ice_floors_show_as_they_are_recognised() {
         for frame in FRAMES {
             let room: HashMap<Pos, &str> = (0..3).map(|f| (frame.real(ICE_ID[f][1][1]), "polished_andesite")).collect();
-            let top = frame.real(ICE_ID[2][1][1]);
-            let mut p = enter("Ice Fill", frame, &[]);
-            // The top floor's chunk is not there yet.
-            p.read(&|at| (at != top).then(|| room.get(&at).copied().unwrap_or("air").to_string()));
-            assert!(p.ice.is_empty());
+            let want: [Vec<Pos>; 3] = std::array::from_fn(|f| ICE_EASY[f][1].iter().map(|&q| frame.real(q)).collect());
             // Ice already walked over does not matter to the layout.
             let walked: Vec<Pos> = walk(ICE_EASY[0][1]).into_iter().map(|q| frame.real([q[0], q[1] - 1, q[2]])).collect();
-            p.read(&|at| {
-                let id = if walked.contains(&at) { "packed_ice" } else { room.get(&at).copied().unwrap_or("air") };
-                Some(id.to_string())
-            });
-            let want: Vec<Pos> = (0..3).flat_map(|f| ICE_EASY[f][1]).map(|&q| frame.real(q)).collect();
-            assert_eq!(p.ice, want, "{frame:?}");
+            let block = |hidden: Option<Pos>| {
+                let (room, walked) = (&room, &walked);
+                move |at: Pos| {
+                    let id = if walked.contains(&at) { "packed_ice" } else { room.get(&at).copied().unwrap_or("air") };
+                    (hidden != Some(at)).then(|| id.to_string())
+                }
+            };
+            for missing in 0..3 {
+                let mut p = enter("Ice Fill", frame, &[]);
+                p.read(&block(Some(frame.real(ICE_ID[missing][1][1]))));
+                for floor in 0..3 {
+                    let shown: &[Pos] = if floor == missing { &[] } else { &want[floor] };
+                    assert_eq!(p.ice[floor], shown, "{frame:?} {missing}");
+                }
+                // No line jumps over the missing floor.
+                let points: usize = p.ice.iter().map(Vec::len).sum();
+                let pieces = if missing == 1 { points - 2 } else { points - 1 };
+                assert_eq!(ice_lines(&p.ice).len(), pieces);
+                let status = p.status().unwrap();
+                assert!(status.ends_with(&format!("(floor {} not recognised)", missing + 1)), "{status}");
+                p.read(&block(None));
+                assert_eq!(p.ice, want);
+            }
+            // All known: one line through every point, as before.
+            let all = want.concat();
+            let mut drawn = ice_lines(&want);
+            let mut before: Vec<(Pos, Pos)> = all.windows(2).map(|w| (w[0], w[1])).collect();
+            drawn.sort();
+            before.sort();
+            assert_eq!(drawn, before);
         }
     }
 }
