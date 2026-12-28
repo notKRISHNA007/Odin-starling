@@ -85,7 +85,7 @@ const WIDGETS: [(&str, bool, f32, f32, Anchor, &str, &str); 33] = [
     ("room", true, 0.99, 0.008, R, "score", "Room secrets 2/4"),
     ("puzzles", true, 0.99, 0.008, R, "room", "Puzzles (2)"),
     ("blessings", true, 0.99, 0.008, R, "puzzles", "Power 19"),
-    ("team", false, 0.465, 0.28, R, "", "Team"),
+    ("team", false, 0.465, 0.28, R, "", "Playername123456 Mage 50"),
     ("saves", true, 0.58, 0.28, C, "", "Bonzo 180s"),
     ("ticks", true, 0.58, 0.28, C, "saves", "Goldor 2.5s"),
     ("map", true, 0.99, 0.008, R, "", "Map"),
@@ -216,14 +216,16 @@ struct Drag {
     i: usize,
     /// Where the finger has taken the box, before snapping.
     pos: [f32; 2],
-    size: [f32; 2],
-    /// Height with everything docked under it.
-    column: f32,
     moved: [f32; 2],
     started: bool,
     /// The box it docks under when let go.
     target: Option<usize>,
     guides: [Option<f32>; 2],
+    /// Where its left edge was and the side it grew from, when picked up.
+    from: f32,
+    anchor: Anchor,
+    /// The layout when it was picked up.
+    before: [Widget; COUNT],
 }
 
 /// What the layout was last made from, apart from the lines.
@@ -257,6 +259,8 @@ pub struct Ui {
     drag: Option<Drag>,
     /// Box picked for moving with chat buttons.
     selected: Option<usize>,
+    /// Box just hidden: "Next" goes on from it.
+    hidden: Option<usize>,
     /// The layout before the last change in the editor.
     undo: Option<[Widget; COUNT]>,
 }
@@ -278,6 +282,7 @@ impl Default for Ui {
             screen: [1.0, 1.0],
             drag: None,
             selected: None,
+            hidden: None,
             undo: None,
         }
     }
@@ -363,16 +368,27 @@ impl Ui {
         index(name).is_ok_and(|i| self.widgets[i].enabled)
     }
 
-    fn remember(&mut self) {
-        self.undo = Some(self.widgets);
+    /// Keeps the layout from `before` for "Undo", if anything really changed.
+    fn changed(&mut self, before: [Widget; COUNT]) {
+        // A position worked out again may differ in the last digit.
+        let near = |(a, b): (&Widget, &Widget)| {
+            (a.x - b.x).abs() < 1e-5 && (a.y - b.y).abs() < 1e-5 && Widget { x: b.x, y: b.y, ..*a } == *b
+        };
+        if self.widgets.iter().zip(&before).all(near) {
+            self.widgets = before;
+            return;
+        }
+        self.undo = Some(before);
+        self.dirty = true;
     }
 
     pub fn reset(&mut self) {
-        self.remember();
+        let before = self.widgets;
         self.widgets = std::array::from_fn(default_widget);
         self.selected = None;
+        self.hidden = None;
         self.drag = None;
-        self.dirty = true;
+        self.changed(before);
     }
 
     /// Takes back the last move, resize, hide or reset.
@@ -391,6 +407,7 @@ impl Ui {
     pub fn start_editing(&mut self) {
         self.editing = true;
         self.selected = None;
+        self.hidden = None;
         self.drag = None;
         self.undo = None;
     }
@@ -431,6 +448,20 @@ impl Ui {
         false
     }
 
+    /// The first box of the column `i` is in.
+    fn root(&self, mut i: usize) -> usize {
+        for _ in 0..COUNT {
+            let Some(up) = self.widgets[i].dock else { break };
+            i = up;
+        }
+        i
+    }
+
+    /// Height of `i` and everything docked under it, as last drawn.
+    fn column_height(&self, i: usize) -> f32 {
+        (0..COUNT).filter(|&k| self.under(k, i)).filter_map(|k| self.rects[k]).map(|r| r[3]).sum()
+    }
+
     /// Breaks dock cycles and keeps every column a single chain.
     fn sanitize(&mut self) {
         for i in 0..COUNT {
@@ -461,38 +492,49 @@ impl Ui {
     /// leaves the column it was in.
     pub fn nudge(&mut self, dx: f32, dy: f32, grow: f32) {
         let Some(i) = self.selected else { return };
-        self.remember();
+        let before = self.widgets;
         let [screen_w, screen_h] = self.screen;
         if dx != 0.0 || dy != 0.0 {
             // Start from where the box is drawn, in case it was pushed on screen.
+            let grows_from = self.widgets[self.root(i)].anchor;
+            let column = self.column_height(i);
             let w = &mut self.widgets[i];
             let [x, y, width, height] =
                 self.rects[i].unwrap_or([w.x * screen_w, w.y * screen_h, 0.0, 0.0]);
             let left = (x + dx).clamp(0.0, (screen_w - width).max(0.0));
-            let top = (y + dy).clamp(0.0, (screen_h - height).max(0.0));
-            w.dock = None;
-            w.anchor = Anchor::of(left + width / 2.0, screen_w);
-            w.x = (left + width * w.anchor.shift()) / screen_w;
-            w.y = top / screen_h;
+            let top = (y + dy).clamp(0.0, (screen_h - column.max(height)).max(0.0));
+            // An arrow into an edge moves nothing.
+            if (left, top) != (x, y) || w.dock.is_some() {
+                // Only a sideways move picks a new side: the editor's short
+                // sample says nothing about how wide the box will be.
+                w.anchor = if left == x { grows_from } else { Anchor::of(left + width / 2.0, screen_w) };
+                w.dock = None;
+                w.x = (left + width * w.anchor.shift()) / screen_w;
+                w.y = top / screen_h;
+            }
         }
-        let w = &mut self.widgets[i];
-        w.scale = (w.scale + grow).clamp(0.5, 3.0);
-        self.dirty = true;
+        if grow != 0.0 {
+            // In whole tenths, so that "-" then "+" gives the same size again.
+            let w = &mut self.widgets[i];
+            w.scale = (((w.scale + grow) * 10.0).round() / 10.0).clamp(0.5, 3.0);
+        }
+        self.changed(before);
     }
 
     /// Picks the next enabled box, for controls that cannot point at one.
     pub fn select_next(&mut self) {
-        let from = self.selected.map_or(0, |i| i + 1);
+        let from = self.selected.or(self.hidden).map_or(0, |i| i + 1);
         self.selected = (0..COUNT).map(|k| (from + k) % COUNT).find(|&i| self.widgets[i].enabled);
     }
 
     /// Switches off the picked box.
     pub fn hide_selected(&mut self) {
         if let Some(i) = self.selected.take() {
-            self.remember();
+            let before = self.widgets;
             self.widgets[i].enabled = false;
             self.rects[i] = None;
-            self.dirty = true;
+            self.hidden = Some(i);
+            self.changed(before);
         }
     }
 
@@ -522,7 +564,8 @@ impl Ui {
         s.accent = next(ACCENTS.len(), s.accent);
         s.backdrop = next(BACKDROPS.len(), s.backdrop);
         s.size = next(SIZES.len(), s.size);
-        s.bars = values.ends_with("true");
+        // A newer version may add fields after this one.
+        s.bars = words.next() == Some("true");
     }
 
     /// Bad or unknown lines are skipped, keeping their defaults. Lines without
@@ -797,7 +840,8 @@ impl Ui {
 
     /// True if the press landed on a box and should not reach the screen.
     pub fn press(&mut self, mouse: [f32; 2]) -> bool {
-        self.drag = None;
+        // A box still held is let go first, so that its move can be undone.
+        self.release();
         if !self.editing {
             return false;
         }
@@ -805,17 +849,17 @@ impl Ui {
         let hit = self.rects.iter().rposition(|r| r.is_some_and(|r| contains(r, mouse)));
         let Some(i) = hit else { return false };
         self.selected = Some(i);
-        let [x, y, w, h] = self.rects[i].unwrap_or_default();
-        let column = (0..COUNT).filter(|&k| self.under(k, i)).filter_map(|k| self.rects[k]).map(|r| r[3]).sum();
+        let [x, y, ..] = self.rects[i].unwrap_or_default();
         self.drag = Some(Drag {
             i,
             pos: [x, y],
-            size: [w, h],
-            column,
             moved: [0.0; 2],
             started: false,
             target: None,
             guides: [None; 2],
+            from: x,
+            anchor: self.widgets[self.root(i)].anchor,
+            before: self.widgets,
         });
         true
     }
@@ -837,13 +881,16 @@ impl Ui {
             }
             delta = drag.moved;
             drag.started = true;
-            self.remember();
             self.widgets[i].dock = None;
             self.widgets[i].anchor = Anchor::Left;
+            // Out of its column it has its own width and padding.
+            if let Some(key) = self.key.take() {
+                self.layout(key.map);
+            }
         }
         let [screen_w, screen_h] = self.screen;
-        let [width, height] = drag.size;
-        let limit = [(screen_w - width).max(0.0), (screen_h - drag.column.max(height)).max(0.0)];
+        let [_, _, width, height] = self.rects[i].unwrap_or_default();
+        let limit = [(screen_w - width).max(0.0), (screen_h - self.column_height(i).max(height)).max(0.0)];
         // Stop where the box stops being drawn, so it follows the finger back.
         for axis in 0..2 {
             drag.pos[axis] = (drag.pos[axis] + delta[axis]).clamp(0.0, limit[axis]);
@@ -907,16 +954,27 @@ impl Ui {
         if drag.started {
             let i = drag.i;
             if let Some(target) = drag.target {
-                self.widgets[i].dock = Some(self.tail(target));
+                let under = Some(self.tail(target));
+                // Back where it hung: nothing has changed.
+                if drag.before[i].dock == under {
+                    self.widgets[i] = drag.before[i];
+                } else {
+                    self.widgets[i].dock = under;
+                }
             } else {
                 let screen_w = self.screen[0];
-                let width = self.rects[i].map_or(drag.size[0], |r| r[2]);
+                let width = self.rects[i].map_or(0.0, |r| r[2]);
                 let w = &mut self.widgets[i];
                 let left = (w.x * screen_w).min(screen_w - width).max(0.0);
-                w.anchor = Anchor::of(left + width / 2.0, screen_w);
+                // Straight up or down keeps the side the box grows from.
+                w.anchor = if (left - drag.from).abs() < 2.0 {
+                    drag.anchor
+                } else {
+                    Anchor::of(left + width / 2.0, screen_w)
+                };
                 w.x = (left + width * w.anchor.shift()) / screen_w;
             }
-            self.dirty = true;
+            self.changed(drag.before);
         }
         true
     }
@@ -1388,5 +1446,134 @@ pub mod tests {
         let rows = measure(&Fake(SCREEN), &lines, 60.0);
         let text: Vec<(&str, usize)> = rows.iter().map(|r| (r.pieces[0].0.as_str(), r.source)).collect();
         assert_eq!(text, [("one two", 0), ("three four", 0), ("abcdefghij", 1), ("kl", 1)]);
+    }
+
+    #[test]
+    fn a_dragged_box_uses_its_own_width() {
+        let mut ui = Ui::default();
+        ui.start_editing();
+        // Only these two, so that nothing else can catch the box.
+        for (i, w) in ui.widgets.iter_mut().enumerate() {
+            w.enabled = i == at("health") || i == at("splits");
+        }
+        let mut boxes = content(&[("splits", 1)]);
+        boxes[at("health")] = vec![vec![("Health 1,000/1,000".to_string(), WHITE)]];
+        ui.render(&mut Fake(SCREEN), &boxes, None);
+        let column = rect(&ui, "splits")[2];
+        drag_to(&mut ui, "splits", [500.0, 150.0]);
+        ui.release();
+        ui.render(&mut Fake(SCREEN), &boxes, None);
+        let [x, _, w, _] = rect(&ui, "splits");
+        assert!(w < column);
+        assert!((x + w - SCREEN[0]).abs() < 0.01, "{x} {w}");
+    }
+
+    #[test]
+    fn moving_up_or_down_keeps_the_side_a_box_grows_from() {
+        let mut ui = Ui::default();
+        ui.toggle("team").unwrap();
+        ui.start_editing();
+        draw(&mut ui, &[]);
+        // As wide as a real line.
+        assert!(rect(&ui, "team")[2] > 140.0);
+        // Even with a short text, as a small team would show.
+        draw(&mut ui, &[("team", 1)]);
+        ui.selected = Some(at("team"));
+        ui.nudge(0.0, 4.0, 0.0);
+        assert_eq!(ui.widgets[at("team")].anchor, Anchor::Right);
+        draw(&mut ui, &[("team", 1)]);
+        let [x, y, ..] = rect(&ui, "team");
+        drag_to(&mut ui, "team", [x + 1.0, y + 30.0]);
+        ui.release();
+        assert_eq!(ui.widgets[at("team")].anchor, Anchor::Right);
+        // Sideways it takes the side of where it now is.
+        draw(&mut ui, &[("team", 1)]);
+        let [_, y, ..] = rect(&ui, "team");
+        drag_to(&mut ui, "team", [10.0, y]);
+        ui.release();
+        assert_eq!(ui.widgets[at("team")].anchor, Anchor::Left);
+        // A docked box moved down keeps its column's side.
+        draw(&mut ui, &[("score", 1), ("room", 1)]);
+        let [x, _, w, _] = rect(&ui, "room");
+        ui.selected = Some(at("room"));
+        ui.nudge(0.0, 4.0, 0.0);
+        assert_eq!(ui.widgets[at("room")].anchor, Anchor::Right);
+        assert!((ui.widgets[at("room")].x * SCREEN[0] - (x + w)).abs() < 0.01);
+    }
+
+    #[test]
+    fn smaller_and_bigger_again_is_the_same_size() {
+        let mut ui = Ui::default();
+        ui.selected = Some(at("mana"));
+        for grow in [-0.1; 5].into_iter().chain([0.1; 5]) {
+            ui.nudge(0.0, 0.0, grow);
+        }
+        assert_eq!(ui.widgets[at("mana")].scale, 1.0);
+    }
+
+    #[test]
+    fn a_press_that_changes_nothing_keeps_the_undo_step() {
+        let mut ui = Ui::default();
+        ui.start_editing();
+        let boxes = [("saves", 1)];
+        draw(&mut ui, &boxes);
+        let start = ui.widgets;
+        drag_to(&mut ui, "saves", [500.0, 500.0]);
+        ui.release();
+        draw(&mut ui, &boxes);
+        ui.dirty = false;
+        let moved = ui.widgets;
+        // Into the corner it is already in, by arrow and by finger.
+        ui.nudge(4.0, 0.0, 0.0);
+        ui.nudge(0.0, 4.0, 0.0);
+        let [x, y, ..] = rect(&ui, "saves");
+        drag_to(&mut ui, "saves", [x + 9.0, y + 9.0]);
+        ui.release();
+        assert_eq!(ui.widgets, moved);
+        assert!(!ui.dirty);
+        ui.undo();
+        assert_eq!(ui.widgets, start);
+        // The biggest size cannot grow.
+        ui.selected = Some(at("saves"));
+        ui.nudge(0.0, 0.0, 9.0);
+        let biggest = ui.widgets;
+        ui.nudge(0.0, 0.0, 0.1);
+        assert_eq!(ui.widgets, biggest);
+        ui.undo();
+        assert_eq!(ui.widgets, start);
+        // Nor does a reset of the default layout.
+        ui.reset();
+        assert!(!ui.can_undo());
+    }
+
+    #[test]
+    fn a_box_dragged_back_to_its_column_is_unchanged() {
+        let mut ui = Ui::default();
+        ui.start_editing();
+        let boxes = [("health", 1), ("mana", 1)];
+        draw(&mut ui, &boxes);
+        let start = ui.widgets;
+        let [x, y, ..] = rect(&ui, "mana");
+        drag_to(&mut ui, "mana", [x, y + 3.0]);
+        ui.release();
+        assert_eq!(ui.widgets, start);
+        assert!(!ui.can_undo() && !ui.dirty);
+    }
+
+    #[test]
+    fn next_after_hide_goes_on_from_the_hidden_box() {
+        let mut ui = Ui::default();
+        ui.start_editing();
+        ui.selected = Some(at("mana"));
+        ui.hide_selected();
+        ui.select_next();
+        assert_eq!(ui.selected, Some(at("defense")));
+    }
+
+    #[test]
+    fn a_longer_style_line_keeps_the_bars() {
+        let mut ui = Ui::default();
+        ui.load("style\t1\t2\t0\ttrue\tmore\n");
+        assert_eq!(ui.style, Style { accent: 1, backdrop: 2, size: 0, bars: true });
     }
 }
