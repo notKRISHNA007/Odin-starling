@@ -102,6 +102,7 @@ room, type `/odin room` and send the reply.
 - [ ] Secret waypoints: click a secret, `/odin secret add chest`, and check it is there next run
 
 ## Fix in 0.9.8
+- [ ] Water Board solver does not work (0.9.7 phone test). Cause not known yet. Needed: what it shows or does wrong, a screenshot of the board, and the reply to `/odin room` in that room, with "Faster Water Board" on or off
 - [ ] The Team box (off by default) covers the hearts and part of the hotbar with five players in it. Until then, move it with Edit HUD. Just raising it puts it under the boss timers, so it needs a new place or has to grow upwards; boxes left at the old place must move too
 - [x] "Room Cleared!" was red: now white, and "Room Complete!" green (in the code, not in the 0.9.7 file; needs testing)
 
