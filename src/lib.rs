@@ -124,7 +124,7 @@ const SOLVE: [(&str, &str); 40] = [
 ];
 /// What low-risk mode switches off: the features most likely to break
 /// Hypixel's rules.
-const RISKY: [Action; 45] = [
+const RISKY: [Action; 49] = [
     Action::Solver("term-gui"),
     Action::Solver("block-terms"),
     Action::Solver("block-align"),
@@ -158,6 +158,10 @@ const RISKY: [Action; 45] = [
     Action::Solver("route"),
     Action::Solver("trapped"),
     Action::Solver("plain-names"),
+    Action::Solver("tictactoe"),
+    Action::Solver("icepath"),
+    Action::Solver("aim"),
+    Action::Solver("inactive"),
     Action::Kuudra("k-box"),
     Action::Kuudra("k-hp"),
     Action::Kuudra("k-pickup"),
@@ -2878,6 +2882,14 @@ mod tests {
         }
         assert_eq!(kuudra().count(), menu::KUUDRA.len() + kuudra::SWITCHES.len());
         assert!(RISKY.iter().all(|&a| menu::switch_name(a).and_then(help::text).is_some()));
+    }
+
+    #[test]
+    fn low_risk_turns_off_the_world_solvers_too() {
+        for name in ["tictactoe", "icepath", "aim", "inactive"] {
+            assert!(RISKY.contains(&Action::Solver(name)), "{name}");
+        }
+        assert_eq!(RISKY.len(), 49);
     }
 
     #[test]

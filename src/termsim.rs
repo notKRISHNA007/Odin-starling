@@ -6,6 +6,8 @@ use crate::clicks;
 use crate::terminals::{Kind, Stack, solve, solve_left};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+/// The key each best time is saved under. Numbers is new-sized, so its key is new too.
+const SAVED: [&str; 6] = ["panes", "rubix", "numbers-14", "starts", "select", "melody"];
 pub const NAMES: [(&str, &str); 6] = [
     ("panes", "Panes"),
     ("rubix", "Rubix"),
@@ -106,7 +108,7 @@ struct Game {
 
 /// The rows and columns in play: first row, first column, rows, columns.
 fn area(index: usize) -> [usize; 4] {
-    [[1, 2, 3, 5], [1, 3, 3, 3], [1, 2, 2, 5], [1, 1, 3, 7], [1, 1, 4, 7], [0, 1, 5, 7]][index]
+    [[1, 2, 3, 5], [1, 3, 3, 3], [1, 1, 2, 7], [1, 1, 3, 7], [1, 1, 4, 7], [0, 1, 5, 7]][index]
 }
 
 fn cells(index: usize) -> impl Iterator<Item = usize> {
@@ -515,17 +517,17 @@ impl Sim {
     }
 
     pub fn serialize(&self) -> String {
-        NAMES
+        SAVED
             .iter()
             .zip(self.best)
-            .filter_map(|((key, _), best)| Some(format!("sim\t{key}\t{}\n", best?)))
+            .filter_map(|(key, best)| Some(format!("sim\t{key}\t{}\n", best?)))
             .collect()
     }
 
     pub fn load(&mut self, data: &str) {
         for line in data.lines() {
             let Some((key, time)) = line.strip_prefix("sim\t").and_then(|l| l.split_once('\t')) else { continue };
-            if let (Some(i), Ok(time)) = (NAMES.iter().position(|n| n.0 == key), time.parse::<f32>()) {
+            if let (Some(i), Ok(time)) = (SAVED.iter().position(|n| *n == key), time.parse::<f32>()) {
                 self.best[i] = Some(time).filter(|t| t.is_finite() && *t >= 0.0);
             }
         }
@@ -628,7 +630,11 @@ mod tests {
         let mut other = Sim::default();
         other.load(&format!("paul\ttrue\nsim\tnope\t1\n{}", sim.serialize()));
         assert_eq!(other.best, sim.best);
+        let mut old = Sim::default();
+        old.load("sim\tnumbers\t1.5\n");
+        assert_eq!(old.best, [None; 6]);
     }
+
     #[test]
     fn the_custom_panel_can_be_played_to_the_end() {
         for screen in [[427.0, 240.0], [240.0, 135.0]] {
