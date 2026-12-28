@@ -7,7 +7,7 @@ use crate::location::{Island, Location};
 use crate::rooms;
 use crate::marks::{self, Marks};
 use crate::text::strip_codes;
-use mod_api::{ClientHost, CrosshairTarget, EntityRef, Text, WorldDrawContext, WorldLine};
+use mod_api::{ClientHost, Compound, CrosshairTarget, EntityRef, Tag, Text, WorldDrawContext, WorldLine};
 use std::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -104,6 +104,8 @@ pub struct World {
     /// Whether an entity is an armour stand, which never changes: only those
     /// carry the names read here, and the others are asked once.
     stands: HashMap<u32, bool>,
+    /// Whether a plain mob's name stand is invisible, read once for each.
+    invisible: HashMap<u32, bool>,
     /// Set from the room scanner.
     pub fairy: Option<rooms::Cell>,
     /// The secret block under the crosshair at the last tick.
@@ -185,8 +187,15 @@ fn is_body(host: &dyn ClientHost, entity: EntityRef, dungeon: &Dungeon) -> bool 
         Some("minecraft:player") => entity
             .name(host)
             .is_none_or(|name| dungeon.team.iter().all(|t| t.name != name)),
-        _ => entity.is_invisible(host) != Some(true),
+        // Odin also skips invisible mobs. That flag is only answered on a
+        // server, and the client's copy of a mob does not carry it.
+        _ => true,
     }
+}
+
+/// An armour stand's invisible flag, in the client's copy of it.
+fn invisible(nbt: &Compound) -> bool {
+    matches!(nbt.get(&"Invisible".into()), Some(Tag::Byte(1)))
 }
 
 /// Whether a body's box meets the name tag's box moved one block down.
@@ -255,6 +264,7 @@ impl World {
             self.scanned = None;
             self.known_rooms.clear();
             self.stands.clear();
+            self.invisible.clear();
             self.fairy = None;
             return;
         }
@@ -353,7 +363,7 @@ impl World {
                     self.marks.alert =
                         Some(if blood { "Blood Key spawned!" } else { "Wither Key spawned!" });
                 }
-            } else if self.config.plain_names && plain_name(&name) && entity.is_invisible(host) == Some(true) {
+            } else if self.config.plain_names && plain_name(&name) && self.stand_invisible(host, entity) {
                 self.plain_tags.insert(entity.id());
             } else if stars && starred_name(&name) {
                 stands.push(entity);
@@ -372,7 +382,8 @@ impl World {
         // The box is asked first: it rules out nearly everything.
         let bodies: Vec<(EntityRef, [[f64; 3]; 2])> = nearby
             .iter()
-            .filter(|e| e.id() != own)
+            // A corpse would take the name tag again in the tick that dropped it.
+            .filter(|e| e.id() != own && e.is_alive(host) != Some(false))
             .filter_map(|&e| Some((e, e.bounding_box(host)?)))
             // Arrows, orbs and the like are too short to be a listed mob.
             .filter(|(_, b)| b[1][1] - b[0][1] >= 0.8 && tags.iter().any(|(_, tag)| meets(*tag, *b)))
@@ -389,16 +400,30 @@ impl World {
         self.unmatched.extend(lost);
     }
 
+    /// `is_invisible` is only answered on a server, so the stand's copy is read.
+    fn stand_invisible(&mut self, host: &dyn ClientHost, stand: EntityRef) -> bool {
+        if let Some(&known) = self.invisible.get(&stand.id()) {
+            return known;
+        }
+        let Some(nbt) = stand.client_nbt(host) else { return false };
+        let hidden = invisible(&nbt);
+        self.invisible.insert(stand.id(), hidden);
+        hidden
+    }
+
     /// Boxes round the starred mobs, placed where they are drawn this frame.
     fn mob_boxes(&self, host: &dyn ClientHost, partial: f32, lines: &mut Vec<WorldLine>) {
         if !self.config.mobs {
             return;
         }
         for &(mob, [wide, tall, deep]) in self.starred.values() {
+            if mob.is_alive(host) == Some(false) {
+                continue;
+            }
             let Some([x, y, z]) = mob.position_at(host, partial) else { continue };
             let (half_x, half_z) = (wide / 2.0, deep / 2.0);
             let top = y + tall;
-            draw::mob([x - half_x, y, z - half_z], [x + half_x, top, z + half_z], draw::GOLD, lines);
+            draw::mob_far([x - half_x, y, z - half_z], [x + half_x, top, z + half_z], draw::GOLD, lines);
         }
     }
 
@@ -414,8 +439,13 @@ impl World {
     }
 
     /// The player right clicked the secret block at `at`.
-    /// True for a secret not clicked in the last seconds: time for the chime.
+    /// True for a secret not clicked in the last seconds, or a locked chest
+    /// tried again: time for the chime.
     pub fn clicked(&mut self, at: [i32; 3]) -> bool {
+        // A locked one starts over, last in the list, where "locked" looks.
+        if let Some(i) = self.clicked.iter().position(|c| c.at == at && c.locked) {
+            self.clicked.remove(i);
+        }
         let new = self.clicked.iter().all(|c| c.at != at);
         if new {
             let until = Instant::now() + Duration::from_secs(7);
@@ -453,6 +483,7 @@ impl World {
         self.scanned = None;
         self.known_rooms.clear();
         self.stands.clear();
+        self.invisible.clear();
         self.fairy = None;
         self.aimed = None;
         self.player = None;
@@ -587,7 +618,9 @@ impl World {
 
     /// Removes waypoint number `n`, counted from 1.
     pub fn remove(&mut self, n: usize) -> bool {
-        let found = n >= 1 && n <= self.saved.len();
+        // Numbers run over all islands: only one of this island's may go.
+        let island = self.island.name();
+        let found = n >= 1 && self.saved.get(n - 1).is_some_and(|w| w.island == island);
         if found {
             self.saved.remove(n - 1);
             self.dirty = true;
@@ -634,7 +667,7 @@ impl World {
                 (Ok(x), Ok(y), Ok(z)) => self.add([x, y, z]),
                 _ => say("Use whole numbers: /odin way <x> <y> <z>", "red"),
             },
-            _ => say("/odin way here | list | remove <n> | <x> <y> <z>", "red"),
+            _ => say("/odin way here | list | remove <n> | toggle <name> | <x> <y> <z>", "red"),
         }
     }
 
@@ -752,5 +785,50 @@ mod tests {
         let mut old = World::default();
         old.load("world5\tfalse");
         assert_eq!((old.config.style, old.config.colors), (draw::Style::Corners, draw::Colors::Soft));
+    }
+
+    #[test]
+    fn the_stands_own_flag_says_it_is_invisible() {
+        let stand = |flag: Option<i8>| {
+            let mut nbt = Compound::new();
+            if let Some(flag) = flag {
+                nbt.insert("Invisible".into(), Tag::Byte(flag));
+            }
+            invisible(&nbt)
+        };
+        assert!(stand(Some(1)));
+        assert!(!stand(Some(0)));
+        assert!(!stand(None));
+    }
+
+    #[test]
+    fn a_locked_chest_tried_again_chimes_and_loses_its_red() {
+        let mut world = World::default();
+        assert!(world.clicked([1, 2, 3]));
+        world.chat("That chest is locked!", None);
+        assert!(world.clicked([4, 5, 6]));
+        assert!(!world.clicked([4, 5, 6]), "not locked: no second chime");
+        let soon = Instant::now() + Duration::from_secs(1);
+        world.clicked[0].until = soon;
+        assert!(world.clicked([1, 2, 3]));
+        let last = &world.clicked[1];
+        assert!(last.at == [1, 2, 3] && !last.locked && last.until > soon);
+        // Still locked: the message marks this one, not the other.
+        world.chat("That chest is locked!", None);
+        assert_eq!(world.clicked.iter().map(|c| c.locked).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[test]
+    fn only_this_islands_waypoints_are_removed() {
+        let mut world = World { island: Island::Hub, ..Default::default() };
+        world.command("way 1 2 3");
+        world.island = Island::Dungeon;
+        world.command("way 4 5 6");
+        assert!(!world.remove(1));
+        assert!(!world.remove(0) && !world.remove(3));
+        assert!(world.remove(2));
+        world.island = Island::Hub;
+        assert!(world.remove(1));
+        assert!(world.saved.is_empty());
     }
 }
