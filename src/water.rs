@@ -72,25 +72,38 @@ pub struct Water {
     planned: u8,
     /// The tab list has the puzzle as finished.
     done: bool,
+    /// A tap would not reach the lever now.
+    sneaking: bool,
 }
 
 impl Water {
     /// Every tick in the room. `look` allows reading the board's pattern,
     /// `done` is the tab list's word that the puzzle is finished.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, block: Blocks, lever: Levers, frame: Frame, entered: bool, look: bool, optimized: bool, done: bool, now: Instant) {
-        self.done = done;
+    pub fn tick(&mut self, block: Blocks, lever: Levers, frame: Frame, entered: bool, look: bool, optimized: bool, done: bool, sneaking: bool, now: Instant) {
+        (self.done, self.sneaking) = (done, sneaking);
         if done {
             return;
         }
         let states = LEVERS.map(|l| lever(frame.real(l.1)));
         let Some(pattern) = self.pattern else {
-            if !look {
+            self.on = states;
+            let Some(shut) = read_gates(block, frame) else { return };
+            self.shut = shut;
+            // A room somebody started is read with any gates, once it is as new.
+            let as_new = states == [Some(false); 7] && self.moved.is_none_or(|m| now.duration_since(m) >= CALM);
+            if !look || shut == 0 || (shut.count_ones() != 3 && !as_new) {
                 return;
             }
-            if let Some((pattern, shut)) = read_water(block, frame) {
-                (self.pattern, self.optimized, self.on, self.shut) = (Some(pattern), optimized, states, shut);
+            if let Some(pattern) = read_pattern(block, frame) {
+                (self.pattern, self.optimized) = (Some(pattern), optimized);
+                self.pulled = states.map(|s| s == Some(true));
                 self.plan(pattern, now);
+                // Water already on: that run cannot be timed, so it is drained.
+                if self.pulled[WATER_LEVER] {
+                    self.steps.clear();
+                    (self.opened, self.moved) = (Some(now), Some(now));
+                }
             }
             return;
         };
@@ -224,6 +237,9 @@ impl Water {
         let gates = self.shut.count_ones();
         match () {
             () if self.solved() => "solved".into(),
+            () if self.pattern.is_none() && self.shut != 0 && self.on.contains(&Some(true)) => {
+                format!("put the levers back, {gates} gates shut")
+            }
             () if self.pattern.is_none() => "layout not recognised (already started?)".into(),
             () if self.steps.is_empty() => format!("waiting for the water, {gates} gates shut"),
             () => format!("{} pulls left, {gates} gates shut", self.steps.len()),
@@ -234,6 +250,11 @@ impl Water {
     fn labels(&self, now: Instant) -> Vec<(usize, String)> {
         if self.solved() {
             return Vec::new();
+        }
+        let act = |label: &str| String::from(if self.sneaking { "STOP SNEAKING" } else { label });
+        if self.pattern.is_none() {
+            let on = |i: &usize| self.shut != 0 && self.on[*i] == Some(true);
+            return [WATER_LEVER, 0, 1, 2, 3, 4, 5].into_iter().filter(on).map(|i| (i, act("PUT BACK"))).collect();
         }
         if self.steps.is_empty() {
             return self.opened.map(|_| (WATER_LEVER, "WAIT".into())).into_iter().collect();
@@ -246,11 +267,11 @@ impl Water {
             .map(|s| {
                 let left = s.time - self.elapsed(now);
                 let label = match s.kind {
-                    Kind::Again => "CLICK AGAIN!".into(),
-                    Kind::Stop => "WATER OFF".into(),
+                    Kind::Again => act("CLICK AGAIN!"),
+                    Kind::Stop => act("WATER OFF"),
                     Kind::Pull if left > 0.0 => format!("{left:.1}s"),
                     Kind::Pull if self.opened.is_none() && s.lever == WATER_LEVER && first => "CLICK LAST".into(),
-                    Kind::Pull => "CLICK ME!".into(),
+                    Kind::Pull => act("CLICK ME!"),
                 };
                 (s.lever, label)
             })
@@ -264,7 +285,7 @@ impl Water {
             // Stack the labels of one lever.
             let above = labels[..n].iter().filter(|l| l.0 == *i).count() as f64;
             draw::tag_far(draw, [at[0], at[1] + 1.0 + above * 0.4, at[2]], label);
-            if n < 2 && !self.steps.is_empty() {
+            if n < 2 && label != "WAIT" {
                 let color = if n == 0 { GREEN } else { GOLD };
                 draw::cube(frame.real(LEVERS[*i].1), color, lines);
                 if n == 0 {
@@ -299,22 +320,20 @@ fn read_gates(block: Blocks, frame: Frame) -> Option<u8> {
     Some(shut)
 }
 
-/// The board pattern and which three wool gates are shut.
-fn read_water(block: Blocks, frame: Frame) -> Option<(u8, u8)> {
-    let shut = read_gates(block, frame)?;
+/// Which board it is, by its marker block.
+fn read_pattern(block: Blocks, frame: Frame) -> Option<u8> {
     let is = |p: Pos, wanted: &str| block(frame.real(p)).is_some_and(|id| id == wanted);
-    let pattern = if is([14, 77, 27], "terracotta") {
-        0
+    if is([14, 77, 27], "terracotta") {
+        Some(0)
     } else if is([16, 78, 27], "emerald_block") {
-        1
+        Some(1)
     } else if is([14, 78, 27], "diamond_block") {
-        2
+        Some(2)
     } else if is([14, 78, 27], "quartz_block") {
-        3
+        Some(3)
     } else {
-        return None;
-    };
-    (shut.count_ones() == 3).then_some((pattern, shut))
+        None
+    }
 }
 
 #[cfg(test)]
@@ -340,12 +359,13 @@ mod tests {
         gates: u8,
         optimized: bool,
         done: bool,
+        sneaking: bool,
         now: Instant,
     }
 
     impl Room {
         fn new(frame: Frame, pattern: u8, gates: u8, optimized: bool) -> Self {
-            let mut r = Room { water: Water::default(), frame, pattern, levers: [false; 7], gates, optimized, done: false, now: Instant::now() };
+            let mut r = Room { water: Water::default(), frame, pattern, levers: [false; 7], gates, optimized, done: false, sneaking: false, now: Instant::now() };
             r.see(true);
             r
         }
@@ -358,7 +378,7 @@ mod tests {
                 Some(id.to_string())
             };
             let lever = |p: Pos| LEVERS.iter().position(|l| frame.real(l.1) == p).map(|i| levers[i]);
-            self.water.tick(&block, &lever, frame, entered, true, self.optimized, self.done, self.now);
+            self.water.tick(&block, &lever, frame, entered, true, self.optimized, self.done, self.sneaking, self.now);
         }
 
         fn wait(&mut self, secs: f32) {
@@ -656,6 +676,51 @@ mod tests {
             r.splash([0, 60, 30]);
             assert!(r.water.moved.is_some());
         }
+    }
+
+    #[test]
+    fn a_started_room_is_put_back_first() {
+        let mut r = first();
+        r.water = Water::default();
+        (r.levers[1], r.levers[3], r.levers[WATER_LEVER], r.gates) = (true, true, true, 0b11);
+        r.see(true);
+        let back = |i| (i, "PUT BACK".to_string());
+        assert_eq!(r.labels(), [back(WATER_LEVER), back(1), back(3)]);
+        assert_eq!(r.water.status(), "put the levers back, 2 gates shut");
+        for i in [WATER_LEVER, 1, 3] {
+            r.flip(i);
+        }
+        assert!(r.water.pattern.is_some());
+        while r.gates != 0 {
+            r.run();
+            if r.gates != 0 {
+                r.flow(1.0);
+                r.pull(WATER_LEVER);
+                r.wait(3.1);
+            }
+        }
+        assert!(r.water.solved());
+    }
+
+    #[test]
+    fn five_open_gates_are_not_solved() {
+        let mut r = first();
+        r.water = Water::default();
+        r.gates = 0;
+        r.see(true);
+        assert!(r.labels().is_empty() && !r.water.solved());
+        r.gates = 0b111;
+        r.see(false);
+        assert!(r.water.pattern.is_some() && !r.labels().is_empty());
+    }
+
+    #[test]
+    fn sneaking_is_told_instead_of_a_click() {
+        let mut r = first();
+        r.sneaking = true;
+        r.see(false);
+        assert!(r.says(1, "STOP SNEAKING") && r.says(4, "7.9s"));
+        assert!(!r.says(1, "CLICK ME!"));
     }
 
     #[test]
