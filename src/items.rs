@@ -75,11 +75,17 @@ fn convert(host: &dyn ClientHost, stack: &ItemStack) -> Item {
     Item { id, name, lore: lore(host, stack), ethermerge, tuned }
 }
 
+/// The sneak key is read on its own, far more often than the items: a Spring
+/// Boots pling right after it is pressed has to count.
+pub fn sneaking(host: &dyn ClientHost) -> bool {
+    host.local_player().is_some_and(|p| p.entity().is_shift_key_down(host).unwrap_or(false))
+}
+
 /// `hotbar` also looks for the Dungeon Breaker.
 pub fn read(host: &dyn ClientHost, gear: &mut Gear, hotbar: bool) {
     let Some(player) = host.local_player() else { return };
     let selected = player.selected_slot(host).unwrap_or(0) as u32;
-    gear.sneaking = player.entity().is_shift_key_down(host).unwrap_or(false);
+    gear.sneaking = sneaking(host);
     if !gear.fresh.due((selected, hotbar)) {
         return;
     }

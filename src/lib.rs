@@ -70,6 +70,7 @@ use mod_api::{
     SubmitCustomGeometryEvent, ScreenRenderPostEvent, Text, ClientPacketEvent,
     ClientParticleAddEvent, ClientTickPreEvent, GuiLayerPreEvent, PlayerTickPreEvent, CameraType, HostSide, ParticleKey, RightClickBlockEvent, SoundPlay, ScreenClosingEvent,
     InteractionKeyMappingTriggeredEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, RenderFramePreEvent,
+    ClientTakeItemEntityEvent,
 };
 use std::path::PathBuf;
 use std::collections::HashSet;
@@ -213,6 +214,8 @@ const PARTY_GROUPS: [(&str, &[&str]); 10] = [
     ("Invites", &["p-reinvite", "p-invite", "p-autoinvite"]),
 ];
 const POLL_TICKS: u32 = 10;
+/// The tick in each of those that polls: one that no other slow work lands on.
+const POLL_AT: u32 = 7;
 
 /// A switch that starts on.
 struct On(bool);
@@ -297,6 +300,8 @@ struct State {
     lag_line: bool,
     /// Play the secret click sound on the next tick.
     secret_chime: bool,
+    /// The dungeon or Kuudra run has ended: the next level starts afresh.
+    run_over: bool,
     /// The hit areas mounted on the menu screen.
     mounted: Vec<[f32; 4]>,
     saves: timers::Invincibility,
@@ -960,7 +965,8 @@ impl State {
             self.puzzles.follow(at, turn);
         }
         self.secrets.follow(at);
-        if let Some((name, frame)) = room {
+        let own = self.own.as_ref().map(|o| o.0.as_str());
+        if let Some((name, frame)) = room.filter(|_| !secrets::ghost(&self.dungeon.team, own)) {
             self.secrets.near(name, frame, at, |pos| {
                 let block = level.block_state(host, pos).and_then(|s| s.block().id(host));
                 block.is_some_and(|id| !world::secret_block(id))
@@ -1063,6 +1069,10 @@ impl State {
             self.secrets.clear_all();
             return vec![prefixed("Cleared every room", "green")];
         }
+        const USAGE: &str = "/odin secret add [label] | remove | clear [all] | import [file name]";
+        if !matches!(word, "add" | "remove") && !(word == "clear" && label.is_empty()) {
+            return vec![prefixed(USAGE, "red")];
+        }
         // The last room is still held in one not known yet: do not edit that.
         let here = self.here.filter(|&h| !self.scan.elsewhere(h));
         let (Some((room, frame)), Some(here)) = (self.room(), here) else {
@@ -1077,13 +1087,14 @@ impl State {
                 let count = self.secrets.add(room, frame, at, label);
                 format!("Saved {what} in {room} ({count} there)")
             }
-            "remove" if self.secrets.remove(room, frame, here) => format!("Removed the nearest point in {room}"),
-            "remove" => format!("No points in {room}"),
-            "clear" if label.is_empty() => {
+            "remove" => match self.secrets.remove(room, frame, here) {
+                Some(what) => format!("Removed from {room}: {what}"),
+                None => format!("No points in {room}"),
+            },
+            _ => {
                 self.secrets.clear(room);
                 format!("Cleared {room}")
             }
-            _ => "/odin secret add [label] | remove | clear [all] | import [file name]".into(),
         };
         vec![prefixed(&text, "green")]
     }
@@ -1178,6 +1189,31 @@ impl State {
         self.notes.clear();
         self.announce.leave();
         self.actions.leave();
+        self.alerts = Alerts::default();
+        self.chime = false;
+        self.secret_chime = false;
+        self.run_over = false;
+    }
+
+    /// A level change after the end of a run forgets it. One in the middle of a
+    /// run is a rejoin, which keeps what is known.
+    fn end_run(&mut self) {
+        if std::mem::take(&mut self.run_over) {
+            self.leave_server();
+        }
+    }
+
+    /// A secret taken without a click: a bat killed or an item picked up.
+    fn picked(&mut self, at: [f64; 3], reach: i32) {
+        if self.location.island != Island::Dungeon {
+            return;
+        }
+        // No room in the boss fight.
+        let Some((room, frame)) = self.room() else { return };
+        let at = at.map(|v| v.floor() as i32);
+        if self.secrets.picked(room, frame, at, reach) && self.world.config.chime {
+            self.secret_chime = true;
+        }
     }
 
     fn load(&mut self, data: &str) {
@@ -1244,6 +1280,7 @@ impl State {
         }
         if self.croesus.tab(&self.snapshot.tab) && self.ui.enabled("chests") {
             self.alert("Chest limit reached!");
+            self.chime = true;
         }
     }
 
@@ -1264,9 +1301,10 @@ impl State {
         self.dungeon.footer(&text::strip_codes(&self.snapshot.footer));
         if let Some(mark) = self.dungeon.score_alert() {
             self.alert(&format!("{mark} Score!"));
-            if let Some(started) = self.started.filter(|_| mark == 300 && self.ui.enabled("score")) {
+            self.chime = true;
+            if let Some(started) = self.started.filter(|_| self.ui.enabled("score")) {
                 let secs = started.elapsed().as_secs();
-                self.notes.push(format!("300 score reached in {}:{:02}", secs / 60, secs % 60));
+                self.notes.push(format!("{mark} score reached in {}:{:02}", secs / 60, secs % 60));
             }
         }
     }
@@ -1313,6 +1351,10 @@ impl State {
         self.warp.chat(message, now);
         self.secrets.chat(message);
         if message == "Starting in 1 second." {
+            // A second start: the new run is on a server with the same name.
+            if self.started.is_some() {
+                self.leave_server();
+            }
             self.started = Some(now);
             let run = matches!(self.location.island, Island::Dungeon | Island::Kuudra);
             if let Some(floor) = self.location.floor.clone().filter(|_| run) {
@@ -1320,12 +1362,21 @@ impl State {
             }
             return Vec::new();
         }
+        let line = message.trim();
+        // The indent tells the server's header from a player's chat.
+        if ((message.starts_with(' ') && line == "> EXTRA STATS <") || line.starts_with("☠ Defeated "))
+            && matches!(self.location.island, Island::Dungeon | Island::Kuudra)
+        {
+            self.run_over = true;
+        }
         if items::rag_cancelled(message) {
             self.alert("Ragnarock cancelled!");
+            self.chime = true;
         }
         let server = self.performance.tps.server(now);
         if let Some(name) = self.saves.chat(message, &self.gear.head.lore, server) {
             self.alert(&format!("{name} saved you!"));
+            self.chime = true;
             if self.location.island == Island::Dungeon {
                 let used = self.saves.rows(server).count();
                 self.announce.saved(name, used, now);
@@ -1764,6 +1815,12 @@ fn mark_leap(
     }
 }
 
+/// Where the view is from, which sneaking and spectating move. Without a camera
+/// entity it is taken to be a standing player's eye.
+fn camera_eye(view: Option<[f64; 3]>, feet: Option<[f64; 3]>) -> Option<[f64; 3]> {
+    view.or_else(|| feet.map(|[x, y, z]| [x, y + 1.62, z]))
+}
+
 #[mod_api::sunrise_mod]
 impl Hooks for OdinPort {
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
@@ -1897,6 +1954,7 @@ impl Hooks for OdinPort {
             let breaker = s.location.island == Island::Dungeon && s.ui.enabled("breaker");
             items::read(host, &mut s.gear, breaker);
         }
+        s.gear.sneaking = items::sneaking(host);
         let State { spring, gear, .. } = &mut *s;
         spring.tick(gear);
         let State { gyro, location, dungeon, gear, .. } = &mut *s;
@@ -1929,6 +1987,7 @@ impl Hooks for OdinPort {
         }
         if let Some(message) = s.world.marks.alert.take() {
             s.alert(message);
+            s.chime = true;
         }
         let extra = s.extra.tick(Instant::now());
         if !extra.is_empty() {
@@ -1937,7 +1996,7 @@ impl Hooks for OdinPort {
             reply(host, extra.iter().map(|line| prefixed(line, "gold")).collect());
             s = lock(&self.state);
         }
-        if s.ticks % POLL_TICKS == 0 {
+        if s.ticks % POLL_TICKS == POLL_AT {
             s.snapshot = location::read(host);
             s.location = location::parse(&s.snapshot);
             // Speed is an attribute of the player, not part of the action bar.
@@ -1953,11 +2012,12 @@ impl Hooks for OdinPort {
             s.performance.ping = host.client_session().client_latency().filter(|ms| *ms > 1);
             s.read_dungeon();
             s.read_chests();
+        }
+        if s.location.island == Island::Dungeon {
+            // Every tick, so clearing work stops as the boss fight starts.
             if let Some([x, _, z]) = host.local_player().and_then(|p| p.entity().position_at(host, 1.0)) {
                 s.dungeon.update_boss(x, z);
             }
-        }
-        if s.location.island == Island::Dungeon {
             let State { solvers, dungeon, ticks, .. } = &mut *s;
             solvers.tick(host, !dungeon.in_boss, &dungeon.floor, ticks.wrapping_add(5));
             s.tick_rooms(host, &self.players);
@@ -1981,7 +2041,7 @@ impl Hooks for OdinPort {
                 s.chime = true;
             }
         }
-        if s.ticks % POLL_TICKS == 0 {
+        if s.ticks % POLL_TICKS == POLL_AT {
             s.refresh_tracker();
         }
         if std::mem::take(&mut s.chime) {
@@ -2149,11 +2209,21 @@ impl Hooks for OdinPort {
             return;
         }
         let (id, pitch) = (event.original.identifier.as_str(), event.original.pitch);
+        // A dungeon bat's own quiet sound: it was killed, maybe from afar.
+        let bat = matches!(id, "minecraft:entity.bat.hurt" | "minecraft:entity.bat.death");
+        if bat && (event.original.volume - 0.1).abs() < 0.001 {
+            lock(&self.state).picked(event.original.position, 5);
+            return;
+        }
         let wanted = matches!(id, "minecraft:block.note_block.pling" | "minecraft:entity.firework_rocket.launch");
         if !wanted && !id.starts_with("minecraft:entity.wolf") {
             return;
         }
         let mut s = lock(&self.state);
+        // Sneak may have been pressed since the last tick.
+        if id == "minecraft:block.note_block.pling" {
+            s.gear.sneaking = items::sneaking(host);
+        }
         let State { spring, gear, .. } = &mut *s;
         spring.sound(id, pitch, gear);
         if let Some(strength) = items::rag_cast(id, pitch, gear) {
@@ -2176,10 +2246,10 @@ impl Hooks for OdinPort {
         let partial = event.view.partial_tick;
         // Asked once a frame.
         let feet = host.local_player().and_then(|p| p.entity().position_at(host, partial));
-        let eye = feet.map_or([0.0; 3], |[x, y, z]| [x, y + 1.62, z]);
+        let eye = camera_eye(event.view.camera_entity_eye, feet);
         // Fills and name tags are gathered and picked by distance from the eye.
         let mut scene = std::mem::take(&mut s.scene);
-        s.markers(&mut scene, eye);
+        s.markers(&mut scene, eye.unwrap_or_default());
         let server = s.performance.tps.server(Instant::now());
         s.world.moving(host, partial, &mut scene.lines, &mut *event.draw, server);
         let height = f64::from(s.spring.blocks());
@@ -2193,10 +2263,10 @@ impl Hooks for OdinPort {
             if let Some([x, y, z]) = feet {
                 s.beams.draw(&mut *event.draw, [x, y, z]);
                 let now = s.puzzle_time();
-                s.puzzles.draw(&mut *event.draw, [x, y + 1.62, z], now);
+                s.puzzles.draw(&mut *event.draw, eye.unwrap_or_default(), now);
             }
             let server = s.performance.tps.server(Instant::now());
-            s.boss.draw(&mut *event.draw, feet.map(|[x, y, z]| [x, y + 1.62, z]), server);
+            s.boss.draw(&mut *event.draw, eye, server);
         }
         if s.location.island == Island::Kuudra {
             s.kuudra.draw(host, &mut *event.draw, feet);
@@ -2425,6 +2495,7 @@ impl Hooks for OdinPort {
 
     fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelUnloadEvent<'_>) {
         let mut s = lock(&self.state);
+        s.end_run();
         s.world.leave();
         s.performance.tps = Default::default();
         s.stats = Default::default();
@@ -2435,6 +2506,21 @@ impl Hooks for OdinPort {
         s.actions.leave();
         // Entity ids start again in the next level.
         self.players.clear();
+    }
+
+    /// An item picked up by the player, or by a teammate close by. Its name
+    /// cannot be read on a client, so any item counts.
+    fn client_take_item_entity(&self, host: &dyn ClientHost, event: &mut ClientTakeItemEntityEvent) {
+        let item = event.collected;
+        if !item.kind(host).and_then(|k| k.id(host)).is_some_and(|id| id == "minecraft:item") {
+            return;
+        }
+        let Some(player) = host.local_player().map(|p| p.entity()) else { return };
+        let (Some(at), Some(me)) = (item.position_at(host, 1.0), player.position_at(host, 1.0)) else { return };
+        let own = event.collector.is_some_and(|c| c.id() == player.id());
+        if own || (0..3).map(|i| (at[i] - me[i]).powi(2)).sum::<f64>() <= 36.0 {
+            lock(&self.state).picked(at, 3);
+        }
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
@@ -3139,5 +3225,113 @@ mod tests {
     fn no_hook_makes_the_engine_set_up_every_screen() {
         // Spelled in two halves, so that this line is not found.
         assert!(!include_str!("lib.rs").contains(concat!("fn screen_", "init_")));
+    }
+
+    fn in_a_dungeon() -> State {
+        let mut s = State::default();
+        s.location.in_skyblock = true;
+        s.location.island = Island::Dungeon;
+        s.location.floor = Some("F7".into());
+        s
+    }
+
+    #[test]
+    fn a_second_start_forgets_the_last_run() {
+        let mut s = in_a_dungeon();
+        s.chat("Starting in 1 second.");
+        s.dungeon.mimic = true;
+        s.alert("300 Score!");
+        (s.chime, s.secret_chime) = (true, true);
+        s.chat("Starting in 1 second.");
+        assert!(!s.dungeon.mimic && s.started.is_some());
+        assert!(!s.chime && !s.secret_chime && s.alerts.texts().next().is_none());
+        // The new run is timed.
+        s.chat("[NPC] Mort: Here, I found this map when I first entered the dungeon.");
+        assert!(!s.splits.rows(Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn a_new_level_forgets_a_run_only_after_its_end() {
+        for end in ["                             > EXTRA STATS <", "       ☠ Defeated Necron in 05m 12s"] {
+            let mut s = in_a_dungeon();
+            s.dungeon.mimic = true;
+            // A rejoin in the middle of the run.
+            s.chat("Party > Alex: > EXTRA STATS <");
+            s.chat("> EXTRA STATS <");
+            s.end_run();
+            assert!(s.dungeon.mimic);
+            s.chat(end);
+            assert!(s.dungeon.mimic, "the run is still shown until the level goes");
+            s.end_run();
+            assert!(!s.dungeon.mimic && !s.run_over, "{end}");
+        }
+    }
+
+    #[test]
+    fn these_alerts_make_a_sound() {
+        let sound = |run: &dyn Fn(&mut State)| {
+            let mut s = in_a_dungeon();
+            run(&mut s);
+            std::mem::take(&mut s.chime)
+        };
+        assert!(sound(&|s| drop(s.chat("Ragnarock was cancelled due to taking damage!"))));
+        assert!(sound(&|s| drop(s.chat("Your Phoenix Pet saved you from certain death!"))));
+        assert!(sound(&|s| {
+            assert_eq!(s.ui.toggle("chests"), Ok(true));
+            s.snapshot.tab = vec![" Unclaimed chests: 99".into()];
+            s.read_chests();
+        }));
+        assert!(!sound(&|s| s.read_dungeon()));
+    }
+
+    #[test]
+    fn both_score_marks_say_when_and_sound() {
+        let mut s = in_a_dungeon();
+        s.chat("Starting in 1 second.");
+        s.dungeon.secrets = 40;
+        s.dungeon.secrets_percent = 100.0;
+        s.dungeon.completed_rooms = 36;
+        s.dungeon.cleared_percent = 100;
+        s.dungeon.in_boss = true;
+        // Three deaths take five points.
+        s.dungeon.deaths = 8;
+        s.dungeon.crypts = 0;
+        for (deaths, mark) in [(16, "270"), (0, "300")] {
+            s.dungeon.deaths = deaths;
+            s.dungeon.crypts = 5;
+            s.read_dungeon();
+            assert!(std::mem::take(&mut s.chime), "{mark}");
+            let want = format!("{mark} score reached in 0:00");
+            assert_eq!(std::mem::take(&mut s.notes), [want], "score {}", s.dungeon.score());
+        }
+    }
+
+    #[test]
+    fn an_unknown_secret_word_shows_the_usage_anywhere() {
+        let mut s = State::default();
+        let usage = [prefixed("/odin secret add [label] | remove | clear [all] | import [file name]", "red")];
+        for args in ["", "ad", "clear room"] {
+            assert_eq!(s.secret(args), usage, "{args}");
+        }
+        assert_eq!(s.secret("add"), [prefixed("This room is not recognised yet.", "red")]);
+    }
+
+    #[test]
+    fn the_eye_is_the_cameras() {
+        let feet = Some([1.0, 64.0, 2.0]);
+        assert_eq!(camera_eye(Some([1.0, 65.27, 2.0]), feet), Some([1.0, 65.27, 2.0]));
+        assert_eq!(camera_eye(None, feet), Some([1.0, 65.62, 2.0]));
+        assert_eq!(camera_eye(None, None), None);
+    }
+
+    /// The hooks need a running game, so the order in them is checked as text.
+    #[test]
+    fn sneak_is_read_right_before_the_spring_uses_it() {
+        let source = include_str!("lib.rs");
+        for used in [concat!("spring.ti", "ck(gear)"), concat!("spring.so", "und(id, pitch, gear)")] {
+            let before = &source[..source.find(used).unwrap()];
+            let close: Vec<&str> = before.lines().rev().take(5).collect();
+            assert!(close.iter().any(|l| l.contains(concat!("items::snea", "king(host)"))), "{used}");
+        }
     }
 }
