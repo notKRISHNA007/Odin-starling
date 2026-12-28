@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Next version
+## 0.9.8 (not built yet)
 
 - Room clear alert: "Room Cleared!" is white and "Room Complete!" is green, like the check marks on the map. Both were red.
 

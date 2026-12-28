@@ -101,6 +101,10 @@ room, type `/odin room` and send the reply.
 - [ ] Blood Camp: boxes where mobs stop, "Kill Mobs" alert, no boxes on pets
 - [ ] Secret waypoints: click a secret, `/odin secret add chest`, and check it is there next run
 
+## Fix in 0.9.8
+- [ ] The Team box (off by default) covers the hearts and part of the hotbar with five players in it. Until then, move it with Edit HUD. Just raising it puts it under the boss timers, so it needs a new place or has to grow upwards; boxes left at the old place must move too
+- [x] "Room Cleared!" was red: now white, and "Room Complete!" green (in the code, not in the 0.9.7 file; needs testing)
+
 ## Before the submission to Starling
 - [x] Docs, banner, `page.toml` and icon (A for now, B is in `art/`)
 - [x] Five preview pictures in `page/`, drawn by the mod's own code outside the game
@@ -112,7 +116,6 @@ room, type `/odin room` and send the reply.
 ## Known problems
 - [ ] First quiz question not confirmed: the mod prints an unmatched question in chat
 - [ ] Kuudra tracker box can overlap the middle boxes
-- [ ] The Team box (off by default) covers the hearts and part of the hotbar with five players in it: move it with Edit HUD for now
 - [ ] On very small screens the dungeon column covers the end of the hotbar, and the Party tab has many pages
 - [ ] Three long alerts briefly cover the top left box
 - [ ] Party leader is unknown when the game starts mid-party, until `/p list` is typed
