@@ -13,7 +13,7 @@ pub fn replace(line: &str, from: &str, to: &str) -> Option<String> {
     if from.is_empty() || to.is_empty() || !line.contains(from) {
         return None;
     }
-    let coloured = to.split('§').skip(1).any(|code| code.starts_with(|c: char| c.is_ascii_hexdigit()));
+    let styled = to.contains('§');
     let (mut out, mut done, mut start) = (String::new(), 0, None);
     let mut chars = line.char_indices();
     loop {
@@ -30,7 +30,7 @@ pub fn replace(line: &str, from: &str, to: &str) -> Option<String> {
             if &line[s..end] == from {
                 out.push_str(&line[done..s]);
                 out.push_str(to);
-                if coloured {
+                if styled {
                     out.push_str(&style_before(&line[..s]));
                 }
                 done = end;
@@ -90,6 +90,7 @@ mod tests {
         assert_eq!(go("Kris hi", "§6Boss"), "§6Boss§r hi");
         assert_eq!(go("§c§lx §b§l§nKris hi", "§6Boss"), "§c§lx §b§l§n§6Boss§b§l§n hi");
         assert_eq!(go("§b§r§lKris hi", "§6Boss"), "§b§r§l§6Boss§r§l hi");
+        assert_eq!(go("§bKris hi", "§lBoss"), "§b§lBoss§b hi");
         // A name without a colour leaves the line's own.
         assert_eq!(go("§bKris hi", "Boss"), "§bBoss hi");
     }
