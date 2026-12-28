@@ -525,13 +525,12 @@ impl World {
     }
 
     /// The mob boxes, timers and teleport target, drawn every frame.
-    pub fn moving(&self, host: &dyn ClientHost, partial: f32, lines: &mut Vec<WorldLine>, draw: &mut dyn WorldDrawContext) {
+    pub fn moving(&self, host: &dyn ClientHost, partial: f32, lines: &mut Vec<WorldLine>, draw: &mut dyn WorldDrawContext, server: Instant) {
         self.mob_boxes(host, partial, lines);
         let marks = &self.marks;
-        let now = Instant::now();
-        for &(at, back) in marks.pots.iter().filter(|p| p.1 > now && self.config.terracotta) {
+        for &(at, back) in marks.pots.iter().filter(|p| p.1 > server && self.config.terracotta) {
             let [x, y, z] = block(at);
-            draw::tag_far(draw, [x + 0.5, y, z + 0.5], &format!("{:.1}s", (back - now).as_secs_f32()));
+            draw::tag_far(draw, [x + 0.5, y, z + 0.5], &format!("{:.1}s", (back - server).as_secs_f32()));
         }
         if let Some(t) = &self.ether {
             draw::cube_far(t.at, if t.ok { draw::GREEN } else { draw::RED }, lines);

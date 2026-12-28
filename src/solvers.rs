@@ -507,7 +507,8 @@ impl Solvers {
     }
 
     /// Returns an alert naming the quiz answer.
-    pub fn chat(&mut self, host: &dyn ClientHost, message: &str) -> Option<String> {
+    /// `server` is server time, which the countdowns run on.
+    pub fn chat(&mut self, host: &dyn ClientHost, message: &str, server: Instant) -> Option<String> {
         // The device opens anew after this line.
         if message == "[BOSS] Storm: I should have known that I stood no chance." {
             self.simon.storm_down();
@@ -521,7 +522,7 @@ impl Solvers {
         if self.heard_weirdo(message) {
             self.find_chests(host);
         }
-        self.countdowns(message, Instant::now());
+        self.countdowns(message, server);
         self.quiz(message, Instant::now())
     }
 
