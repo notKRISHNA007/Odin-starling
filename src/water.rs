@@ -68,14 +68,19 @@ pub struct Water {
     last_pull: Option<Instant>,
     /// One bit per shut gate: purple, orange, blue, green, red.
     shut: u8,
-    solved: bool,
+    /// The shut gates the steps were planned for.
+    planned: u8,
+    /// The tab list has the puzzle as finished.
+    done: bool,
 }
 
 impl Water {
-    /// Every tick in the room. `look` allows reading the board's pattern.
+    /// Every tick in the room. `look` allows reading the board's pattern,
+    /// `done` is the tab list's word that the puzzle is finished.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, block: Blocks, lever: Levers, frame: Frame, entered: bool, look: bool, optimized: bool, now: Instant) {
-        if self.solved {
+    pub fn tick(&mut self, block: Blocks, lever: Levers, frame: Frame, entered: bool, look: bool, optimized: bool, done: bool, now: Instant) {
+        self.done = done;
+        if done {
             return;
         }
         let states = LEVERS.map(|l| lever(frame.real(l.1)));
@@ -106,10 +111,13 @@ impl Water {
         }
         let Some(shut) = read_gates(block, frame) else { return };
         self.shut = shut;
+        // Water still flowing may shut a gate again, so nothing is dropped.
         if shut == 0 {
-            self.solved = true;
-            self.steps.clear();
             return;
+        }
+        // Until the water is in, a gate that turned over changes the run.
+        if self.opened.is_none() && shut != self.planned {
+            self.plan(pattern, now);
         }
         let calm = match self.moved {
             Some(moved) => now.duration_since(moved) >= CALM,
@@ -125,6 +133,11 @@ impl Water {
             let time = self.elapsed(now);
             self.steps.push(Step { time, lever: WATER_LEVER, kind: Kind::Stop, since: now });
         }
+    }
+
+    /// Every gate is open, or the puzzle is over for good.
+    fn solved(&self) -> bool {
+        self.done || (self.pattern.is_some() && self.shut == 0)
     }
 
     fn elapsed(&self, now: Instant) -> f32 {
@@ -172,6 +185,7 @@ impl Water {
         let slots: String = (0..5).filter(|k| target(self.shut) & (1 << k) != 0).map(|k| char::from(b'0' + k)).collect();
         let set = if self.optimized { WATER_OPTIMIZED } else { WATER };
         let Some((.., levers)) = set.iter().find(|w| w.0 == pattern && w.1 == slots) else { return };
+        self.planned = self.shut;
         self.steps.clear();
         (self.opened, self.closed_at, self.moved) = (None, None, None);
         for (i, &(name, _)) in LEVERS.iter().enumerate() {
@@ -198,8 +212,10 @@ impl Water {
     }
 
     /// A block changed; water flowing keeps its id.
-    pub fn block_changed(&mut self, old: &str, new: &str, now: Instant) {
-        if [old, new].iter().any(|id| id.trim_start_matches("minecraft:") == "water") {
+    pub fn block_changed(&mut self, frame: Frame, pos: Pos, old: &str, new: &str, now: Instant) {
+        // Other rooms' water does not count.
+        let [x, _, z] = frame.relative(pos);
+        if (0..=31).contains(&x) && (0..=31).contains(&z) &&  [old, new].iter().any(|id| id.trim_start_matches("minecraft:") == "water") {
             self.moved = Some(now);
         }
     }
@@ -207,8 +223,8 @@ impl Water {
     pub fn status(&self) -> String {
         let gates = self.shut.count_ones();
         match () {
+            () if self.solved() => "solved".into(),
             () if self.pattern.is_none() => "layout not recognised (already started?)".into(),
-            () if self.solved => "solved".into(),
             () if self.steps.is_empty() => format!("waiting for the water, {gates} gates shut"),
             () => format!("{} pulls left, {gates} gates shut", self.steps.len()),
         }
@@ -216,7 +232,7 @@ impl Water {
 
     /// What to write over which lever, soonest first.
     fn labels(&self, now: Instant) -> Vec<(usize, String)> {
-        if self.solved {
+        if self.solved() {
             return Vec::new();
         }
         if self.steps.is_empty() {
@@ -323,12 +339,13 @@ mod tests {
         levers: [bool; 7],
         gates: u8,
         optimized: bool,
+        done: bool,
         now: Instant,
     }
 
     impl Room {
         fn new(frame: Frame, pattern: u8, gates: u8, optimized: bool) -> Self {
-            let mut r = Room { water: Water::default(), frame, pattern, levers: [false; 7], gates, optimized, now: Instant::now() };
+            let mut r = Room { water: Water::default(), frame, pattern, levers: [false; 7], gates, optimized, done: false, now: Instant::now() };
             r.see(true);
             r
         }
@@ -341,7 +358,7 @@ mod tests {
                 Some(id.to_string())
             };
             let lever = |p: Pos| LEVERS.iter().position(|l| frame.real(l.1) == p).map(|i| levers[i]);
-            self.water.tick(&block, &lever, frame, entered, true, self.optimized, self.now);
+            self.water.tick(&block, &lever, frame, entered, true, self.optimized, self.done, self.now);
         }
 
         fn wait(&mut self, secs: f32) {
@@ -352,9 +369,14 @@ mod tests {
         /// Time passes with the water moving.
         fn flow(&mut self, secs: f32) {
             for _ in 0..(secs / 0.5).ceil() as u32 {
-                self.water.block_changed("minecraft:water", "minecraft:water", self.now);
+                self.splash([15, 60, 15]);
                 self.wait(secs / (secs / 0.5).ceil());
             }
+        }
+
+        /// Water moves at a spot in room coordinates.
+        fn splash(&mut self, at: Pos) {
+            self.water.block_changed(self.frame, self.frame.real(at), "minecraft:water", "minecraft:water", self.now);
         }
 
         fn flip(&mut self, i: usize) {
@@ -451,7 +473,7 @@ mod tests {
                     let mut r = Room::new(frame, *pattern, bits(slots), optimized);
                     assert!(r.water.pattern.is_some() && !r.water.steps.is_empty());
                     r.run();
-                    assert!(r.water.solved, "pattern {pattern} {slots}");
+                    assert!(r.water.solved(), "pattern {pattern} {slots}");
                 }
             }
         }
@@ -493,7 +515,7 @@ mod tests {
         assert!(r.says(1, "CLICK AGAIN!"));
         assert_eq!(r.water.steps.len(), left + 1);
         r.run();
-        assert!(r.water.solved);
+        assert!(r.water.solved());
     }
 
     #[test]
@@ -505,7 +527,7 @@ mod tests {
         r.wait(0.5);
         assert!(r.says(1, "CLICK AGAIN!"));
         r.run();
-        assert!(r.water.solved);
+        assert!(r.water.solved());
     }
 
     #[test]
@@ -533,7 +555,7 @@ mod tests {
         r.wait(0.5);
         assert!(r.says(0, "CLICK AGAIN!"));
         r.run();
-        assert!(r.water.solved);
+        assert!(r.water.solved());
     }
 
     #[test]
@@ -548,7 +570,7 @@ mod tests {
         assert_eq!(r.water.opened, Some(again));
         assert!(r.says(4, "7.9s"), "{:?}", r.labels());
         r.run();
-        assert!(r.water.solved);
+        assert!(r.water.solved());
     }
 
     #[test]
@@ -576,20 +598,64 @@ mod tests {
                 r.wait(3.1);
             }
         }
-        assert!(r.water.solved);
+        assert!(r.water.solved());
     }
 
     #[test]
-    fn solved_stays_solved() {
+    fn a_gate_that_shuts_again_is_spoken_of_again() {
         let mut r = first();
+        start(&mut r);
+        let steps = r.water.steps.len();
         r.gates = 0;
         r.see(false);
         assert!(r.labels().is_empty());
-        r.gates = 0b111;
+        assert_eq!(r.water.status(), "solved");
+        r.flow(1.0);
+        r.gates = 0b1;
+        r.see(false);
+        assert_eq!(r.water.steps.len(), steps);
+        assert!(!r.labels().is_empty());
+        while r.gates != 0 {
+            r.run();
+            if r.gates != 0 {
+                r.flow(1.0);
+                r.pull(WATER_LEVER);
+                r.wait(3.1);
+            }
+        }
+        assert!(r.labels().is_empty());
+    }
+
+    #[test]
+    fn a_finished_puzzle_stays_silent() {
+        let mut r = first();
+        r.done = true;
         r.pull(0);
         r.wait(20.0);
         assert!(r.labels().is_empty());
         assert_eq!(r.water.status(), "solved");
+    }
+
+    #[test]
+    fn a_gate_turning_before_the_water_changes_the_plan() {
+        let mut r = first();
+        r.gates = 0b1011;
+        r.see(false);
+        assert_eq!(r.water.planned, 0b1011);
+        r.run();
+        assert!(r.water.solved());
+    }
+
+    #[test]
+    fn water_in_another_room_does_not_count() {
+        for frame in FRAMES {
+            let mut r = Room::new(frame, 0, 0b111, false);
+            r.splash([40, 60, 15]);
+            r.splash([15, 60, -5]);
+            assert!(r.water.moved.is_none());
+            r.splash([0, 60, 30]);
+            assert!(r.water.moved.is_some());
+        }
     }
 
     #[test]
@@ -622,7 +688,7 @@ mod tests {
     fn coming_back_in_the_middle_of_a_run() {
         let mut r = first();
         start(&mut r);
-        r.water.block_changed("minecraft:water", "minecraft:water", r.now);
+        r.splash([15, 60, 15]);
         let left = r.water.steps.len();
         // A teammate makes the 7.9 s pull while we are away.
         r.levers[4] = !r.levers[4];

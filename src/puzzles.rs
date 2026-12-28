@@ -66,6 +66,8 @@ pub struct Puzzles {
     /// Creeper Beams is finished for this run.
     beams_done: bool,
     water: Water,
+    /// The tab list has Water Board as finished.
+    pub water_done: bool,
     pads: Vec<Pos>,
     visited: Vec<Pos>,
     correct: Vec<Pos>,
@@ -150,7 +152,7 @@ impl Puzzles {
         if let Some(("Water Board", frame)) = room {
             let lever = |p| level.block_property(host, p, "powered").map(|v| v == "true");
             let look = entered || ticks % 20 == 0;
-            self.water.tick(&block, &lever, frame, entered, look, self.config.water_opt, now);
+            self.water.tick(&block, &lever, frame, entered, look, self.config.water_opt, self.water_done, now);
         }
         // Reading blocks once a second is plenty.
         if entered || reread || ticks % 20 == 0 {
@@ -225,8 +227,8 @@ impl Puzzles {
 
     /// A block changed. The level may not show it yet, so go by `new`.
     pub fn block_changed(&mut self, pos: Pos, old: &str, new: &str, now: Instant) {
-        if self.room.is_some_and(|r| r.0 == "Water Board") {
-            self.water.block_changed(old, new, now);
+        if let Some(("Water Board", frame)) = self.room {
+            self.water.block_changed(frame, pos, old, new, now);
         }
         if self.room.is_some_and(|r| r.0 == "Ice Path") {
             self.path.block_changed(pos);

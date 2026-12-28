@@ -951,6 +951,8 @@ impl State {
         }
         let room = self.room();
         self.solvers.room = room;
+        let finished = |p: &dungeon::Puzzle| p.name == "Water Board" && p.mark == '✔';
+        self.puzzles.water_done = self.dungeon.puzzles.iter().any(finished);
         let now = self.puzzle_time();
         self.puzzles.tick(host, level, room, self.ticks.wrapping_add(7), now);
         if let Some(turn) = entity.rotation(host) {
