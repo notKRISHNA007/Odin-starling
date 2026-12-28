@@ -98,7 +98,7 @@ pub fn lines(name: &str, d: &Data) -> Vec<Line> {
         }),
         "saves" => d
             .saves
-            .rows(Instant::now())
+            .rows(d.performance.tps.server(Instant::now()))
             .map(|(name, left, active)| {
                 let color = if active { 0xFFFFAA00 } else { 0xFFFF5555 };
                 vec![(format!("{name} "), color), (format!("{left:.1}s"), WHITE)]
@@ -245,7 +245,7 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
             .collect(),
         "ticks" => d
             .ticks
-            .rows(Instant::now())
+            .rows(d.performance.tps.server(Instant::now()))
             .into_iter()
             .map(|(label, secs)| vec![(format!("{label} "), ACCENT), (format!("{secs:.2}s"), WHITE)])
             .collect(),

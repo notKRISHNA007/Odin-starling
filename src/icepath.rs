@@ -303,6 +303,8 @@ impl IcePath {
         let next = match &self.board {
             None => return "fish not seen".into(),
             Some((None, _)) => "board not recognised".into(),
+            // Gone, or out through the gap: not a dead end.
+            Some(_) if self.from.is_none() => "fish not seen".into(),
             Some(_) if self.path.is_empty() => "no way out from here".into(),
             Some(_) => format!("{} hits to go", self.path.len() - 1),
         };
@@ -443,6 +445,35 @@ mod tests {
         assert!(p.board.is_none());
         p.look(None, [8, 8], &read);
         assert!(p.path.is_empty());
+    }
+
+    #[test]
+    fn a_game_with_mishits() {
+        let mut world = room("air", true);
+        // A pocket the fish cannot be hit out of.
+        for [x, z] in [[7, 3], [9, 3], [8, 2], [8, 4]] {
+            world.insert([x, 66, z], "polished_andesite".to_string());
+        }
+        let read = reader(&world);
+        let mut p = IcePath::default();
+        let rest = |p: &mut IcePath, x: i32, z: i32| {
+            let at = Some([f64::from(x) + 0.5, 66.0, f64::from(z) + 0.5]);
+            p.look(at, [8, 8], &read);
+            p.look(at, [8, 8], &read);
+        };
+        rest(&mut p, 0, 0);
+        // A hit that did not move it, then one the wrong way into a dead end.
+        rest(&mut p, 0, 0);
+        assert_eq!(p.path.len(), 3);
+        rest(&mut p, 8, 3);
+        assert!(p.path.is_empty() && p.status().starts_with("no way out"));
+        // A teammate hits it back.
+        rest(&mut p, 0, 0);
+        assert_eq!(p.path.len(), 3);
+        p.look(None, [8, 8], &read);
+        assert!(p.path.is_empty() && p.status().starts_with("fish not seen"));
+        rest(&mut p, 0, 8);
+        assert_eq!(p.path, [[0, 8], [17, 8]]);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Ports of Odin's `InvincibilityTimer`, `TickTimers` and `TerminalTimes`.
-//! Odin counts server ticks; these use real time, so server lag shifts them.
+//! Odin counts server ticks, so the `now` given to the invincibility and boss
+//! timers is server time (`Tps::server`). Terminal times use real time.
 use std::time::Instant;
 
 /// Name, seconds of invincibility, cooldown seconds.

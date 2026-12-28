@@ -17,11 +17,15 @@ pub const BLUE: u32 = 0xFF7F9CE0;
 pub const PINK: u32 = 0xFFE09AC8;
 pub const ORANGE: u32 = 0xFFE89A6C;
 pub const YELLOW: u32 = 0xFFE6D77A;
+/// The last three Creeper Beams pairs.
+pub const TEAL: u32 = 0xFF4FD8D0;
+pub const BROWN: u32 = 0xFFA87C5F;
+pub const LEAF: u32 = 0xFF4E9A52;
 /// Stands for the black of a wither key, still visible at night.
 pub const DARK: u32 = 0xFF585866;
 
 /// The neon colour "Classic" shows in place of each soft one.
-const CLASSIC: [(u32, u32); 11] = [
+const CLASSIC: [(u32, u32); 14] = [
     (GREEN, 0x55FF55),
     (RED, 0xFF5555),
     (GOLD, 0xFFAA00),
@@ -33,6 +37,9 @@ const CLASSIC: [(u32, u32); 11] = [
     (ORANGE, 0xFF8800),
     (YELLOW, 0xFFFF55),
     (DARK, 0x000000),
+    (TEAL, 0x00AAAA),
+    (BROWN, 0x884411),
+    (LEAF, 0x00AA00),
 ];
 
 /// Full strength up to here, gone at `GONE` blocks.
@@ -405,7 +412,7 @@ mod tests {
             let mut shown = crate::puzzles::PAIR_COLORS.map(|c| paint(c, colors, 1.0)).to_vec();
             shown.sort_unstable();
             shown.dedup();
-            assert_eq!(shown.len(), 8, "{colors:?}");
+            assert_eq!(shown.len(), crate::puzzles::PAIR_COLORS.len(), "{colors:?}");
         }
     }
 

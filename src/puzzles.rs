@@ -7,7 +7,7 @@ use crate::scan::{Frame, Pos};
 use crate::tictactoe::TicTacToe;
 use crate::water::Water;
 use mod_api::{ClientHost, LevelRef, WorldDrawContext, WorldLine};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -49,13 +49,75 @@ const PADS: [[i32; 2]; 30] = [
     [26, 20], [26, 14], [20, 20], [20, 14], [26, 12], [26, 6], [20, 12], [20, 6], [15, 14], [15, 12],
 ];
 
+/// A tapped step comes back unless its button has moved within this time.
+const TAP: Duration = Duration::from_secs(2);
+
+struct Step {
+    /// The box to push and the button that pushes it.
+    target: Pos,
+    button: Pos,
+    /// A button has been seen there, so the step ends when it goes.
+    seen: bool,
+    tapped: Option<Instant>,
+}
+
+struct Boulder {
+    steps: Vec<Step>,
+    /// What the boxes are made of.
+    boxes: Vec<String>,
+}
+
+impl Boulder {
+    fn is_button(&self, id: &str) -> bool {
+        !is_air(id) && !self.boxes.iter().any(|b| b == id)
+    }
+
+    /// The steps still to show.
+    fn left(&self) -> impl Iterator<Item = &Step> {
+        self.steps.iter().filter(|s| s.tapped.is_none())
+    }
+
+    /// A button that goes took its box with it, whoever pushed. A later step
+    /// is only dropped when nothing is left in its place.
+    fn block_changed(&mut self, pos: Pos, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        // So does the box itself leaving, should its button stay behind.
+        if is_air(new) && self.steps.first().is_some_and(|s| s.target == pos) {
+            self.steps.remove(0);
+            return;
+        }
+        let button = self.is_button(new);
+        let Some(i) = self.steps.iter().position(|s| s.button == pos) else { return };
+        if self.is_button(old) && (i == 0 || is_air(new)) {
+            self.steps.remove(i);
+        } else {
+            self.steps[i].seen |= button;
+        }
+    }
+
+    fn clicked(&mut self, pos: Pos) {
+        let Some(i) = self.steps.iter().position(|s| s.button == pos) else { return };
+        if self.steps[i].seen {
+            self.steps[i].tapped.get_or_insert_with(Instant::now);
+        } else {
+            // Nothing to watch, so the tap is all there is.
+            self.steps.remove(i);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Puzzles {
     pub config: Config,
     room: Option<(&'static str, Frame)>,
-    /// Boxes to push as `(box, button)`. Kept for the run so progress stays.
-    boulder: Option<Vec<(Pos, Pos)>>,
-    ice: Vec<Pos>,
+    /// Boxes to push. Kept for the run so progress stays.
+    boulder: Option<Boulder>,
+    /// The room was just entered, so the boulders are looked at again.
+    entered: bool,
+    /// The path of each floor, empty until that floor is recognised.
+    ice: [Vec<Pos>; 3],
     /// Whether `ice` holds the optimized paths.
     ice_opt: bool,
     ttt: TicTacToe,
@@ -103,7 +165,10 @@ fn ray_hits(from: [f64; 3], yaw: f64, pitch: f64, min: [f64; 2], max: [f64; 2]) 
 }
 
 /// One colour for each Creeper Beams pair. None of them turns white.
-pub(crate) const PAIR_COLORS: [u32; 8] = [RED, GREEN, draw::PINK, draw::BLUE, draw::YELLOW, draw::ORANGE, WHITE, draw::PURPLE];
+pub(crate) const PAIR_COLORS: [u32; 11] = [
+    RED, GREEN, draw::PINK, draw::BLUE, draw::YELLOW, draw::ORANGE, WHITE, draw::PURPLE, draw::TEAL, draw::BROWN,
+    draw::LEAF,
+];
 
 impl Puzzles {
     pub fn leave(&mut self) {
@@ -123,17 +188,17 @@ impl Puzzles {
             return;
         }
         self.teleport -= 1;
-        let jumped = previous.is_some_and(|p| (p[0] - at[0]).hypot(p[2] - at[2]) > 1.5);
-        if jumped && (at[1] - 69.5).abs() < 0.6 && self.room.is_some_and(|r| r.0 == "Teleport Maze") {
+        let Some(from) = previous.filter(|p| (p[0] - at[0]).hypot(p[2] - at[2]) > 1.5) else { return };
+        if (at[1] - 69.5).abs() < 0.6 && self.room.is_some_and(|r| r.0 == "Teleport Maze") {
             self.teleport = 0;
-            self.teleported(at, f64::from(yaw), f64::from(pitch));
+            self.teleported(from, at, f64::from(yaw), f64::from(pitch));
         }
     }
 
     /// Every tick while clearing. `room` is the room the player is in.
     pub fn tick(&mut self, host: &dyn ClientHost, level: LevelRef, room: Option<(&'static str, Frame)>, ticks: u32, now: Instant) {
-        let entered = self.room != room;
-        self.room = room;
+        let entered = self.enter_room(room);
+        self.expire_taps(Instant::now());
         let reread = std::mem::take(&mut self.reread);
         // The entity readers need the room's centre only.
         if let Some((name, frame)) = room.filter(|_| ticks % 5 == 0) {
@@ -160,17 +225,40 @@ impl Puzzles {
         }
     }
 
+    fn enter_room(&mut self, room: Option<(&'static str, Frame)>) -> bool {
+        let entered = self.room != room;
+        self.room = room;
+        self.entered |= entered;
+        entered
+    }
+
+    fn expire_taps(&mut self, now: Instant) {
+        for step in self.boulder.iter_mut().flat_map(|b| &mut b.steps) {
+            step.tapped = step.tapped.filter(|&t| now.saturating_duration_since(t) < TAP);
+        }
+    }
+
     fn read(&mut self, block: Blocks) {
         let Some((name, frame)) = self.room else { return };
+        let entered = std::mem::take(&mut self.entered);
         if self.ice_opt != self.config.ice_opt {
-            self.ice.clear();
+            self.ice = Default::default();
             self.ice_opt = self.config.ice_opt;
         }
         match name {
-            "Boulder" if self.boulder.is_none() => self.boulder = read_boulder(block, frame),
-            "Ice Fill" if self.ice.is_empty() => {
+            // An unknown layout keeps what we have.
+            "Boulder" if entered || self.boulder.is_none() => {
+                if let Some(fresh) = read_boulder(block, frame) {
+                    self.boulder = Some(fresh);
+                }
+            }
+            "Ice Fill" if self.ice.iter().any(Vec::is_empty) => {
                 let paths = if self.ice_opt { &ICE_HARD } else { &ICE_EASY };
-                self.ice = read_ice(block, frame, paths).unwrap_or_default();
+                for (floor, path) in read_ice(block, frame, paths).into_iter().enumerate() {
+                    if self.ice[floor].is_empty() {
+                        self.ice[floor] = path;
+                    }
+                }
             }
             "Creeper Beams" if !self.beams_done => {
                 let lit = |p| block(p).is_some_and(|id| id == "sea_lantern");
@@ -188,19 +276,21 @@ impl Puzzles {
         }
     }
 
-    fn teleported(&mut self, at: [f64; 3], yaw: f64, pitch: f64) {
-        let near = |p: &Pos| {
+    fn teleported(&mut self, from: [f64; 3], at: [f64; 3], yaw: f64, pitch: f64) {
+        let by = |who: [f64; 3], p: &Pos| {
             let m = draw::middle(*p);
-            (at[0] - m[0]).abs() < 1.8 && (at[2] - m[2]).abs() < 1.8
+            (who[0] - m[0]).abs() < 1.8 && (who[2] - m[2]).abs() < 1.8
         };
-        for &pad in self.pads.iter().filter(|p| near(p)) {
+        let near = |p: &Pos| by(at, p);
+        // The pad stepped on is used up too, as well as the one landed by.
+        for &pad in self.pads.iter().filter(|p| near(p) || by(from, p)) {
             if !self.visited.contains(&pad) {
                 self.visited.push(pad);
             }
         }
         // Each landing faces the exit, so only pads in every view stay.
-        let from = if self.correct.is_empty() { &self.pads } else { &self.correct };
-        self.correct = from
+        let among = if self.correct.is_empty() { &self.pads } else { &self.correct };
+        self.correct = among
             .iter()
             .copied()
             .filter(|p| {
@@ -233,8 +323,12 @@ impl Puzzles {
         if self.room.is_some_and(|r| r.0 == "Ice Path") {
             self.path.block_changed(pos);
         }
-        let Some(("Creeper Beams", frame)) = self.room else { return };
         let [old, new] = [old, new].map(|id| id.trim_start_matches("minecraft:"));
+        // A teammate may push while we are in another room.
+        if let Some(boulder) = &mut self.boulder {
+            boulder.block_changed(pos, old, new);
+        }
+        let Some(("Creeper Beams", frame)) = self.room else { return };
         if new == "chest" && is_air(old) && pos == frame.real([15, 69, 15]) {
             // The reward chest: the puzzle is done.
             self.beams_done = true;
@@ -252,8 +346,8 @@ impl Puzzles {
         if name == "Tic Tac Toe" {
             self.ttt.clicked(pos);
         } else if name == "Boulder" {
-            if let Some(list) = &mut self.boulder {
-                list.retain(|b| b.1 != pos);
+            if let Some(boulder) = &mut self.boulder {
+                boulder.clicked(pos);
             }
         } else if name == "Water Board" {
             self.water.clicked(frame, pos, now);
@@ -264,11 +358,17 @@ impl Puzzles {
     pub fn status(&self) -> Option<String> {
         Some(match self.room?.0 {
             "Boulder" => match &self.boulder {
-                Some(list) => format!("{} boxes left", list.len()),
+                Some(b) => format!("{} boxes left", b.left().count()),
                 None => "layout not recognised".into(),
             },
-            "Ice Fill" if self.ice.is_empty() => "layout not recognised".into(),
-            "Ice Fill" => format!("path of {} points", self.ice.len()),
+            "Ice Fill" if self.ice.iter().all(Vec::is_empty) => "layout not recognised".into(),
+            "Ice Fill" => {
+                let mut out = format!("path of {} points", self.ice.iter().map(Vec::len).sum::<usize>());
+                for (floor, _) in self.ice.iter().enumerate().filter(|f| f.1.is_empty()) {
+                    out += &format!(" (floor {} not recognised)", floor + 1);
+                }
+                out
+            }
             "Creeper Beams" if self.beams_done => "solved".into(),
             "Creeper Beams" => format!("{} lit pairs", self.beams.len()),
             "Water Board" => self.water.status(),
@@ -288,16 +388,16 @@ impl Puzzles {
             "Tic Tac Toe" if c.tictactoe => self.ttt.draw(draw),
             "Ice Path" if c.icepath => self.path.draw(draw),
             "Boulder" if c.boulder => {
-                for (i, &(target, button)) in self.boulder.iter().flatten().enumerate() {
+                for (i, step) in self.boulder.iter().flat_map(Boulder::left).enumerate() {
                     let color = if i == 0 { GREEN } else { GOLD };
-                    draw::cube(target, color, &mut lines);
-                    draw::tag_far(draw, draw::middle(button), &(i + 1).to_string());
+                    draw::cube(step.target, color, &mut lines);
+                    draw::tag_far(draw, draw::middle(step.button), &(i + 1).to_string());
                 }
             }
             "Ice Fill" if c.icefill => {
                 let up = |p: Pos| [f64::from(p[0]) + 0.5, f64::from(p[1]) + 0.1, f64::from(p[2]) + 0.5];
-                for pair in self.ice.windows(2) {
-                    draw::line(up(pair[0]), up(pair[1]), GREEN, &mut lines);
+                for (from, to) in ice_lines(&self.ice) {
+                    draw::line(up(from), up(to), GREEN, &mut lines);
                 }
             }
             "Creeper Beams" if c.beams => {
@@ -331,27 +431,45 @@ impl Puzzles {
     }
 }
 
-fn read_boulder(block: Blocks, frame: Frame) -> Option<Vec<(Pos, Pos)>> {
+fn read_boulder(block: Blocks, frame: Frame) -> Option<Boulder> {
     let mut layout = String::new();
+    let mut boxes = Vec::new();
     for z in [24, 21, 18, 15, 12, 9] {
         for x in [24, 21, 18, 15, 12, 9, 6] {
-            layout.push(if is_air(&block(frame.real([x, 66, z]))?) { '0' } else { '1' });
+            let top = block(frame.real([x, 66, z]))?;
+            layout.push(if is_air(&top) { '0' } else { '1' });
+            if !is_air(&top) {
+                boxes.extend([Some(top), block(frame.real([x, 65, z])).filter(|id| !is_air(id))].into_iter().flatten());
+            }
         }
     }
     let (_, steps) = BOULDER.iter().find(|b| b.0 == layout)?;
-    Some(steps.iter().map(|s| (frame.real([s[0], 65, s[1]]), frame.real([s[2], 65, s[3]]))).collect())
+    let mut boulder = Boulder { steps: Vec::new(), boxes };
+    for s in steps.iter() {
+        let button = frame.real([s[2], 65, s[3]]);
+        let seen = block(button).is_some_and(|id| boulder.is_button(&id));
+        boulder.steps.push(Step { target: frame.real([s[0], 65, s[1]]), button, seen, tapped: None });
+    }
+    Some(boulder)
 }
 
-/// The whole path, or nothing until all three floors are recognised.
-fn read_ice(block: Blocks, frame: Frame, paths: &[&[&[Pos]]; 3]) -> Option<Vec<Pos>> {
+/// The path of each floor that is recognised, empty for the others.
+fn read_ice(block: Blocks, frame: Frame, paths: &[&[&[Pos]]; 3]) -> [Vec<Pos>; 3] {
     let air = |p: Pos| block(frame.real(p)).map(|id| is_air(&id));
-    let mut path = Vec::new();
-    for floor in 0..3 {
-        let layout =
-            ICE_ID[floor].iter().position(|[a, b]| air(*a) == Some(true) && air(*b) == Some(false))?;
-        path.extend(paths[floor][layout].iter().map(|&p| frame.real(p)));
-    }
-    Some(path)
+    std::array::from_fn(|floor| {
+        ICE_ID[floor]
+            .iter()
+            .position(|[a, b]| air(*a) == Some(true) && air(*b) == Some(false))
+            .map_or_else(Vec::new, |layout| paths[floor][layout].iter().map(|&p| frame.real(p)).collect())
+    })
+}
+
+/// The pieces of line to draw: along each floor, and up to the next floor when
+/// that one is known too.
+fn ice_lines(floors: &[Vec<Pos>; 3]) -> Vec<(Pos, Pos)> {
+    let mut out: Vec<(Pos, Pos)> = floors.iter().flat_map(|f| f.windows(2).map(|w| (w[0], w[1]))).collect();
+    out.extend(floors.windows(2).filter_map(|w| Some((*w[0].last()?, *w[1].first()?))));
+    out
 }
 
 #[cfg(test)]
@@ -389,11 +507,11 @@ mod tests {
                 let room: Vec<(Pos, &str)> =
                     spots.into_iter().zip(layout.chars()).filter(|s| s.1 == '1').map(|s| (s.0, "birch_planks")).collect();
                 let mut p = enter("Boulder", frame, &room);
-                assert_eq!(p.boulder.as_ref().map(Vec::len), Some(steps.len()), "{layout}");
+                assert_eq!(p.boulder.as_ref().map(|b| b.steps.len()), Some(steps.len()), "{layout}");
                 for s in steps.iter() {
                     p.clicked(frame.real([s[2], 65, s[3]]), Instant::now());
                 }
-                assert_eq!(p.boulder.as_deref(), Some(&[][..]));
+                assert_eq!(p.status().as_deref(), Some("0 boxes left"));
             }
         }
     }
@@ -432,7 +550,7 @@ mod tests {
                     let room: Vec<_> = (0..3).flat_map(|f| solid(f, pick(f))).collect();
                     let want: Vec<Pos> =
                         (0..3).flat_map(|f| ICE_EASY[f][pick(f)].iter().map(|&q| frame.real(q))).collect();
-                    assert_eq!(enter("Ice Fill", frame, &room).ice, want, "floor {floor} layout {layout}");
+                    assert_eq!(enter("Ice Fill", frame, &room).ice.concat(), want, "floor {floor} layout {layout}");
                 }
             }
         }
@@ -444,13 +562,158 @@ mod tests {
         // The same floors are recognised, with the other paths.
         let room: Vec<(Pos, &str)> = (0..3).map(|f| (ICE_ID[f][0][1], "polished_andesite")).collect();
         let mut p = enter("Ice Fill", frame, &room);
-        let easy = p.ice.clone();
+        let easy = p.ice.concat();
         assert!(!easy.is_empty());
         p.config.ice_opt = true;
         let world: HashMap<Pos, &str> = room.iter().map(|w| (frame.real(w.0), w.1)).collect();
         p.read(&|at| Some(world.get(&at).copied().unwrap_or("air").to_string()));
-        assert_eq!(p.ice, (0..3).flat_map(|f| ICE_HARD[f][0]).map(|&q| frame.real(q)).collect::<Vec<_>>());
-        assert_ne!(p.ice, easy);
+        assert_eq!(p.ice.concat(), (0..3).flat_map(|f| ICE_HARD[f][0]).map(|&q| frame.real(q)).collect::<Vec<_>>());
+        assert_ne!(p.ice.concat(), easy);
+    }
+
+    /// The layout with two boulders to push, and the blocks of its room.
+    fn two_steps(frame: Frame) -> (HashMap<Pos, &'static str>, [Pos; 2]) {
+        let (layout, steps) = BOULDER.iter().find(|b| b.1.len() == 2).unwrap();
+        let mut world = HashMap::new();
+        for (i, _) in layout.chars().enumerate().filter(|c| c.1 == '1') {
+            let [x, z] = [24 - 3 * (i as i32 % 7), 24 - 3 * (i as i32 / 7)];
+            world.insert(frame.real([x, 66, z]), "birch_planks");
+        }
+        let buttons = [0, 1].map(|i| frame.real([steps[i][2], 65, steps[i][3]]));
+        world.extend(buttons.map(|b| (b, "stone_button")));
+        (world, buttons)
+    }
+
+    fn look(p: &mut Puzzles, world: &HashMap<Pos, &str>) {
+        p.read(&|at| Some(world.get(&at).copied().unwrap_or("air").to_string()));
+    }
+
+    fn left(p: &Puzzles) -> usize {
+        p.status().unwrap().split(' ').next().unwrap().parse().unwrap()
+    }
+
+    fn goes(p: &mut Puzzles, button: Pos) {
+        p.block_changed(button, "minecraft:stone_button", "minecraft:air", Instant::now());
+    }
+
+    #[test]
+    fn a_box_that_left_ends_its_step_even_if_the_button_stays() {
+        for frame in FRAMES {
+            let (world, [first, second]) = two_steps(frame);
+            let mut p = Puzzles::default();
+            p.enter_room(Some(("Boulder", frame)));
+            look(&mut p, &world);
+            let [a, b] = [0, 1].map(|i| p.boulder.as_ref().unwrap().steps[i].target);
+            // The other box is not this step's, and a repainted one is still there.
+            p.block_changed(b, "minecraft:birch_planks", "minecraft:air", Instant::now());
+            p.block_changed(a, "minecraft:birch_planks", "minecraft:oak_planks", Instant::now());
+            assert_eq!(left(&p), 2);
+            p.clicked(first, Instant::now());
+            p.block_changed(a, "minecraft:birch_planks", "minecraft:air", Instant::now());
+            p.expire_taps(Instant::now() + TAP);
+            assert_eq!(left(&p), 1);
+            p.clicked(second, Instant::now());
+            p.block_changed(b, "minecraft:birch_planks", "minecraft:air", Instant::now());
+            assert_eq!(left(&p), 0);
+        }
+    }
+
+    #[test]
+    fn a_lost_or_double_tap_brings_the_boulder_step_back() {
+        for frame in FRAMES {
+            let (world, [first, _]) = two_steps(frame);
+            let mut p = Puzzles::default();
+            p.enter_room(Some(("Boulder", frame)));
+            look(&mut p, &world);
+            p.clicked(first, Instant::now());
+            p.clicked(first, Instant::now());
+            assert_eq!(left(&p), 1);
+            // Pressing only powers the button.
+            p.block_changed(first, "minecraft:stone_button", "minecraft:stone_button", Instant::now());
+            p.expire_taps(Instant::now() + TAP);
+            assert_eq!(left(&p), 2);
+            p.clicked(first, Instant::now());
+            goes(&mut p, first);
+            p.expire_taps(Instant::now() + TAP);
+            assert_eq!(left(&p), 1);
+        }
+    }
+
+    #[test]
+    fn boulder_steps_follow_the_buttons_whoever_pushes() {
+        let frame = FRAMES[1];
+        let (world, [first, second]) = two_steps(frame);
+        let mut p = Puzzles::default();
+        p.enter_room(Some(("Boulder", frame)));
+        look(&mut p, &world);
+        // Out of order: a box moving into the later button's place proves nothing.
+        p.block_changed(second, "minecraft:stone_button", "minecraft:birch_planks", Instant::now());
+        assert_eq!(left(&p), 2);
+        // A teammate pushes while we are elsewhere.
+        p.enter_room(None);
+        goes(&mut p, first);
+        p.enter_room(Some(("Boulder", frame)));
+        assert_eq!(left(&p), 1);
+        // A box leaving a later step's place is not its button.
+        p.block_changed(second, "minecraft:birch_planks", "minecraft:air", Instant::now());
+        assert_eq!(left(&p), 1);
+        p.block_changed(second, "minecraft:air", "minecraft:stone_button", Instant::now());
+        goes(&mut p, second);
+        assert_eq!(left(&p), 0);
+    }
+
+    #[test]
+    fn a_later_button_that_vanishes_is_done() {
+        let frame = FRAMES[2];
+        let (world, [first, second]) = two_steps(frame);
+        let mut p = Puzzles::default();
+        p.enter_room(Some(("Boulder", frame)));
+        look(&mut p, &world);
+        p.clicked(second, Instant::now());
+        goes(&mut p, second);
+        p.expire_taps(Instant::now() + TAP);
+        assert_eq!(left(&p), 1);
+        p.clicked(first, Instant::now());
+        p.expire_taps(Instant::now() + TAP);
+        assert_eq!(left(&p), 1);
+    }
+
+    #[test]
+    fn entering_boulder_again_reads_a_known_layout_only() {
+        let frame = FRAMES[3];
+        let (mut world, [first, _]) = two_steps(frame);
+        let mut p = Puzzles::default();
+        p.enter_room(Some(("Boulder", frame)));
+        look(&mut p, &world);
+        goes(&mut p, first);
+        let again = |p: &mut Puzzles, world: &HashMap<Pos, &str>| {
+            p.enter_room(None);
+            p.enter_room(Some(("Boulder", frame)));
+            look(p, world);
+        };
+        // The boxes were put back: the whole solution again.
+        look(&mut p, &world);
+        assert_eq!(left(&p), 1);
+        again(&mut p, &world);
+        assert_eq!(left(&p), 2);
+        goes(&mut p, first);
+        // No layout is empty, so this keeps what we have.
+        world.clear();
+        again(&mut p, &world);
+        assert_eq!(left(&p), 1);
+    }
+
+    #[test]
+    fn every_beam_pair_has_its_own_colour() {
+        let all: Vec<(Pos, &str)> = BEAMS
+            .iter()
+            .flat_map(|b| [([b[0], b[1], b[2]], "sea_lantern"), ([b[3], b[4], b[5]], "sea_lantern")])
+            .collect();
+        let p = enter("Creeper Beams", FRAMES[0], &all);
+        let mut shown: Vec<u32> = p.beams.iter().map(|b| PAIR_COLORS[b.0 % PAIR_COLORS.len()]).collect();
+        shown.sort_unstable();
+        shown.dedup();
+        assert_eq!(shown.len(), BEAMS.len());
     }
 
     #[test]
@@ -503,7 +766,8 @@ mod tests {
             let exit = draw::middle(frame.real([26, 69, 6]));
             // Land on two pads, each time looking at the exit pad, while walking.
             for [x, z] in [[4, 12], [10, 28]] {
-                p.follow([exit[0], 69.5, exit[2]], [0.0, 0.0]);
+                let middle = draw::middle(frame.real([15, 69, 20]));
+                p.follow([middle[0], 69.5, middle[2]], [0.0, 0.0]);
                 let mut at = draw::middle(frame.real([x, 69, z]));
                 at[1] = 69.5;
                 at[0] += 0.13;
@@ -516,6 +780,89 @@ mod tests {
             assert!(p.correct.len() <= 3, "{:?}", p.correct);
             let best = p.best.unwrap();
             assert!(p.pads[8..12].contains(&best) && !p.visited.contains(&best));
+        }
+    }
+
+    #[test]
+    fn a_whole_maze_run_uses_up_both_ends_of_every_jump() {
+        for frame in FRAMES {
+            let mut p = enter("Teleport Maze", frame, &[]);
+            let pad = |[x, z]: [i32; 2]| frame.real([x, 69, z]);
+            let stand = |xz: [i32; 2]| {
+                let m = draw::middle(pad(xz));
+                [m[0], 69.5, m[2]]
+            };
+            let exit = stand([26, 6]);
+            // Each jump as the pad stepped on and the pad landed by. The third
+            // one is a wrong pad, which leads back to the middle.
+            let jumps = [
+                ([15, 12], [4, 12]),
+                ([4, 6], [10, 28]),
+                ([10, 22], [15, 14]),
+                ([15, 12], [20, 28]),
+                ([18, 22], [26, 12]),
+                ([26, 6], [15, 14]),
+            ];
+            for (n, (on, to)) in jumps.into_iter().enumerate() {
+                p.follow(stand(on), [0.0, 0.0]);
+                let mut at = stand(to);
+                at[0] += 0.13;
+                let yaw = (exit[2] - at[2]).atan2(exit[0] - at[0]).to_degrees() - 90.0;
+                p.teleport_packet();
+                // One jump is only seen a call late.
+                if n == 1 {
+                    p.follow(stand(on), [0.0, 0.0]);
+                }
+                p.follow(at, [yaw as f32, 0.0]);
+                for used in [on, to] {
+                    assert!(p.visited.contains(&pad(used)), "{frame:?} jump {n}");
+                    assert!(!p.correct.contains(&pad(used)), "{frame:?} jump {n}");
+                }
+                assert!(p.best.is_none_or(|b| !p.visited.contains(&b)), "{frame:?} jump {n}");
+                if n < 5 {
+                    assert!(p.correct.contains(&pad([26, 6])), "{frame:?} jump {n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ice_floors_show_as_they_are_recognised() {
+        for frame in FRAMES {
+            let room: HashMap<Pos, &str> = (0..3).map(|f| (frame.real(ICE_ID[f][1][1]), "polished_andesite")).collect();
+            let want: [Vec<Pos>; 3] = std::array::from_fn(|f| ICE_EASY[f][1].iter().map(|&q| frame.real(q)).collect());
+            // Ice already walked over does not matter to the layout.
+            let walked: Vec<Pos> = walk(ICE_EASY[0][1]).into_iter().map(|q| frame.real([q[0], q[1] - 1, q[2]])).collect();
+            let block = |hidden: Option<Pos>| {
+                let (room, walked) = (&room, &walked);
+                move |at: Pos| {
+                    let id = if walked.contains(&at) { "packed_ice" } else { room.get(&at).copied().unwrap_or("air") };
+                    (hidden != Some(at)).then(|| id.to_string())
+                }
+            };
+            for missing in 0..3 {
+                let mut p = enter("Ice Fill", frame, &[]);
+                p.read(&block(Some(frame.real(ICE_ID[missing][1][1]))));
+                for floor in 0..3 {
+                    let shown: &[Pos] = if floor == missing { &[] } else { &want[floor] };
+                    assert_eq!(p.ice[floor], shown, "{frame:?} {missing}");
+                }
+                // No line jumps over the missing floor.
+                let points: usize = p.ice.iter().map(Vec::len).sum();
+                let pieces = if missing == 1 { points - 2 } else { points - 1 };
+                assert_eq!(ice_lines(&p.ice).len(), pieces);
+                let status = p.status().unwrap();
+                assert!(status.ends_with(&format!("(floor {} not recognised)", missing + 1)), "{status}");
+                p.read(&block(None));
+                assert_eq!(p.ice, want);
+            }
+            // All known: one line through every point, as before.
+            let all = want.concat();
+            let mut drawn = ice_lines(&want);
+            let mut before: Vec<(Pos, Pos)> = all.windows(2).map(|w| (w[0], w[1])).collect();
+            drawn.sort();
+            before.sort();
+            assert_eq!(drawn, before);
         }
     }
 }

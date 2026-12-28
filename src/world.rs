@@ -120,6 +120,19 @@ pub fn secret_block(id: &str) -> bool {
     ["chest", "lever", "_head", "_skull"].iter().any(|s| id.ends_with(s))
 }
 
+/// A sneaking player with an item in either hand places or uses the item: the
+/// block clicked is not used, so nothing opens.
+pub fn skips_block(host: &dyn ClientHost) -> bool {
+    let Some(player) = host.local_player() else { return false };
+    if player.entity().is_shift_key_down(host) != Some(true) {
+        return false;
+    }
+    let selected = player.selected_slot(host).unwrap_or(0) as u32;
+    // 40 is the off hand.
+    let held = player.with_inventory(host, |inv| [selected, 40].map(|i| inv.get(i).and_then(|v| v.project())));
+    held.is_some_and(|hands| hands.iter().flatten().any(|stack| stack.count() > 0))
+}
+
 /// `Party > [MVP+] Name: x: 1, y: 2, z: 3` gives the name and position.
 pub fn party_coords(message: &str) -> Option<(String, [i32; 3])> {
     let (sender, body) = message.strip_prefix("Party > ")?.split_once(": ")?;
@@ -525,13 +538,12 @@ impl World {
     }
 
     /// The mob boxes, timers and teleport target, drawn every frame.
-    pub fn moving(&self, host: &dyn ClientHost, partial: f32, lines: &mut Vec<WorldLine>, draw: &mut dyn WorldDrawContext) {
+    pub fn moving(&self, host: &dyn ClientHost, partial: f32, lines: &mut Vec<WorldLine>, draw: &mut dyn WorldDrawContext, server: Instant) {
         self.mob_boxes(host, partial, lines);
         let marks = &self.marks;
-        let now = Instant::now();
-        for &(at, back) in marks.pots.iter().filter(|p| p.1 > now && self.config.terracotta) {
+        for &(at, back) in marks.pots.iter().filter(|p| p.1 > server && self.config.terracotta) {
             let [x, y, z] = block(at);
-            draw::tag_far(draw, [x + 0.5, y, z + 0.5], &format!("{:.1}s", (back - now).as_secs_f32()));
+            draw::tag_far(draw, [x + 0.5, y, z + 0.5], &format!("{:.1}s", (back - server).as_secs_f32()));
         }
         if let Some(t) = &self.ether {
             draw::cube_far(t.at, if t.ok { draw::GREEN } else { draw::RED }, lines);

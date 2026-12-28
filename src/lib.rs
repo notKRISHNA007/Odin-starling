@@ -383,8 +383,9 @@ impl State {
             .collect();
         if self.location.island == Island::Dungeon && self.ui.enabled("ticks") {
             if let Some(i) = ui::names().position(|n| n == "ticks") {
-                self.lines[i].extend(self.boss.lines());
-                self.lines[i].extend(self.solvers.lines(Instant::now()));
+                let server = self.performance.tps.server(Instant::now());
+                self.lines[i].extend(self.boss.lines(server));
+                self.lines[i].extend(self.solvers.lines(server));
                 let lost = self.performance.tps.lost();
                 if self.lag_line && lost >= 0.1 {
                     self.lines[i].extend(ui::pair("Server lag", format!("{lost:.1}s")));
@@ -928,7 +929,7 @@ impl State {
 
     /// The clock the puzzles are timed by.
     fn puzzle_time(&self) -> Instant {
-        Instant::now()
+        self.performance.tps.server(Instant::now())
     }
 
     /// The recognised room the player is in, once its facing is known.
@@ -960,7 +961,10 @@ impl State {
         }
         self.secrets.follow(at);
         if let Some((name, frame)) = room {
-            self.secrets.near(name, frame, at);
+            self.secrets.near(name, frame, at, |pos| {
+                let block = level.block_state(host, pos).and_then(|s| s.block().id(host));
+                block.is_some_and(|id| !world::secret_block(id))
+            });
         }
         if self.ticks % 10 == 1 {
             let mimic = !self.dungeon.mimic && matches!(self.dungeon.floor.as_str(), "F6" | "F7" | "M6" | "M7");
@@ -969,6 +973,7 @@ impl State {
             });
         }
         let now = boss::Now {
+            server: self.performance.tps.server(Instant::now()),
             at,
             floor: &self.dungeon.floor,
             in_boss: self.dungeon.in_boss,
@@ -1029,7 +1034,8 @@ impl State {
 
     /// `/odin room`: what the mod knows about this room, for bug reports.
     fn describe_room(&self) -> Vec<Text> {
-        let Some(room) = self.scan.room() else {
+        // In an unrecognised cell the last room is still held: report the cell.
+        let Some(room) = self.scan.room().filter(|_| self.scan.unknown.is_none()) else {
             let core = self.scan.unknown.map_or("-".into(), |c| c.to_string());
             return vec![prefixed(&format!("Room not recognised (signature {core})"), "red")];
         };
@@ -1303,6 +1309,7 @@ impl State {
     fn chat(&mut self, message: &str) -> Vec<Text> {
         let now = Instant::now();
         self.warp.chat(message, now);
+        self.secrets.chat(message);
         if message == "Starting in 1 second." {
             self.started = Some(now);
             let run = matches!(self.location.island, Island::Dungeon | Island::Kuudra);
@@ -1314,10 +1321,11 @@ impl State {
         if items::rag_cancelled(message) {
             self.alert("Ragnarock cancelled!");
         }
-        if let Some(name) = self.saves.chat(message, &self.gear.head.lore, now) {
+        let server = self.performance.tps.server(now);
+        if let Some(name) = self.saves.chat(message, &self.gear.head.lore, server) {
             self.alert(&format!("{name} saved you!"));
             if self.location.island == Island::Dungeon {
-                let used = self.saves.rows(now).count();
+                let used = self.saves.rows(server).count();
                 self.announce.saved(name, used, now);
             }
         }
@@ -1327,7 +1335,7 @@ impl State {
         if self.location.island == Island::Dungeon {
             self.dungeon.chat(message, self.own.as_ref().map_or("", |o| o.0.as_str()));
             self.world.marks.chat(message);
-            self.ticks_boss.chat(message, now);
+            self.ticks_boss.chat(message, server);
             lines.extend(self.extra.chat(message, now).iter().map(|line| prefixed(line, "gold")));
             if let Some(times) = self.terminals.chat(message, now) {
                 lines.push(prefixed(&times, "aqua"));
@@ -1988,6 +1996,12 @@ impl Hooks for OdinPort {
             splits.record(format!("Dragon {dragon}"), secs, notes);
             *dirty |= notes.len() != before;
         }
+        for (relic, secs) in std::mem::take(&mut s.boss.placed_in) {
+            let State { splits, notes, dirty, .. } = &mut *s;
+            let before = notes.len();
+            splits.record(format!("Relic {relic}"), secs, notes);
+            *dirty |= notes.len() != before;
+        }
         if !s.notes.is_empty() {
             let notes = std::mem::take(&mut s.notes);
             // Printing takes the chat path, which locks the state.
@@ -2112,11 +2126,12 @@ impl Hooks for OdinPort {
             let at = host.local_player().and_then(|p| p.entity().position_at(host, 1.0));
             lines.extend(s.kuudra_chat(&message, at.map(|p| p.map(|v| v.floor() as i32))));
             if s.location.island == Island::Dungeon {
-                if let Some(answer) = s.solvers.chat(host, &message) {
+                let server = s.performance.tps.server(Instant::now());
+                if let Some(answer) = s.solvers.chat(host, &message, server) {
                     s.important(&answer, 6);
                     s.chime = true;
                 }
-                if let Some(news) = s.boss.chat(&message, own.as_deref()) {
+                if let Some(news) = s.boss.chat(&message, own.as_deref(), server) {
                     s.important(&news, 2);
                     s.chime = true;
                 }
@@ -2163,7 +2178,8 @@ impl Hooks for OdinPort {
         // Fills and name tags are gathered and picked by distance from the eye.
         let mut scene = std::mem::take(&mut s.scene);
         s.markers(&mut scene, eye);
-        s.world.moving(host, partial, &mut scene.lines, &mut *event.draw);
+        let server = s.performance.tps.server(Instant::now());
+        s.world.moving(host, partial, &mut scene.lines, &mut *event.draw, server);
         let height = f64::from(s.spring.blocks());
         if let Some([x, y, z]) = feet.filter(|_| s.world.config.spring_box && height > 0.0) {
             let min = [x, y + height, z];
@@ -2177,7 +2193,8 @@ impl Hooks for OdinPort {
                 let now = s.puzzle_time();
                 s.puzzles.draw(&mut *event.draw, [x, y + 1.62, z], now);
             }
-            s.boss.draw(&mut *event.draw, feet.map(|[x, y, z]| [x, y + 1.62, z]));
+            let server = s.performance.tps.server(Instant::now());
+            s.boss.draw(&mut *event.draw, feet.map(|[x, y, z]| [x, y + 1.62, z]), server);
         }
         if s.location.island == Island::Kuudra {
             s.kuudra.draw(host, &mut *event.draw, feet);
@@ -2226,18 +2243,14 @@ impl Hooks for OdinPort {
                         s.announce.simon(count, Instant::now());
                     }
                 }
-                if let Some((relic, secs)) = s.boss.place(click.pos, Instant::now()) {
-                    s.notes.push(format!("{relic} relic placed in {secs:.2}s"));
-                    let State { splits, notes, dirty, .. } = &mut *s;
-                    let before = notes.len();
-                    splits.record(format!("Relic {relic}"), secs, notes);
-                    *dirty |= notes.len() != before;
-                }
-                s.secrets.clicked(room, click.pos);
+                let server = s.performance.tps.server(Instant::now());
+                s.boss.place(click.pos, server);
+                let used = !matches!(&host, HostSide::Client(h) if world::skips_block(&**h));
+                s.secrets.clicked(room, click.pos, used);
                 // The clicked block, not the crosshair's: a tap goes where the finger is.
                 let c = s.world.config;
                 if let HostSide::Client(host) = host {
-                    if !s.dungeon.in_boss && (c.secrets || c.chime) {
+                    if used && !s.dungeon.in_boss && (c.secrets || c.chime) {
                         let level = host.local_player().and_then(|p| p.entity().level(host));
                         let block = level.and_then(|l| l.block_state(host, click.pos));
                         let secret = block.and_then(|b| b.block().id(host)).is_some_and(world::secret_block);
@@ -2435,7 +2448,8 @@ impl Hooks for OdinPort {
         }
         if s.dungeon.in_boss {
             let short = |b: mod_api::BlockState| b.block().id(host).unwrap_or_default().trim_start_matches("minecraft:");
-            s.boss.block_changed(pos, short(event.old), short(event.new));
+            let server = s.performance.tps.server(Instant::now());
+            s.boss.block_changed(pos, short(event.old), short(event.new), server);
         }
         if !s.dungeon.in_boss || !matches!(s.dungeon.floor.as_str(), "F6" | "M6") {
             return;
@@ -2444,8 +2458,9 @@ impl Hooks for OdinPort {
             id == "minecraft:flower_pot" || id.starts_with("minecraft:potted_")
         });
         if pot {
+            let server = s.performance.tps.server(Instant::now());
             let State { world, dungeon, .. } = &mut *s;
-            world.marks.pot(pos, &dungeon.floor);
+            world.marks.pot(pos, &dungeon.floor, server);
         }
     }
 

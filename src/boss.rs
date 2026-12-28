@@ -162,6 +162,10 @@ pub struct Boss {
     flames: [u32; 5],
     health: Vec<([f64; 3], f32)>,
     relic: Option<usize>,
+    /// A tap on the relic's cauldron: which, the seconds taken, and when.
+    tapped: Option<(usize, f32, Instant)>,
+    /// Relics the server took, taken by the caller.
+    pub placed_in: Vec<(&'static str, f32)>,
     /// When the relic was first in the ninth slot; `None` again once placed.
     picked: Option<Instant>,
     placed: bool,
@@ -183,6 +187,8 @@ pub struct Boss {
 
 /// What the boss helpers need to know each tick.
 pub struct Now<'a> {
+    /// Server time, which every countdown and time here runs on.
+    pub server: Instant,
     pub at: [f64; 3],
     pub floor: &'a str,
     pub in_boss: bool,
@@ -306,7 +312,7 @@ impl Boss {
                 if health > 0.0 {
                     self.health.push((p, health));
                 }
-                self.dragon(e, p, health, Instant::now());
+                self.dragon(e, p, health, now.server);
             }
         }
         if now.ticks % 10 == 5 {
@@ -325,15 +331,16 @@ impl Boss {
         }
         self.relic = RELICS.iter().position(|r| r.0 == now.ninth).filter(|_| arena);
         if self.relic.is_some() && !self.placed {
-            self.picked.get_or_insert_with(Instant::now);
+            self.picked.get_or_insert(now.server);
         }
-        if self.config.camp && now.blood && !now.in_boss {
-            self.track(host, level, at);
+        self.confirm(now.ninth, now.server);
+        if self.config.camp && !now.in_boss {
+            self.track(host, level, at, now.blood, now.server);
         } else {
             self.mobs.clear();
             self.camp.clear();
         }
-        self.due()
+        self.due(now.server)
     }
 
     /// Notes a dragon that appeared after its flames, and how long it lived.
@@ -358,26 +365,41 @@ impl Boss {
         }
     }
 
-    /// The block right-clicked: the carried relic's name and the seconds since
-    /// it was picked up, when that is its cauldron.
-    pub fn place(&mut self, pos: [i32; 3], now: Instant) -> Option<(&'static str, f32)> {
-        let i = cauldron(pos).filter(|i| self.config.relics && self.relic == Some(*i))?;
-        let from = self.picked.take()?;
-        self.placed = true;
-        Some((RELICS[i].1, now.saturating_duration_since(from).as_secs_f32()))
+    /// The block right-clicked. A tap on the carried relic's cauldron counts
+    /// once the server takes the relic.
+    pub fn place(&mut self, pos: [i32; 3], now: Instant) {
+        let Some(i) = cauldron(pos).filter(|i| self.config.relics && self.relic == Some(*i)) else { return };
+        let Some(from) = self.picked else { return };
+        self.tapped = Some((i, now.saturating_duration_since(from).as_secs_f32(), now));
+    }
+
+    /// Writes the tapped relic's time when it has left the ninth slot in time.
+    fn confirm(&mut self, ninth: &str, now: Instant) {
+        let Some((i, secs, at)) = self.tapped else { return };
+        if now.saturating_duration_since(at) > Duration::from_secs(2) {
+            self.tapped = None;
+        } else if ninth != RELICS[i].0 {
+            self.tapped = None;
+            self.picked = None;
+            self.placed = true;
+            self.notes.push(format!("{} relic placed in {secs:.2}s", RELICS[i].1));
+            self.placed_in.push((RELICS[i].1, secs));
+        }
     }
 
     /// Alerts from the last tick's flames and the Watcher's timer.
-    fn due(&mut self) -> Option<String> {
+    fn due(&mut self, now: Instant) -> Option<String> {
         let mut alert = None;
         for (i, count) in std::mem::take(&mut self.flames).into_iter().enumerate() {
             // Hypixel sends 20 at once. Stray flames come in ones and twos.
-            if count >= 15 && self.spawning[i].is_none_or(|t| t.elapsed().as_secs() >= 10) {
-                self.spawning[i] = Some(Instant::now());
+            if count >= 15 && self.spawning[i].is_none_or(|t| now.saturating_duration_since(t).as_secs() >= 10) {
+                self.spawning[i] = Some(now);
+                // One that died unseen must not stop the new one's messages.
+                self.alive.retain(|a| a.dragon != i);
                 alert = Some(format!("{} dragon is spawning!", DRAGONS[i].name));
             }
         }
-        if self.watcher.is_some_and(|t| t.elapsed().as_secs_f32() >= MOVE_SECONDS) {
+        if self.watcher.is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() >= MOVE_SECONDS) {
             self.watcher = None;
             if self.config.camp {
                 alert = Some("Kill Mobs".into());
@@ -425,38 +447,60 @@ impl Boss {
         true
     }
 
-    fn track(&mut self, host: &dyn ClientHost, level: LevelRef, at: [f64; 3]) {
-        let stands = entities(host, level, at.map(|v| v - 24.0), at.map(|v| v + 24.0), "minecraft:armor_stand");
-        self.mobs.retain(|m| stands.contains(&m.entity));
-        self.camp.clear();
-        for entity in stands {
-            let Some(p) = entity.position(host) else { continue };
-            let Some(mob) = self.mobs.iter_mut().find(|m| m.entity == entity) else {
-                self.mobs.push(Mob { entity, seen: p, blood: None, start: None });
-                continue;
-            };
-            let moved = (0..3).any(|i| (p[i] - mob.seen[i]).abs() > 0.01);
-            if moved && mob.blood.is_none() {
-                mob.blood = blood_mob(host, entity);
-            }
-            if moved && mob.start.is_none() && mob.blood == Some(true) {
-                mob.start = Some((mob.seen, Instant::now(), !self.later_spawns));
-            }
-            mob.seen = p;
-            let Some((start, since, first)) = mob.start else { continue };
-            // Odin's defaults: spawn after 38 ticks plus 40 ms, 2 s more at first.
-            let left = 1.94 + if first { 2.0 } else { 0.0 } - since.elapsed().as_secs_f32();
-            if left > -0.3 {
-                self.camp.push((endpoint(start, p, first), left));
+    fn track(&mut self, host: &dyn ClientHost, level: LevelRef, at: [f64; 3], blood: bool, now: Instant) {
+        // New stands are only looked for in the blood room.
+        let stands = if blood {
+            entities(host, level, at.map(|v| v - 24.0), at.map(|v| v + 24.0), "minecraft:armor_stand")
+        } else {
+            Vec::new()
+        };
+        self.follow(&stands, |e| e.position(host), |e| blood_mob(host, e), now);
+    }
+
+    /// Keeps every mob whose entity still exists, near or not, as Odin does.
+    fn follow(
+        &mut self,
+        stands: &[EntityRef],
+        position: impl Fn(EntityRef) -> Option<[f64; 3]>,
+        head: impl Fn(EntityRef) -> Option<bool>,
+        now: Instant,
+    ) {
+        for &entity in stands {
+            if self.mobs.iter().all(|m| m.entity != entity) {
+                if let Some(p) = position(entity) {
+                    self.mobs.push(Mob { entity, seen: p, blood: None, start: None });
+                }
             }
         }
+        let (camp, later) = (&mut self.camp, self.later_spawns);
+        camp.clear();
+        self.mobs.retain_mut(|mob| {
+            let Some(p) = position(mob.entity) else { return false };
+            let moved = (0..3).any(|i| (p[i] - mob.seen[i]).abs() > 0.01);
+            if moved && mob.blood.is_none() {
+                mob.blood = head(mob.entity);
+            }
+            if moved && mob.start.is_none() && mob.blood == Some(true) {
+                mob.start = Some((mob.seen, now, !later));
+            }
+            mob.seen = p;
+            if let Some((start, since, first)) = mob.start {
+                // Odin's defaults: spawn after 38 ticks plus 40 ms, 2 s more at first.
+                let age = now.saturating_duration_since(since).as_secs_f32();
+                let left = 1.94 + if first { 2.0 } else { 0.0 } - age;
+                if left > -0.3 {
+                    camp.push((endpoint(start, p, first), left));
+                }
+            }
+            true
+        });
     }
 
     /// Returns an alert, which also gets a sound.
-    pub fn chat(&mut self, message: &str, own: Option<&str>) -> Option<String> {
+    pub fn chat(&mut self, message: &str, own: Option<&str>, now: Instant) -> Option<String> {
         if let Some(said) = message.strip_prefix("[BOSS] The Watcher: ") {
             if WATCHER.contains(&said) {
-                self.watcher = Some(Instant::now());
+                self.watcher = Some(now);
             } else if said == "Let's see how you can handle this." {
                 self.later_spawns = true;
             }
@@ -488,7 +532,7 @@ impl Boss {
         (own == Some(name)).then(|| format!("{what} {done}/{total}"))
     }
 
-    pub fn block_changed(&mut self, [x, y, z]: [i32; 3], old: &str, new: &str) {
+    pub fn block_changed(&mut self, [x, y, z]: [i32; 3], old: &str, new: &str, now: Instant) {
         let lit = match (old, new) {
             ("coal_block", "sea_lantern") => true,
             ("sea_lantern", "coal_block") => false,
@@ -506,7 +550,7 @@ impl Boss {
             if lit { (self.bear_kills + 1).min(ring.len()) } else { self.bear_kills.saturating_sub(1) };
         // The last lantern starts the spawn, 68 ticks before the bear.
         if [x, z] == [7, 34] {
-            self.bear_at = lit.then(Instant::now);
+            self.bear_at = lit.then_some(now);
         }
     }
 
@@ -523,12 +567,13 @@ impl Boss {
     }
 
     /// Lines for the boss timer box.
-    pub fn lines(&self) -> Vec<Line> {
+    pub fn lines(&self, now: Instant) -> Vec<Line> {
+        let age = |t: Instant| now.saturating_duration_since(t).as_secs_f32();
         let line = |label: &str, value: String| vec![(format!("{label} "), ACCENT), (value, WHITE)];
         let mut out = Vec::new();
         if self.config.bear && self.in_boss && matches!(self.floor.as_str(), "F4" | "M4") {
             let max = if self.floor == "M4" { 30 } else { 25 };
-            let value = match self.bear_at.map(|t| 3.4 - t.elapsed().as_secs_f32()) {
+            let value = match self.bear_at.map(|t| 3.4 - age(t)) {
                 Some(left) if left > 0.0 => format!("{left:.1}s"),
                 Some(_) => "Alive!".into(),
                 None => format!("{}/{max}", self.bear_kills),
@@ -536,13 +581,13 @@ impl Boss {
             out.push(line("Bear", value));
         }
         for (d, since) in DRAGONS.iter().zip(self.spawning) {
-            let left = since.map_or(0.0, |t| 5.0 - t.elapsed().as_secs_f32());
+            let left = since.map_or(0.0, |t| 5.0 - age(t));
             if left > 0.0 {
                 out.push(line(d.name, format!("{left:.1}s")));
             }
         }
         if let Some(since) = self.watcher.filter(|_| self.config.camp && !self.in_boss) {
-            out.push(line("Watcher", format!("{:.1}s", (MOVE_SECONDS - since.elapsed().as_secs_f32()).max(0.0))));
+            out.push(line("Watcher", format!("{:.1}s", (MOVE_SECONDS - age(since)).max(0.0))));
         }
         if let Some((done, total)) = self.terms.filter(|_| self.config.terms && self.in_boss) {
             let gate = if self.gate { ", gate open" } else { "" };
@@ -552,12 +597,12 @@ impl Boss {
     }
 
     /// The dragon to hit next: the one whose flames came first.
-    fn first_due(&self) -> Option<usize> {
+    fn first_due(&self, now: Instant) -> Option<usize> {
         let due = self.spawning.iter().enumerate().filter_map(|(i, t)| Some((i, (*t)?)));
-        due.filter(|d| d.1.elapsed().as_secs_f32() < 5.0).min_by_key(|d| d.1).map(|d| d.0)
+        due.filter(|d| now.saturating_duration_since(d.1).as_secs_f32() < 5.0).min_by_key(|d| d.1).map(|d| d.0)
     }
 
-    pub fn draw(&self, draw: &mut dyn WorldDrawContext, eye: Option<[f64; 3]>) {
+    pub fn draw(&self, draw: &mut dyn WorldDrawContext, eye: Option<[f64; 3]>, now: Instant) {
         let mut lines: Vec<WorldLine> = Vec::new();
         for &(label, min) in &self.inactive {
             let height = if label == "Terminal" { 2.0 } else { 1.0 };
@@ -570,12 +615,12 @@ impl Boss {
         }
         if self.config.dragons && self.m7() {
             for (d, since) in DRAGONS.iter().zip(self.spawning) {
-                if since.is_some_and(|t| t.elapsed().as_secs_f32() < 5.0) {
+                if since.is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() < 5.0) {
                     draw::mob_far(d.min, d.max, d.color, &mut lines);
                     draw::tag_far(draw, draw::middle(d.spawn), d.name);
                 }
             }
-            if let (Some(i), Some([x, y, z])) = (self.first_due(), eye) {
+            if let (Some(i), Some([x, y, z])) = (self.first_due(now), eye) {
                 let d = &DRAGONS[i];
                 draw::line([x, y - 0.3, z], draw::middle(d.spawn), d.color, &mut lines);
             }
@@ -605,14 +650,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_relic_is_timed_once_to_its_own_cauldron() {
+    fn a_relic_is_timed_once_the_server_takes_it() {
         let mut b = Boss { relic: Some(0), ..Default::default() };
         let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
         b.picked = Some(t0);
-        assert_eq!(b.place(RELICS[1].2, t0), None);
-        let later = t0 + std::time::Duration::from_secs(3);
-        assert_eq!(b.place(RELICS[0].2, later), Some(("Green", 3.0)));
-        assert_eq!(b.place(RELICS[0].2, later), None);
+        b.place(RELICS[1].2, t0);
+        assert!(b.tapped.is_none());
+        // Refused: the relic stays in the slot.
+        b.place(RELICS[0].2, at(1000));
+        b.confirm(RELICS[0].0, at(1200));
+        b.confirm(RELICS[0].0, at(3200));
+        b.confirm("", at(3400));
+        assert!(b.notes.is_empty() && b.placed_in.is_empty());
+        b.place(RELICS[0].2, at(4000));
+        b.confirm(RELICS[0].0, at(4100));
+        assert!(b.placed_in.is_empty());
+        b.confirm("", at(4500));
+        b.confirm("", at(4600));
+        assert_eq!(b.placed_in, [("Green", 4.0)]);
+        assert_eq!(b.notes, ["Green relic placed in 4.00s"]);
+    }
+
+    #[test]
+    fn a_blood_mob_is_kept_while_it_exists() {
+        let e = EntityRef::new(mod_api::WorldEpoch::new(1), 7);
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut b = Boss::default();
+        b.follow(&[e], |_| Some([0.0; 3]), |_| Some(true), t0);
+        b.follow(&[e], |_| Some([1.0, 0.0, 0.0]), |_| Some(true), at(100));
+        // The player left: it is no longer among the stands searched.
+        b.follow(&[], |_| Some([2.0, 0.0, 0.0]), |_| Some(true), at(1100));
+        assert_eq!(b.camp.len(), 1);
+        assert_eq!(b.camp[0].0, [16.1, 0.0, 0.0]);
+        assert!((b.camp[0].1 - 2.94).abs() < 0.01);
+        b.follow(&[], |_| None, |_| None, at(1200));
+        assert!(b.mobs.is_empty() && b.camp.is_empty());
+    }
+
+    #[test]
+    fn a_dragon_that_died_unseen_is_forgotten_at_its_next_spawn() {
+        let mut b = Boss::default();
+        let (e, at, t0) = (EntityRef::new(mod_api::WorldEpoch::new(1), 7), [27.0, 20.0, 59.0], Instant::now());
+        let later = |s| t0 + Duration::from_secs(s);
+        b.spawning[0] = Some(t0);
+        b.dragon(e, at, 1.0, later(5));
+        b.flames[0] = 20;
+        b.due(later(60));
+        b.dragon(EntityRef::new(mod_api::WorldEpoch::new(1), 8), at, 1.0, later(65));
+        assert_eq!(b.notes, ["Red dragon spawned", "Red dragon spawned"]);
     }
 
     #[test]
@@ -673,28 +760,28 @@ mod tests {
         assert_eq!(still_to_do("Not Activated", [2.5, 100.0, 3.5]).map(|w| w.0), Some("Lever"));
         assert_eq!(still_to_do("Active", [0.0; 3]), None);
         let mut b = Boss::default();
-        assert_eq!(b.first_due(), None);
         let now = Instant::now();
+        assert_eq!(b.first_due(now), None);
         b.spawning[3] = Some(now);
         b.spawning[1] = now.checked_sub(std::time::Duration::from_secs(1));
-        assert_eq!(b.first_due(), Some(1));
+        assert_eq!(b.first_due(now), Some(1));
     }
 
     #[test]
     fn terminals_and_bear() {
         let mut b = Boss { floor: "F7".into(), in_boss: true, ..Default::default() };
-        assert_eq!(b.chat("Steve activated a terminal! (3/7)", Some("Alex")), None);
+        assert_eq!(b.chat("Steve activated a terminal! (3/7)", Some("Alex"), Instant::now()), None);
         assert_eq!(b.terms, Some((3, 7)));
-        assert_eq!(b.chat("Alex completed a device! (4/7)", Some("Alex")), Some("device 4/7".into()));
+        assert_eq!(b.chat("Alex completed a device! (4/7)", Some("Alex"), Instant::now()), Some("device 4/7".into()));
         for (floor, ring) in [("F4", &BEAR_F4[..]), ("M4", &BEAR_M4[..])] {
             let mut b = Boss { floor: floor.into(), in_boss: true, ..Default::default() };
             for (i, &[x, z]) in ring.iter().enumerate() {
                 assert_eq!(b.bear_kills, i);
                 assert!(b.bear_at.is_none());
-                b.block_changed([x, 77, z], "coal_block", "sea_lantern");
+                b.block_changed([x, 77, z], "coal_block", "sea_lantern", Instant::now());
             }
             assert!(b.bear_at.is_some());
-            assert_eq!(b.lines().len(), 1);
+            assert_eq!(b.lines(Instant::now()).len(), 1);
         }
     }
 
@@ -705,9 +792,9 @@ mod tests {
             for n in 0..20 {
                 b.flame([d.flames[0] + f64::from(n % 5) - 2.0, 19.0, d.flames[1]]);
             }
-            assert_eq!(b.due(), Some(format!("{} dragon is spawning!", d.name)));
+            assert_eq!(b.due(Instant::now()), Some(format!("{} dragon is spawning!", d.name)));
             assert_eq!(b.spawning.iter().filter(|s| s.is_some()).count(), 1, "{i}");
-            assert_eq!(b.due(), None);
+            assert_eq!(b.due(Instant::now()), None);
         }
     }
 
@@ -717,9 +804,9 @@ mod tests {
         assert_eq!(fnv("a"), 0xaf63_dc4c_8601_ec8c);
         assert!(!has_blood_head(&Tag::List(vec![Tag::String("pet".into())])));
         let mut b = Boss::default();
-        b.chat("[BOSS] The Watcher: Ah, we meet again...", None);
+        b.chat("[BOSS] The Watcher: Ah, we meet again...", None, Instant::now());
         assert!(b.watcher.is_some());
-        b.chat("[BOSS] The Watcher: Let's see how you can handle this.", None);
+        b.chat("[BOSS] The Watcher: Let's see how you can handle this.", None, Instant::now());
         assert!(b.later_spawns);
     }
 }
