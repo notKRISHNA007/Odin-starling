@@ -102,6 +102,8 @@ struct Game {
     /// The custom panel's Rubix colour.
     goal: Option<usize>,
     started: Instant,
+    /// The screen was not up at the last tick.
+    hidden: bool,
     /// Seconds taken, once solved.
     done: Option<f32>,
 }
@@ -139,6 +141,7 @@ impl Game {
             looks: vec![(0, String::new()); size],
             goal: None,
             started: now,
+            hidden: false,
             done: None,
         };
         game.fill(rng);
@@ -412,9 +415,15 @@ impl Sim {
         self.game.take().is_some()
     }
 
-    /// Every client tick while the simulator shows.
-    pub fn tick(&mut self) {
-        if let Some(game) = &mut self.game {
+    /// Every client tick. `shown` is false while the screen is still to
+    /// open: the clock starts and Melody moves only once it is up.
+    pub fn tick(&mut self, shown: bool) {
+        let Some(game) = &mut self.game else { return };
+        if !shown || game.hidden {
+            game.started = Instant::now();
+            game.hidden = !shown;
+        }
+        if shown {
             game.tick();
         }
     }
@@ -589,13 +598,32 @@ mod tests {
                     None => {
                         sim.click(row * 9 + 7, now);
                         assert_eq!(sim.game.as_ref().unwrap().melody.row, row);
-                        sim.tick();
+                        sim.tick(true);
                     }
                 }
             }
             assert!(sim.game.as_ref().unwrap().done.is_some(), "seed {seed}");
             assert_eq!(hits, 3);
         }
+    }
+
+    #[test]
+    fn the_clock_waits_for_the_screen() {
+        let mut sim = Sim::default();
+        assert!(sim.open(Some("melody")));
+        let early = Instant::now() - Duration::from_secs(5);
+        sim.game.as_mut().unwrap().started = early;
+        for _ in 0..20 {
+            sim.tick(false);
+        }
+        assert_eq!(sim.game.as_ref().unwrap().melody.at, 1);
+        sim.game.as_mut().unwrap().started = early;
+        // The tick that opens the screen starts the clock, the next leaves it.
+        sim.tick(true);
+        let started = sim.game.as_ref().unwrap().started;
+        assert!(started.elapsed() < Duration::from_secs(1));
+        sim.tick(true);
+        assert_eq!(sim.game.as_ref().unwrap().started, started);
     }
 
     #[test]

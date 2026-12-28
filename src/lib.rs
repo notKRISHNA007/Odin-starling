@@ -1859,7 +1859,8 @@ impl Hooks for OdinPort {
             s.sim.close();
             s.mounted.clear();
         }
-        s.sim.tick();
+        let shown = s.open_in == 0;
+        s.sim.tick(shown);
         let entity = host.local_player().map(|p| p.entity());
         self.players.set_own(entity.map(|e| e.id()));
         if entity.map(|e| e.id()) != s.own.as_ref().map(|o| o.1) {
