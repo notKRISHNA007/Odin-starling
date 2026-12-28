@@ -17,6 +17,13 @@ After each try, `/odin where` says what the mod did.
 - [ ] After a blocked tap: what hangs on the pointer, and whether the next right tap counts (0.9.7, needs testing)
 - [ ] Normal window, MOUSE off: pick and place taps still block wrong slots (0.9.7, needs testing)
 - [ ] Arrow Align and Simon Says blocking by finger, MOUSE on and off (0.9.7, needs testing)
+- [ ] Chests, terminals, leap menu, Croesus and Vesuvius: no lag spike while they are open (0.9.7, needs testing)
+- [ ] Score: a teammate's "Prince Killed!" and "Bat Killed!" party messages count, one bat per player (0.9.7, needs testing)
+- [ ] Secret click box and chime use the block you tapped, also with tap controls (0.9.7, needs testing)
+- [ ] Blaze: a dead blaze loses its number at once (0.9.7, needs testing)
+- [ ] Room clear alert: "Room Cleared!" or "Room Complete!" for the room you are in, off by default (0.9.7, needs testing)
+- [ ] Low-risk mode turns off Tic Tac Toe, Ice Path, aim spots and unfinished terminals, and gives them back (0.9.7, needs testing)
+- [ ] Terminal practice: Numbers has 14 numbers, and its best time starts over (0.9.7, needs testing)
 
 ## Next: test 0.9.6 on the phone
 - [ ] Opening menus and standing near chests: no lag spike (0.9.6, needs testing)
@@ -53,7 +60,7 @@ After each try, `/odin where` says what the mod did.
 - [ ] `!f7` join from party chat (0.9.5, needs testing)
 - [ ] Tap-to-invite line: tapping it sends the invite (0.9.5, needs testing)
 - [ ] Requeue: waits for the set delay, and `/odin stop` cancels it (0.9.5, needs testing)
-- Not possible in Sunrise: room clear, party finder stats from the web, custom name in the tab list.
+- Not possible in Sunrise: party finder stats from the web, custom name in the tab list.
 
 ## Still to test from older versions
 0.9.0 was partly played: it starts, Three Weirdos and quiz questions 2 and 3 worked, and beams drew.
@@ -190,7 +197,7 @@ room, type `/odin room` and send the reply.
 - [x] Croesus: chest states and unclaimed count (0.9.4, needs testing)
 - [x] Croesus: profit from a saved price file (0.9.4, needs testing)
 - [x] Breaker display (0.9.3, needs testing)
-- [ ] Room clear alert (waits: needs map checkmarks, which Starling cannot read)
+- [x] Room clear alert (0.9.7, needs testing; uses the map checks from 0.9.6)
 - [x] Extra end-of-run stats (0.9.4, needs testing)
 - [x] Gyro Wand area and cooldown (0.9.4, needs testing)
 - [x] Mage beam line (0.9.4, needs testing)

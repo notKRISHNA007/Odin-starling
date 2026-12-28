@@ -15,6 +15,19 @@ not yet play-tested. Fixes:
 - On the custom screen, Escape (back) closes the terminal with one press.
 - `/odin where` has a line about terminals: the look, whether the custom screen is up and if not why,
   and the clicks sent and blocked since you last asked.
+- Score: a teammate's "Prince Killed!" and "Bat Killed!" party messages count too, one bat per player.
+- The secret click box and chime use the block you tapped, also with tap controls.
+- Blaze: a dead blaze loses its number at once.
+
+New:
+
+- New switch "Room clear alert" (off by default). It shows "Room Cleared!" or "Room Complete!" for the room you are in.
+
+Changed:
+
+- Much less work in chests, terminals, the leap menu, Croesus and Vesuvius: items are read only when something changed, not every frame.
+- Low-risk mode also switches off Tic Tac Toe, Ice Path, the aim spots and the unfinished terminals.
+- Terminal practice: Numbers has 14 numbers like the real one. Its best time starts over.
 
 ## 0.9.6
 
