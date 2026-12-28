@@ -76,6 +76,28 @@ fn same(a: &Stack, b: &Stack) -> bool {
     a.id == b.id && a.count == b.count && a.glint == b.glint
 }
 
+/// Where one click takes a Rubix pane. None for anything else.
+fn turned(id: &str, right: bool) -> Option<String> {
+    let color = id.strip_suffix("_stained_glass_pane")?;
+    let at = RUBIX.iter().position(|r| *r == color)?;
+    Some(format!("{}_stained_glass_pane", RUBIX[(at + if right { 4 } else { 1 }) % 5]))
+}
+
+/// How many of the oldest clicks waiting on `slot` led to `new`. One, unless a
+/// Rubix pane was turned by more.
+fn clicks_seen(pending: &[Pending], slot: usize, new: &Stack) -> usize {
+    let mut clicks = pending.iter().filter(|p| p.slot == slot).peekable();
+    let Some(mut id) = clicks.peek().map(|p| p.before.id.clone()) else { return 1 };
+    for (n, p) in clicks.enumerate() {
+        let Some(next) = turned(&id, p.right) else { break };
+        if next == new.id {
+            return n + 1;
+        }
+        id = next;
+    }
+    1
+}
+
 /// What is known about the terminal being solved. It lives on while the server
 /// reopens the window after a click.
 #[derive(Default)]
@@ -108,12 +130,37 @@ impl Guard {
         let early = self.opened.is_some_and(|t| now.duration_since(t) < FINAL);
         changed |= std::mem::replace(&mut self.early, early) != early;
         let waiting = self.pending.len();
-        let settled = &self.settled;
-        self.pending.retain(|p| {
-            // An empty slot is a window still loading, not an answer.
-            now.duration_since(p.at) < CONFIRM && settled.get(p.slot).is_none_or(|s| s.id.is_empty() || same(s, &p.before))
-        });
+        self.pending.retain(|p| now.duration_since(p.at) < CONFIRM);
+        self.answered();
         changed || self.pending.len() != waiting
+    }
+
+    /// Forgets the clicks the window now shows. Several can wait on one slot,
+    /// and the server answers them one at a time, oldest first.
+    fn answered(&mut self) {
+        let mut i = 0;
+        while let Some(p) = self.pending.get(i) {
+            // An empty slot is a window still loading, not an answer.
+            let new = self.settled.get(p.slot).filter(|s| !s.id.is_empty() && !same(s, &p.before));
+            let Some(new) = new.cloned() else {
+                i += 1;
+                continue;
+            };
+            let slot = p.slot;
+            let mut done = clicks_seen(&self.pending[i..], slot, &new);
+            self.pending.retain_mut(|p| {
+                if p.slot != slot {
+                    return true;
+                }
+                if done > 0 {
+                    done -= 1;
+                    return false;
+                }
+                // Still on its way: counted from what is there now.
+                p.before = new.clone();
+                true
+            });
+        }
     }
 
     /// The slots that take no tap with either button, one bit each. The window
@@ -151,10 +198,8 @@ impl Guard {
         for p in &self.pending {
             let Some(stack) = now.get_mut(p.slot) else { continue };
             if *kind == Kind::Rubix {
-                let color = stack.id.strip_suffix("_stained_glass_pane");
-                if let Some(at) = color.and_then(|c| RUBIX.iter().position(|r| *r == c)) {
-                    let next = (at + if p.right { 4 } else { 1 }) % 5;
-                    stack.id = format!("{}_stained_glass_pane", RUBIX[next]);
+                if let Some(next) = turned(&stack.id, p.right) {
+                    stack.id = next;
                 }
             } else {
                 *stack = Stack { id: "done".into(), name: String::new(), count: stack.count, glint: true };
@@ -673,6 +718,46 @@ mod tests {
         let (mut guard, now) = seen("p", &slots);
         let mut press = |slot| guard.press(&kind, &mut None, slot, Some(1), Some(1), true, now).is_some();
         assert!(press(11) && press(13) && !press(11) && !press(13));
+    }
+
+    #[test]
+    fn one_answer_forgets_one_click_of_a_pane() {
+        let kind = Kind::Rubix;
+        let cells: Vec<usize> = (1..4).flat_map(|r| (3..6).map(move |c| r * 9 + c)).collect();
+        let mut set: Vec<(usize, Stack)> = cells.iter().map(|&i| (i, pane("green"))).collect();
+        set[0].1 = pane("orange"); // two left clicks
+        let mut slots = window(&kind, &set);
+        let (mut guard, now) = seen("r", &slots);
+        guard.clicked(cells[0], false, now);
+        guard.clicked(cells[0], false, now);
+        // Loading is no answer.
+        let mut loading = slots.clone();
+        loading[cells[0]] = Stack::default();
+        guard.see("r", &loading, false, now);
+        assert_eq!(guard.pending.len(), 2);
+        slots[cells[0]] = pane("yellow");
+        guard.see("r", &slots, false, now);
+        assert_eq!(guard.pending.len(), 1);
+        assert!(!ask(&guard, &kind, cells[0], false, now), "a third click");
+        slots[cells[0]] = pane("green");
+        guard.see("r", &slots, false, now);
+        assert!(guard.pending.is_empty());
+    }
+
+    #[test]
+    fn one_answer_can_hold_two_turns() {
+        let slots = window(&Kind::Rubix, &[(12, pane("red"))]);
+        let (mut guard, now) = seen("r", &slots);
+        // Back twice from red: green, past blue.
+        for _ in 0..3 {
+            guard.clicked(12, true, now);
+        }
+        guard.see("r", &window(&Kind::Rubix, &[(12, pane("green"))]), false, now);
+        assert_eq!(guard.pending.len(), 1);
+        // A change that no clicks lead to answers one.
+        guard.clicked(12, true, now);
+        guard.see("r", &window(&Kind::Rubix, &[(12, pane("lime"))]), false, now);
+        assert_eq!(guard.pending.len(), 1);
     }
 
     #[test]
