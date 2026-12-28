@@ -7,7 +7,8 @@ use crate::clicks::{self, Config, Guard, Layout};
 use crate::cover::{Cover, Ghost, Pass, Step};
 use crate::location::Island;
 use crate::menu::MOD_ID;
-use crate::{State, lock, melody_row, stack_info, terminals, text};
+use crate::fresh::Fresh;
+use crate::{State, lock, stack_info, terminals, text};
 use mod_api::{ClientHost, ContainerClickRequest, DrawContext, InteractionKey, MenuRef, ScreenWidget, ScreenWidgetId};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -56,8 +57,42 @@ fn slot_at(rects: &[(usize, [f32; 4])], at: [f32; 2]) -> Option<usize> {
     rects.iter().find(|r| crate::ui::contains(r.1, at)).map(|r| r.0)
 }
 
+/// The terminal window as read last.
+#[derive(Default)]
+struct Read {
+    menu: Option<MenuRef>,
+    /// The slots, after the ghost fix.
+    slots: Vec<terminals::Stack>,
+    /// Something is held that is not our own doing.
+    held: bool,
+    /// The pointer was not known to be empty.
+    full: bool,
+    boxes: Option<Vec<Option<[f32; 4]>>>,
+    /// What the solver marked in `slots`, for which kind, and the Rubix goal.
+    marks: Option<(terminals::Kind, Option<usize>, Vec<terminals::Mark>)>,
+}
+
+/// What a clicked slot held before the game moved it on its own: what is on the
+/// pointer, if that was empty before, or else what was settled there.
+fn before(was_empty: bool, carried: Option<terminals::Stack>, left: terminals::Stack, settled: terminals::Stack) -> terminals::Stack {
+    match carried {
+        Some(mut taken) if was_empty => {
+            if taken.id == left.id {
+                taken.count += left.count;
+            }
+            taken
+        }
+        _ if settled.id.is_empty() => left,
+        _ => settled,
+    }
+}
+
 #[derive(Default)]
 pub struct TermUi {
+    fresh: Fresh<(MenuRef, String, [f32; 2])>,
+    read: Read,
+    /// The screen size last drawn on.
+    pub size: [f32; 2],
     pub config: Config,
     guard: Guard,
     kind: Option<terminals::Kind>,
@@ -102,6 +137,8 @@ impl TermUi {
         self.show(None);
         self.wrong.store(0, Ordering::Relaxed);
         self.judged = false;
+        self.fresh.forget();
+        self.read = Read::default();
     }
 
     /// Our screen is over a terminal.
@@ -185,8 +222,8 @@ impl State {
             return;
         }
         let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
-        let Some(boxes) = menu.slot_boxes(host) else { return };
         self.term_read(host, menu, title, kind);
+        let Some(boxes) = &self.termui.read.boxes else { return };
         let slots = boxes.iter().take(kind.size()).enumerate();
         // The game's own slot reaches one pixel further on each side.
         let rects = slots.filter_map(|(i, b)| b.map(|[x, y, w, h]| (i, [x - 1.0, y - 1.0, w + 2.0, h + 2.0])));
@@ -220,13 +257,13 @@ impl State {
         if clicks::window_of(&format!("{menu:?}")).is_none() || menu.state_id(host).is_none() {
             return Err("window number not readable");
         }
-        if !empty(menu.carried(host)) {
-            return Err("an item is on the pointer");
-        }
         if self.termui.guard.title != title {
             self.termui.left_goal = None;
         }
         self.term_read(host, menu, title, kind);
+        if self.termui.read.full {
+            return Err("an item is on the pointer");
+        }
         let now = Instant::now();
         let built = self.termui.last.as_ref().filter(|l| l.0 == title && !self.termui.dirty);
         let fresh = match built {
@@ -263,19 +300,58 @@ impl State {
             return None;
         }
         let title = self.termui.title.clone();
+        self.termui.fresh.forget();
         self.term_read(host, menu, &title, &kind);
         let window = clicks::window_of(&format!("{menu:?}"));
-        let (state, empty) = (menu.state_id(host), empty(menu.carried(host)));
+        let (state, empty) = (menu.state_id(host), !self.termui.read.full);
         let request = self.termui.guard.press(&kind, &mut self.termui.left_goal, slot, window, state, empty, Instant::now());
         self.termui.dirty |= request.is_some();
         request
     }
 
+    /// The window's slots, read only when they may have changed. The guard
+    /// looks every time, for its timers.
     fn term_read(&mut self, host: &dyn ClientHost, menu: MenuRef, title: &str, kind: &terminals::Kind) {
+        self.term_load(host, menu, title, kind);
+        self.term_look(title);
+    }
+
+    fn term_load(&mut self, host: &dyn ClientHost, menu: MenuRef, title: &str, kind: &terminals::Kind) {
+        if !self.termui.fresh.due((menu, title.into(), self.termui.size)) {
+            return;
+        }
         let now = (0..kind.size()).map(|i| menu.slot(host, i).flatten());
         let mut slots = self.term_cache.update(title, now, |s| stack_info(host, s));
-        let held = self.termui.ghost.apply(menu, &mut slots, holding(menu.carried(host)));
+        let carried = menu.carried(host);
+        let (full, carried) = (!empty(carried.clone()), holding(carried));
+        let held = self.termui.ghost.apply(menu, &mut slots, carried);
+        let marks = self.termui.read.marks.take().filter(|_| self.termui.read.slots == slots);
+        self.termui.read = Read { menu: Some(menu), slots, held, full, boxes: menu.slot_boxes(host), marks };
+    }
+
+    fn term_look(&mut self, title: &str) {
+        let (slots, held) = (std::mem::take(&mut self.termui.read.slots), self.termui.read.held);
         self.term_see(title, &slots, held);
+        self.termui.read.slots = slots;
+    }
+
+    /// The solver's marks over the normal window.
+    pub fn mark_terminal(&mut self, host: &dyn ClientHost, title: &str, kind: &terminals::Kind, draw: &mut dyn DrawContext) {
+        let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
+        self.term_read(host, menu, title, kind);
+        let (read, goal) = (&mut self.termui.read, &mut self.solvers.rubix);
+        let Some(boxes) = &read.boxes else { return };
+        if !read.marks.as_ref().is_some_and(|m| m.0 == *kind && m.1 == *goal) {
+            let marks = terminals::solve(kind, &read.slots, goal);
+            read.marks = Some((kind.clone(), *goal, marks));
+        }
+        for (slot, color, label) in read.marks.iter().flat_map(|m| &m.2) {
+            let Some(Some([x, y, w, h])) = boxes.get(*slot).copied() else { continue };
+            draw.fill([x, y, w, h], *color);
+            if let Some(label) = label {
+                draw.text(label, [x + 4.0, y + 4.0], 0xFFFFFFFF, true);
+            }
+        }
     }
 
     fn term_see(&mut self, title: &str, slots: &[terminals::Stack], holding: bool) {
@@ -301,6 +377,7 @@ impl State {
             return false;
         }
         let title = self.termui.guard.title.clone();
+        self.termui.fresh.forget();
         self.term_read(host, menu, &title, &kind);
         let (now, right) = (Instant::now(), button == 1);
         if self.termui.guard.allows(&kind, &mut self.solvers.rubix, slot, right, now) {
@@ -333,12 +410,32 @@ impl State {
         false
     }
 
+    /// The window afresh while a click is being sent: the game has moved the
+    /// clicked item already, so that slot is put back.
+    fn term_reread(&mut self, host: &dyn ClientHost, menu: MenuRef, slot: usize, kind: &terminals::Kind) {
+        let was_empty = self.termui.read.menu != Some(menu) || !self.termui.read.full;
+        let title = self.termui.guard.title.clone();
+        self.termui.fresh.forget();
+        self.term_load(host, menu, &title, kind);
+        let carried = menu.carried(host).flatten().map(|s| stack_info(host, &s));
+        let settled = self.termui.guard.settled(slot);
+        if let Some(left) = self.termui.read.slots.get_mut(slot) {
+            *left = before(was_empty, carried, std::mem::take(left), settled);
+        }
+        self.term_look(&title);
+        // What was put back is not what the window shows.
+        self.termui.fresh.forget();
+    }
+
     /// `minecraft:container_click` about to be sent. True to stop it.
     pub fn term_gate(&mut self, host: &dyn ClientHost) -> bool {
         let shown = self.termui.want.as_ref().filter(|w| {
             host.local_player().and_then(|p| p.container_menu(host)) == Some(w.menu)
         });
         let under = shown.and_then(|w| Some((w.menu, slot_at(&w.rects, host.cursor())?)));
+        if let (Some((menu, slot)), Some(kind)) = (under, self.termui.kind.clone()) {
+            self.term_reread(host, menu, slot, &kind);
+        }
         if !self.term_verdict(under.map(|u| u.1), Instant::now()) {
             return false;
         }
@@ -387,7 +484,7 @@ pub fn frame(host: &mut dyn ClientHost, state: &Arc<Mutex<State>>) -> bool {
         match step {
             Step::Keep => {
                 s.termui.show(panel.clone());
-                s.term_melody(host, terminal.as_ref().map(|t| &t.0));
+                s.term_melody(host, terminal.as_ref().map(|t| (&t.0, t.1.as_str())));
             }
             Step::Open => {}
             _ => s.termui.show(None),
@@ -436,11 +533,17 @@ pub fn frame(host: &mut dyn ClientHost, state: &Arc<Mutex<State>>) -> bool {
 
 impl State {
     /// The window is not drawn while covered, so the Melody call is made here.
-    pub fn term_melody(&mut self, host: &dyn ClientHost, kind: Option<&terminals::Kind>) {
+    pub fn term_melody(&mut self, host: &dyn ClientHost, terminal: Option<(&terminals::Kind, &str)>) {
         let goldor = self.location.island == Island::Dungeon && self.dungeon.in_boss && self.dungeon.floor_number() == 7;
         let live = self.announce.live("a-melody") || self.announce.live("a-melody-at");
-        if kind == Some(&terminals::Kind::Melody) && goldor && live {
-            self.announce.melody(melody_row(host), Instant::now());
+        let Some((kind @ terminals::Kind::Melody, title)) = terminal else { return };
+        if goldor && live {
+            let menu = host.local_player().and_then(|p| p.container_menu(host));
+            let row = menu.and_then(|menu| {
+                self.term_read(host, menu, title, kind);
+                self.termui.read.slots.iter().rposition(|s| s.id == "lime_stained_glass_pane").map(|i| i / 9)
+            });
+            self.announce.melody(row, Instant::now());
         }
     }
 }
@@ -615,6 +718,19 @@ mod tests {
         assert!(!s.term_verdict(Some(12), now) && s.term_verdict(Some(12), now));
         assert_eq!(s.termui.blocked, 3);
         assert!(!s.term_verdict(Some(11), now));
+    }
+
+    #[test]
+    fn a_clicked_slot_is_judged_on_what_it_held() {
+        let stack = |id: &str, count| terminals::Stack { id: id.into(), count, ..Default::default() };
+        let (red, old, gone) = (stack("red", 3), stack("old", 1), terminals::Stack::default());
+        // Picked up whole or by half: the pointer tells.
+        assert_eq!(before(true, Some(red.clone()), gone.clone(), old.clone()), red);
+        assert_eq!(before(true, Some(stack("red", 2)), stack("red", 1), old.clone()), red);
+        // Held before, or moved elsewhere.
+        assert_eq!(before(false, Some(red.clone()), gone.clone(), old.clone()), old);
+        assert_eq!(before(true, None, gone.clone(), old.clone()), old);
+        assert_eq!(before(true, None, red.clone(), gone), red);
     }
 
     #[test]
