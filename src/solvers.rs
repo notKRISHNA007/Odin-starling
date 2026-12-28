@@ -340,9 +340,9 @@ impl Solvers {
         }
         if sharp {
             if old == "emerald_block" && new == "blue_terracotta" {
-                self.sharp.went_out(pos, Instant::now());
+                self.sharp.went_out(pos);
             } else if old == "blue_terracotta" && new == "emerald_block" {
-                self.sharp.lit(pos, Instant::now());
+                self.sharp.lit(pos);
             }
         }
         if simon {
@@ -357,7 +357,6 @@ impl Solvers {
     /// `clearing` is the dungeon before the boss; `floor` is "F7", "M5" and so on.
     pub fn tick(&mut self, host: &dyn ClientHost, clearing: bool, floor: &str, ticks: u32) {
         let Some((at, level)) = here(host) else { return };
-        self.sharp.expire(Instant::now());
         self.simon.wait = self.simon.wait.saturating_sub(1);
         // A first round that has gone quiet with the buttons out is over.
         if !self.simon.later && !self.simon.order.is_empty() {
