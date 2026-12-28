@@ -164,7 +164,7 @@ impl State {
         (self.termui.kind, self.termui.want) = (Some(kind.clone()), None);
         let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return false };
         // What a click needs must be readable, and the cursor empty.
-        if clicks::window_of(&format!("{menu:?}")).is_none() || menu.state_id(host).is_none() || menu.carried(host).is_some() {
+        if clicks::window_of(&format!("{menu:?}")).is_none() || menu.state_id(host).is_none() || !matches!(menu.carried(host), Some(None)) {
             return false;
         }
         if self.termui.guard.title != title {
@@ -217,7 +217,7 @@ impl State {
         let (title, kind) = (self.termui.guard.title.clone(), self.termui.kind.clone()?);
         self.term_read(host, menu, &title, &kind);
         let window = clicks::window_of(&format!("{menu:?}"));
-        let (state, empty) = (menu.state_id(host), menu.carried(host).is_none());
+        let (state, empty) = (menu.state_id(host), matches!(menu.carried(host), Some(None)));
         let request = self.termui.guard.press(&kind, &mut self.termui.left_goal, slot, window, state, empty, Instant::now());
         self.termui.dirty |= request.is_some();
         request
@@ -226,7 +226,7 @@ impl State {
     fn term_read(&mut self, host: &dyn ClientHost, menu: MenuRef, title: &str, kind: &terminals::Kind) {
         let now = (0..kind.size()).map(|i| menu.slot(host, i).flatten());
         let slots = self.term_cache.update(title, now, |s| stack_info(host, s));
-        let holding = menu.carried(host).is_some();
+        let holding = matches!(menu.carried(host), Some(Some(_)));
         let changed = self.termui.guard.see(title, &slots, holding, Instant::now());
         self.termui.dirty |= changed;
         self.termui.judged &= !changed;
