@@ -216,8 +216,7 @@ impl Puzzles {
         // Water Board follows its levers every tick.
         if let Some(("Water Board", frame)) = room {
             let lever = |p| level.block_property(host, p, "powered").map(|v| v == "true");
-            let look = entered || ticks % 20 == 0;
-            self.water.tick(&block, &lever, frame, entered, look, self.config.water_opt, self.water_done, crate::world::skips_block(host), now);
+            self.water.tick(&block, &lever, frame, entered, self.config.water_opt, self.water_done, crate::world::skips_block(host), now);
         }
         // Reading blocks once a second is plenty.
         if entered || reread || ticks % 20 == 0 {

@@ -70,6 +70,8 @@ pub struct Water {
     shut: u8,
     /// The shut gates the steps were planned for.
     planned: u8,
+    /// All five gates were seen open since coming in.
+    fresh: bool,
     /// The tab list has the puzzle as finished.
     done: bool,
     /// A tap would not reach the lever now.
@@ -77,10 +79,9 @@ pub struct Water {
 }
 
 impl Water {
-    /// Every tick in the room. `look` allows reading the board's pattern,
-    /// `done` is the tab list's word that the puzzle is finished.
+    /// Every tick in the room. `done` is the tab list's word that the puzzle is finished.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, block: Blocks, lever: Levers, frame: Frame, entered: bool, look: bool, optimized: bool, done: bool, sneaking: bool, now: Instant) {
+    pub fn tick(&mut self, block: Blocks, lever: Levers, frame: Frame, entered: bool, optimized: bool, done: bool, sneaking: bool, now: Instant) {
         (self.done, self.sneaking) = (done, sneaking);
         if done {
             return;
@@ -88,21 +89,18 @@ impl Water {
         let states = LEVERS.map(|l| lever(frame.real(l.1)));
         let Some(pattern) = self.pattern else {
             self.on = states;
+            // Nobody was here before us if the gates only shut now.
+            self.fresh &= !entered;
             let Some(shut) = read_gates(block, frame) else { return };
             self.shut = shut;
-            // A room somebody started is read with any gates, once it is as new.
-            let as_new = states == [Some(false); 7] && self.moved.is_none_or(|m| now.duration_since(m) >= CALM);
-            if !look || shut == 0 || (shut.count_ones() != 3 && !as_new) {
-                return;
-            }
-            if let Some(pattern) = read_pattern(block, frame) {
-                (self.pattern, self.optimized) = (Some(pattern), optimized);
-                self.pulled = states.map(|s| s == Some(true));
-                self.plan(pattern, now);
-                // Water already on: that run cannot be timed, so it is drained.
-                if self.pulled[WATER_LEVER] {
-                    self.steps.clear();
-                    (self.opened, self.moved) = (Some(now), Some(now));
+            self.fresh |= shut == 0;
+            // Pulled levers move the marker blocks, so a started board is put back first.
+            let calm = self.moved.is_none_or(|m| now.duration_since(m) >= CALM);
+            let untouched = (self.fresh && shut.count_ones() == 3) || (states == [Some(false); 7] && calm);
+            if shut != 0 && untouched {
+                if let Some(pattern) = read_pattern(block, frame) {
+                    (self.pattern, self.optimized) = (Some(pattern), optimized);
+                    self.plan(pattern, now);
                 }
             }
             return;
@@ -228,7 +226,7 @@ impl Water {
     pub fn block_changed(&mut self, frame: Frame, pos: Pos, old: &str, new: &str, now: Instant) {
         // Other rooms' water does not count.
         let [x, _, z] = frame.relative(pos);
-        if (0..=31).contains(&x) && (0..=31).contains(&z) &&  [old, new].iter().any(|id| id.trim_start_matches("minecraft:") == "water") {
+        if (0..=31).contains(&x) && (0..=31).contains(&z) && [old, new].iter().any(|id| id.trim_start_matches("minecraft:") == "water") {
             self.moved = Some(now);
         }
     }
@@ -378,7 +376,7 @@ mod tests {
                 Some(id.to_string())
             };
             let lever = |p: Pos| LEVERS.iter().position(|l| frame.real(l.1) == p).map(|i| levers[i]);
-            self.water.tick(&block, &lever, frame, entered, true, self.optimized, self.done, self.sneaking, self.now);
+            self.water.tick(&block, &lever, frame, entered, self.optimized, self.done, self.sneaking, self.now);
         }
 
         fn wait(&mut self, secs: f32) {
@@ -721,6 +719,43 @@ mod tests {
         r.see(false);
         assert!(r.says(1, "STOP SNEAKING") && r.says(4, "7.9s"));
         assert!(!r.says(1, "CLICK ME!"));
+    }
+
+    #[test]
+    fn a_pulled_lever_cannot_be_misread_as_another_board() {
+        let mut r = first();
+        r.water = Water::default();
+        r.levers[1] = true;
+        // The lever shows another board's marker.
+        r.pattern = 2;
+        r.see(true);
+        assert_eq!(r.labels(), [(1, "PUT BACK".to_string())]);
+        r.pattern = 0;
+        r.flip(1);
+        assert_eq!(r.water.pattern, Some(0));
+        r.run();
+        assert!(r.water.solved());
+    }
+
+    #[test]
+    fn the_first_player_sees_the_gates_shut() {
+        for left in [false, true] {
+            let mut r = first();
+            r.water = Water::default();
+            r.gates = 0;
+            r.see(true);
+            r.levers[1] = true;
+            if left {
+                r.see(true);
+                r.gates = 0b111;
+                r.see(true);
+            } else {
+                r.gates = 0b111;
+                r.see(false);
+            }
+            // Coming back does not count as being first.
+            assert_eq!(r.water.pattern.is_some(), !left);
+        }
     }
 
     #[test]
