@@ -172,7 +172,7 @@ fn dungeon_lines(name: &str, d: &Data) -> Vec<Line> {
                     ("Deaths ".into(), ACCENT),
                     (dg.deaths.to_string(), WHITE),
                 ],
-                vec![(format!("{mimic}P{} Bats {}", mark(dg.prince), dg.bats), GRAY)],
+                vec![(format!("{mimic}P{} Bats {}", mark(dg.prince), dg.bats.len()), GRAY)],
             ];
             if !d.room_box {
                 let secrets = d.room.map_or("-".into(), |(found, max)| format!("{found}/{max}"));

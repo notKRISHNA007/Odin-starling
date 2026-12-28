@@ -121,6 +121,11 @@ pub struct World {
     pub boss: bool,
 }
 
+/// A block that can hold a secret.
+pub fn secret_block(id: &str) -> bool {
+    ["chest", "lever", "_head", "_skull"].iter().any(|s| id.ends_with(s))
+}
+
 /// `Party > [MVP+] Name: x: 1, y: 2, z: 3` gives the name and position.
 pub fn party_coords(message: &str) -> Option<(String, [i32; 3])> {
     let (sender, body) = message.strip_prefix("Party > ")?.split_once(": ")?;
@@ -229,10 +234,7 @@ impl World {
         }
         if (self.config.secrets || self.config.chime) && clearing {
             if let Some(CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target() {
-                let secret = state.block().id(host).is_some_and(|id| {
-                    ["chest", "lever", "_head", "_skull"].iter().any(|s| id.ends_with(s))
-                });
-                if secret {
+                if state.block().id(host).is_some_and(secret_block) {
                     self.aimed = Some([pos.x, pos.y, pos.z]);
                 }
             }
@@ -404,10 +406,9 @@ impl World {
         self.aimed
     }
 
-    /// The player sent a "use item on block" packet.
+    /// The player right clicked the secret block at `at`.
     /// True for a secret not clicked in the last seconds: time for the chime.
-    pub fn clicked(&mut self) -> bool {
-        let Some(at) = self.aimed else { return false };
+    pub fn clicked(&mut self, at: [i32; 3]) -> bool {
         let new = self.clicked.iter().all(|c| c.at != at);
         if new {
             let until = Instant::now() + Duration::from_secs(7);

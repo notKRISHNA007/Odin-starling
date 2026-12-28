@@ -1289,7 +1289,7 @@ impl State {
         self.dirty |= !news.is_empty();
         let mut lines: Vec<Text> = news.iter().map(|n| prefixed(n, "gold")).collect();
         if self.location.island == Island::Dungeon {
-            self.dungeon.chat(message);
+            self.dungeon.chat(message, self.own.as_ref().map_or("", |o| o.0.as_str()));
             self.world.marks.chat(message);
             self.ticks_boss.chat(message, now);
             lines.extend(self.extra.chat(message, now).iter().map(|line| prefixed(line, "gold")));
@@ -2176,12 +2176,6 @@ impl Hooks for OdinPort {
     fn client_packet_send(&self, host: &dyn ClientHost, event: &mut ClientPacketSendEvent<'_>) -> Flow {
         let id = event.packet.id.as_str();
         fresh::packet(id);
-        if id == "minecraft:use_item_on" {
-            let mut s = lock(&self.state);
-            if s.world.clicked() {
-                s.secret_chime = true;
-            }
-        }
         // A click on a reward chest is followed by the chest showing on the
         // cursor. Only a wrong terminal click is ever stopped.
         if id == "minecraft:container_click" {
@@ -2205,7 +2199,7 @@ impl Hooks for OdinPort {
         Flow::Continue
     }
 
-    fn right_click_block(&self, _host: HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
+    fn right_click_block(&self, host: HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
         let click = event.click;
         // One click per hand arrives; the main hand is enough.
         if click.side == LogicalSide::Client && click.hand == Hand::Main {
@@ -2226,6 +2220,18 @@ impl Hooks for OdinPort {
                     *dirty |= notes.len() != before;
                 }
                 s.secrets.clicked(room, click.pos);
+                // The clicked block, not the crosshair's: a tap goes where the finger is.
+                let c = s.world.config;
+                if let HostSide::Client(host) = host {
+                    if !s.dungeon.in_boss && (c.secrets || c.chime) {
+                        let level = host.local_player().and_then(|p| p.entity().level(host));
+                        let block = level.and_then(|l| l.block_state(host, click.pos));
+                        let secret = block.and_then(|b| b.block().id(host)).is_some_and(world::secret_block);
+                        if secret && s.world.clicked(click.pos) {
+                            s.secret_chime = true;
+                        }
+                    }
+                }
             }
         }
         Flow::Continue

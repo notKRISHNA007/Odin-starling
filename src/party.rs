@@ -29,6 +29,11 @@ pub fn who(text: &str) -> Option<&str> {
     Name::new(name).map(|_| name)
 }
 
+/// The name before `: ` in a chat line: a faction or status sign may follow it.
+pub fn sender(text: &str) -> Option<&str> {
+    who(text.strip_suffix(" ቾ").or_else(|| text.strip_suffix(" ⚒")).unwrap_or(text))
+}
+
 /// Someone who joined through the Party Finder.
 #[derive(Debug, PartialEq)]
 pub struct Join {

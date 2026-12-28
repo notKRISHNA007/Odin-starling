@@ -42,7 +42,8 @@ pub struct Dungeon {
     pub blessings: [u32; 5],
     pub mimic: bool,
     pub prince: bool,
-    pub bats: u64,
+    /// Who has killed a bat, each counted once.
+    pub bats: Vec<String>,
     /// Mayor Paul's +10, which cannot be read from the client.
     pub paul: bool,
     watcher_done: bool,
@@ -116,21 +117,28 @@ impl Dungeon {
         BLESSINGS.into_iter().zip(self.blessings).filter(|(_, level)| *level > 0)
     }
 
-    pub fn chat(&mut self, message: &str) {
+    pub fn chat(&mut self, message: &str, own: &str) {
         match message {
             WATCHER_DONE => self.watcher_done = true,
             "A Prince falls. +1 Bonus Score" => self.prince = true,
-            "A Bat has been slain. +1 Bonus Score" => self.bats += 1,
+            "A Bat has been slain. +1 Bonus Score" => self.bat(own),
             _ => {}
         }
-        // A teammate's mod announcing a mimic kill.
-        if let Some((_, said)) = message.strip_prefix("Party > ").and_then(|m| m.split_once(": ")) {
-            let said = said.to_ascii_lowercase();
-            if matches!(said.trim_end_matches('!'), "mimic killed" | "mimic slain" | "mimic dead")
-                && matches!(self.floor_number(), 6 | 7)
-            {
-                self.mimic = true;
-            }
+        // Teammates' mods announcing what they killed.
+        let said = message.strip_prefix("Party > ").and_then(|m| m.split_once(": "));
+        let Some((sender, said)) = said.and_then(|(who, said)| Some((crate::party::sender(who)?, said))) else { return };
+        let said = said.to_ascii_lowercase();
+        match said.trim_end_matches('!') {
+            "mimic killed" | "mimic slain" | "mimic dead" if matches!(self.floor_number(), 6 | 7) => self.mimic = true,
+            "prince killed" | "prince slain" | "prince dead" => self.prince = true,
+            "bat killed" | "bat slain" | "bat dead" => self.bat(sender),
+            _ => {}
+        }
+    }
+
+    fn bat(&mut self, killer: &str) {
+        if !self.bats.iter().any(|name| name == killer) {
+            self.bats.push(killer.to_string());
         }
     }
 
@@ -177,7 +185,7 @@ impl Dungeon {
         self.crypts.min(5)
             + u64::from(self.mimic) * 2
             + u64::from(self.prince)
-            + self.bats
+            + self.bats.len() as u64
             + u64::from(self.paul) * 10
     }
 
@@ -296,6 +304,25 @@ mod tests {
     }
 
     #[test]
+    fn each_bat_killer_counts_once() {
+        let count = |lines: &[&str]| {
+            let mut d = Dungeon::default();
+            for line in lines {
+                d.chat(line, "Me");
+            }
+            d.bats.len()
+        };
+        let own = "A Bat has been slain. +1 Bonus Score";
+        assert_eq!(count(&[own, "Party > [MVP+] Me: Bat Dead!"]), 1);
+        assert_eq!(count(&["Party > Alex: bat killed", "Party > Sam: bat slain!"]), 2);
+        assert_eq!(count(&["Party > Alex: bat killed!", "Party > [VIP] Alex ⚒: bat dead"]), 1);
+        assert_eq!(count(&["Guild > Alex: bat dead", "[VIP] Alex: bat dead"]), 0);
+        let mut d = Dungeon::default();
+        d.chat("Party > [MVP] Alex ቾ: Prince Slain", "Me");
+        assert!(d.prince);
+    }
+
+    #[test]
     fn full_clear_reaches_300() {
         let mut d = Dungeon {
             floor: "F7".into(),
@@ -307,7 +334,7 @@ mod tests {
             crypts: 5,
             ..Default::default()
         };
-        d.chat(WATCHER_DONE);
+        d.chat(WATCHER_DONE, "Me");
         d.sidebar_line("Cleared: 100% (300)");
         d.completed_rooms = 36;
         assert_eq!(d.score(), 305);

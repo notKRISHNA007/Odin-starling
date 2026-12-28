@@ -247,8 +247,7 @@ pub fn command(message: &str) -> Option<(Chat, &str, &str)> {
     if chat == Chat::Guild && sender.ends_with(']') {
         sender = sender.rsplit_once(" [")?.0;
     }
-    let sender = sender.strip_suffix(" ቾ").or_else(|| sender.strip_suffix(" ⚒")).unwrap_or(sender);
-    Some((chat, crate::party::who(sender)?, text.strip_prefix('!')?))
+    Some((chat, crate::party::sender(sender)?, text.strip_prefix('!')?))
 }
 
 /// Whether this line shows that there is a party again, or that there is none.
