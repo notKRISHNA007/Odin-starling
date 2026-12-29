@@ -167,12 +167,14 @@ impl Terminals {
     }
 }
 
-/// "Name activated a terminal! (3/7)" to (3, 7).
+/// "Name activated a terminal! (3/7)" to (3, 7). Player chat does not start
+/// with a bare name.
 fn progress(message: &str) -> Option<(u32, u32)> {
-    let (who, count) = message.strip_suffix(')')?.rsplit_once("! (")?;
-    let what = ["a terminal", "a lever", "a device"];
-    let did = who.contains(" activated ") || who.contains(" completed ");
-    if !did || !what.iter().any(|w| who.ends_with(w)) {
+    let (name, rest) = message.split_once(' ')?;
+    crate::party::Name::new(name)?;
+    let rest = ["activated a ", "completed a "].iter().find_map(|p| rest.strip_prefix(p))?;
+    let (what, count) = rest.strip_suffix(')')?.split_once("! (")?;
+    if !matches!(what, "terminal" | "lever" | "device") {
         return None;
     }
     let (done, total) = count.split_once('/')?;
@@ -193,6 +195,14 @@ mod tests {
         assert!(i.rows(t).next().unwrap().2);
         assert_eq!(i.rows(t + Duration::from_secs(10)).next(), Some(("Bonzo", 90.0, false)));
         assert!(i.rows(t + Duration::from_secs(101)).next().is_none());
+    }
+
+    #[test]
+    fn chat_about_a_terminal_is_no_progress() {
+        assert_eq!(progress("Alex_1 activated a lever! (3/7)"), Some((3, 7)));
+        assert_eq!(progress("Party > [MVP+] Bob: i activated a terminal! (7/7)"), None);
+        assert_eq!(progress("Party > Bob: i completed a device! (7/7)"), None);
+        assert_eq!(progress("Bob: activated a terminal! (7/7)"), None);
     }
 
     #[test]

@@ -212,6 +212,22 @@ fn id_of(host: &dyn ClientHost, state: BlockState) -> String {
     state.block().id(host).map(|id| id.trim_start_matches("minecraft:").to_string()).unwrap_or_default()
 }
 
+/// The real Livid by the wool that shows it, at [5, 108, 43].
+fn livid_of(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "white_wool" => "Vendetta",
+        "magenta_wool" => "Crossed",
+        "yellow_wool" => "Arcade",
+        "lime_wool" => "Smile",
+        "gray_wool" => "Doctor",
+        "purple_wool" => "Purple",
+        "blue_wool" => "Scream",
+        "green_wool" => "Frog",
+        "red_wool" => "Hockey",
+        _ => return None,
+    })
+}
+
 /// `*` stands for one or more characters; the whole line must match.
 fn glob(pattern: &str, text: &str) -> bool {
     let trim = |s: &str| s.trim_end_matches(['.', '!']).to_string();
@@ -317,29 +333,14 @@ fn here(host: &dyn ClientHost) -> Option<([f64; 3], LevelRef)> {
 impl Solvers {
     pub fn block_changed(&mut self, host: &dyn ClientHost, pos: Pos, old: BlockState, new: BlockState) {
         let [x, y, z] = pos;
-        let livid = pos == [5, 108, 43];
         let sharp = z == 50 && [64, 66, 68].contains(&x) && [126, 128, 130].contains(&y);
         let simon = (110..=111).contains(&x) && (120..=123).contains(&y) && (91..=95).contains(&z);
         // Most block changes are none of these: ask the game nothing.
-        if !(livid || sharp || simon) {
+        if !(sharp || simon) {
             return;
         }
         let Some((_, level)) = here(host) else { return };
         let (old, new) = (id_of(host, old), id_of(host, new));
-        if livid {
-            self.livid = match new.as_str() {
-                "white_wool" => Some("Vendetta"),
-                "magenta_wool" => Some("Crossed"),
-                "yellow_wool" => Some("Arcade"),
-                "lime_wool" => Some("Smile"),
-                "gray_wool" => Some("Doctor"),
-                "purple_wool" => Some("Purple"),
-                "blue_wool" => Some("Scream"),
-                "green_wool" => Some("Frog"),
-                "red_wool" => Some("Hockey"),
-                _ => self.livid,
-            };
-        }
         if sharp {
             if old == "emerald_block" && new == "blue_terracotta" {
                 self.sharp.went_out(pos);
@@ -360,6 +361,7 @@ impl Solvers {
     pub fn tick(&mut self, host: &dyn ClientHost, clearing: bool, floor: &str, ticks: u32) {
         let Some((at, level)) = here(host) else { return };
         self.simon.wait = self.simon.wait.saturating_sub(1);
+        self.sharp.stand(at);
         // A first round that has gone quiet with the buttons out is over.
         if !self.simon.later && !self.simon.order.is_empty() {
             self.simon.idle += 1;
@@ -408,6 +410,9 @@ impl Solvers {
                 self.blazes.sort_by_key(|b| b.0);
             }
         } else if matches!(floor, "F5" | "M5") {
+            // Read, not waited for: the wool may be set before we see it change.
+            let wool = level.block_state(host, [5, 108, 43]).map(|s| id_of(host, s));
+            self.livid = wool.as_deref().and_then(livid_of).or(self.livid);
             if let Some(livid) = self.livid {
                 let wanted = format!("{livid} Livid");
                 // Livid is a player, not an armour stand.
@@ -517,6 +522,10 @@ impl Solvers {
             if let (Some(own), Some((at, _))) = (own, here(host)) {
                 self.sharp.chat(message, &own, at);
             }
+        }
+        // A device left half done keeps its marks no longer.
+        if message == "The Core entrance is opening!" {
+            self.sharp = Default::default();
         }
         if self.heard_weirdo(message) {
             self.find_chests(host);
@@ -912,6 +921,13 @@ mod tests {
         assert_eq!(s.blazes.len(), 2);
         s.keep_blazes(false);
         assert!(s.blazes.is_empty());
+    }
+
+    #[test]
+    fn the_wool_names_the_livid() {
+        assert_eq!(livid_of("red_wool"), Some("Hockey"));
+        assert_eq!(livid_of("lime_wool"), Some("Smile"));
+        assert_eq!(livid_of("air"), None);
     }
 
     #[test]
