@@ -171,7 +171,9 @@ impl Scene {
         self.order.clear();
         for (i, tag) in self.tags.iter().enumerate() {
             if tag.always {
-                let _ = draw.name_tag(tag.at, &tag.text, options);
+                // As Odin: a far name grows, so that it can still be read.
+                let scale = NameTagOptions::NAME_TAG_SCALE * (tag.far / 10.0).max(1.0) as f32;
+                let _ = draw.name_tag(tag.at, &tag.text, options.with_scale(scale));
             } else {
                 self.order.push((tag.far, i));
             }
@@ -269,12 +271,8 @@ pub fn outline_far(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<World
     shape(min, max, color, Kind { fade: false, ..BLOCK }, out);
 }
 
-/// Round a mob or a large area: never filled under corners.
-pub fn mob(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
-    shape(min, max, color, Kind { fill: false, ..BLOCK }, out);
-}
-
-/// `mob`, seen from any distance.
+/// Round a mob or a large area: never filled under corners, and seen from any
+/// distance.
 pub fn mob_far(min: [f64; 3], max: [f64; 3], color: u32, out: &mut Vec<WorldLine>) {
     shape(min, max, color, Kind { fill: false, fade: false, strong: false }, out);
 }
@@ -338,6 +336,7 @@ mod tests {
     struct Fake {
         quads: usize,
         tags: Vec<[f64; 3]>,
+        scales: Vec<f32>,
     }
 
     impl WorldDrawContext for Fake {
@@ -351,8 +350,9 @@ mod tests {
             self.quads += quads.len();
             Ok(())
         }
-        fn name_tag(&mut self, at: [f64; 3], _: &Text, _: NameTagOptions) -> Result<(), mod_api::DrawError> {
+        fn name_tag(&mut self, at: [f64; 3], _: &Text, options: NameTagOptions) -> Result<(), mod_api::DrawError> {
             self.tags.push(at);
+            self.scales.push(options.scale);
             Ok(())
         }
     }
@@ -378,10 +378,10 @@ mod tests {
             assert!((2.0..=3.0).contains(&l.to[0]) && (0.0..=1.0).contains(&l.to[1]));
             assert_eq!((l.color, l.width), (GREEN, 1.5));
         }
-        assert_eq!(boxed(Style::Corners, Colors::Soft, 2.0, mob).1, 0);
+        assert_eq!(boxed(Style::Corners, Colors::Soft, 2.0, mob_far).1, 0);
         let (lines, quads) = boxed(Style::Box, Colors::Soft, 2.0, outline);
         assert_eq!((lines.len(), quads), (12, 0));
-        let (lines, quads) = boxed(Style::Fill, Colors::Soft, 2.0, mob);
+        let (lines, quads) = boxed(Style::Fill, Colors::Soft, 2.0, mob_far);
         assert_eq!((lines.len(), quads), (0, 6));
     }
 
@@ -439,6 +439,19 @@ mod tests {
         assert_eq!(frame(Colors::Soft, [0.6, 0.0, 0.0], 1, false), (true, 24, 6, 1));
         assert_eq!(frame(Colors::Soft, [0.6, 0.0, 0.0], 2, false), (true, 24, 6, 1));
         assert_eq!(frame(Colors::White, [0.6, 0.0, 0.0], 2, false), (true, 24, 6, 1));
+    }
+
+    #[test]
+    fn a_far_name_that_always_shows_grows() {
+        let mut scene = Scene::default();
+        scene.begin(Style::Corners, Colors::Soft, [0.0; 3], 0);
+        pin([5.0, 0.0, 0.0], "near");
+        pin([100.0, 0.0, 0.0], "far");
+        let mut fake = Fake::default();
+        // A tag that shows only when near keeps its size.
+        tag(&mut fake, [100.0, 0.0, 0.0], "a");
+        scene.end(&mut fake);
+        assert_eq!(fake.scales, [0.025, 0.25, 0.025]);
     }
 
     #[test]

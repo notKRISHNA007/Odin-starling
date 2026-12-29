@@ -1889,9 +1889,7 @@ impl Hooks for OdinPort {
             .local_player()
             .and_then(|p| p.entity().position_at(host, 1.0))
             .map(|p| p.map(|v| v.floor() as i32));
-        if s.ticks % 4 == 2 {
-            self.players.measure(host);
-        }
+        self.players.measure(host, s.ticks);
         // Every fourth tick is enough for gear and kinder to a phone.
         if s.location.in_skyblock && s.ticks % 4 == 0 {
             let breaker = s.location.island == Island::Dungeon && s.ui.enabled("breaker");
@@ -2397,7 +2395,16 @@ impl Hooks for OdinPort {
             }
             return;
         }
+        // A hidden player's body may not be drawn yet, which would leave its tag.
+        if self.players.hides_living(event.kind, event.entity_id) {
+            event.visible = false;
+            return;
+        }
         if event.kind != "minecraft:player" || !self.own_name.load(Ordering::Relaxed) {
+            return;
+        }
+        // Asked for every player's tag on every frame: lock only for the own one.
+        if event.entity_id != 0 && !self.players.is_own(event.entity_id) {
             return;
         }
         let s = lock(&self.state);

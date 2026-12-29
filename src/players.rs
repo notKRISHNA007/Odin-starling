@@ -39,6 +39,8 @@ pub struct Players {
     others: RwLock<HashSet<u32>>,
     /// Draws left out since the last report.
     skipped: AtomicU32,
+    /// Someone new, or a new range or switch: measure at the next tick.
+    fresh: AtomicBool,
 }
 
 impl Players {
@@ -52,10 +54,14 @@ impl Players {
 
     /// The switch and the range, from the client tick.
     pub fn set(&self, on: bool, range: u8) {
-        self.on.store(on, Ordering::Relaxed);
-        if self.range.swap(range, Ordering::Relaxed) != range {
+        let switched = self.on.swap(on, Ordering::Relaxed) != on;
+        let changed = self.range.swap(range, Ordering::Relaxed) != range;
+        if changed {
             // A range is measured on the next call of `measure`.
             self.write().values_mut().for_each(|p| p.near = range == 0);
+        }
+        if switched || changed {
+            self.fresh.store(true, Ordering::Relaxed);
         }
     }
 
@@ -63,7 +69,7 @@ impl Players {
         self.on.load(Ordering::Relaxed)
     }
 
-    fn is_own(&self, id: u32) -> bool {
+    pub fn is_own(&self, id: u32) -> bool {
         self.own.load(Ordering::Relaxed) == id.wrapping_add(1)
     }
 
@@ -105,6 +111,9 @@ impl Players {
             }
             let near = self.range.load(Ordering::Relaxed) == 0;
             self.write().insert(id, Player { entity, near });
+            if !near {
+                self.fresh.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -157,16 +166,36 @@ impl Players {
         !self.own_heard.load(Ordering::Relaxed) && self.read().is_empty()
     }
 
-    /// Who is within the range. Nothing to do when everyone is hidden.
-    pub fn measure(&self, host: &dyn ClientHost) {
+    /// Who is within the range, and who has left. Called every tick.
+    pub fn measure(&self, host: &dyn ClientHost, ticks: u32) {
+        let at = |entity: EntityRef| entity.position_at(host, 1.0);
+        self.update(ticks, || host.local_player().and_then(|p| at(p.entity())), at);
+    }
+
+    /// A range is measured every fourth tick, or at once when `fresh`. Without
+    /// one (all, or hiding off), once a second is enough to drop who left.
+    fn update(&self, ticks: u32, me: impl FnOnce() -> Option<[f64; 3]>, position: impl Fn(EntityRef) -> Option<[f64; 3]>) {
         let range = self.range.load(Ordering::Relaxed);
-        if range == 0 || !self.hiding() {
+        let ranged = range != 0 && self.hiding();
+        let fresh = self.fresh.swap(false, Ordering::Relaxed);
+        let due = if ranged { fresh || ticks % 4 == 2 } else { ticks % 20 == 2 };
+        if !due {
             return;
         }
-        let Some(at) = host.local_player().and_then(|p| p.entity().position_at(host, 1.0)) else { return };
-        for player in self.write().values_mut() {
-            player.near = player.entity.position_at(host, 1.0).is_some_and(|p| in_range(at, p, range));
-        }
+        let me = if ranged {
+            let Some(at) = me() else { return };
+            Some(at)
+        } else {
+            None
+        };
+        // Not found: gone from the level. One who is back ticks and is added again.
+        self.write().retain(|_, player| {
+            let Some(at) = position(player.entity) else { return false };
+            if let Some(me) = me {
+                player.near = in_range(me, at, range);
+            }
+            true
+        });
     }
 
     /// Entity ids start again in the next level.
@@ -306,5 +335,54 @@ mod tests {
         players.set(false, 12);
         assert_eq!(players.report(true, false)[0], "Hide players: off (not in SkyBlock), distance 12 blocks");
         assert_eq!(players.report(false, true)[1], "Real players seen: 1, to hide: 0, NPCs: 1");
+    }
+
+    #[test]
+    fn players_who_left_are_forgotten() {
+        let players = Players::default();
+        players.set(true, 0);
+        players.saw(entity(7), PLAYER);
+        players.saw(entity(8), PLAYER);
+        let there = |e: EntityRef| (e.id() == 7).then_some([0.0; 3]);
+        // With no range there is nothing to measure: only now and then.
+        players.update(3, || None, there);
+        assert_eq!(players.entities().len(), 2);
+        players.update(22, || None, there);
+        assert_eq!(players.entities(), [entity(7)]);
+        assert!(players.hides(7) && !players.hides(8));
+        // With a range, at a measure; with hiding off too, once a second.
+        players.set(true, 5);
+        players.update(2, || Some([0.0; 3]), |_| None);
+        assert!(players.entities().is_empty());
+        players.set(false, 5);
+        players.saw(entity(7), PLAYER);
+        players.update(42, || None, |_| None);
+        assert!(players.entities().is_empty());
+    }
+
+    #[test]
+    fn someone_new_or_a_new_range_is_measured_at_once() {
+        let players = Players::default();
+        let near = |_| Some([3.0, 0.0, 0.0]);
+        let me = || Some([0.0; 3]);
+        players.set(true, 5);
+        players.update(3, me, near);
+        players.saw(entity(7), PLAYER);
+        assert!(!players.hides(7));
+        // Not a fourth tick.
+        players.update(3, me, near);
+        assert!(players.hides(7));
+        players.set(true, 2);
+        players.update(4, me, near);
+        assert!(!players.hides(7));
+        players.set(true, 4);
+        players.update(5, me, near);
+        assert!(players.hides(7));
+        // Nothing new: it waits for the fourth tick.
+        let far = |_| Some([9.0, 0.0, 0.0]);
+        players.update(7, me, far);
+        assert!(players.hides(7));
+        players.update(10, me, far);
+        assert!(!players.hides(7));
     }
 }
