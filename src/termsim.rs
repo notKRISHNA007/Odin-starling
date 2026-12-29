@@ -1,7 +1,7 @@
 //! Port of Odin's terminal simulator, drawn on the mod's own screen. Answers are
 //! judged on a copy of the terminal's window, the same shape `terminals::solve`
 //! reads. Nothing here touches a real terminal. Melody moves on the game's ticks.
-use crate::menu::{Action, Button};
+use crate::menu::{Action, Button, Look};
 use crate::clicks;
 use crate::terminals::{Kind, Stack, solve, solve_left};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -16,6 +16,11 @@ pub const NAMES: [(&str, &str); 6] = [
     ("select", "Select all"),
     ("melody", "Melody"),
 ];
+/// The most practice ping in milliseconds, and one step of it.
+const PING: (u16, u16) = (500, 50);
+/// The chooser's ping buttons, sent as slots no terminal has.
+const PING_DOWN: usize = usize::MAX - 1;
+const PING_UP: usize = usize::MAX;
 const BLACK: &str = "black_stained_glass_pane";
 const RED: &str = "red_stained_glass_pane";
 const LIME: &str = "lime_stained_glass_pane";
@@ -101,6 +106,8 @@ struct Game {
     looks: Vec<(u32, String)>,
     /// The custom panel's Rubix colour.
     goal: Option<usize>,
+    /// Taps the ping still holds back: the slot and the ticks left.
+    queued: Vec<(usize, u16)>,
     started: Instant,
     /// The screen was not up at the last tick.
     hidden: bool,
@@ -140,6 +147,7 @@ impl Game {
             slots: vec![stack(BLACK, "", 1); size],
             looks: vec![(0, String::new()); size],
             goal: None,
+            queued: Vec::new(),
             started: now,
             hidden: false,
             done: None,
@@ -379,6 +387,8 @@ pub struct Sim {
     /// Set when a new best time needs saving.
     pub dirty: bool,
     game: Option<Game>,
+    /// How long a tap takes to show, in milliseconds.
+    ping: u16,
     best: [Option<f32>; 6],
     rng: Option<Rng>,
 }
@@ -416,19 +426,51 @@ impl Sim {
     }
 
     /// Every client tick. `shown` is false while the screen is still to
-    /// open: the clock starts and Melody moves only once it is up.
-    pub fn tick(&mut self, shown: bool) {
-        let Some(game) = &mut self.game else { return };
+    /// open: the clock starts and Melody moves only once it is up. True when
+    /// a best time needs saving.
+    pub fn tick(&mut self, shown: bool) -> bool {
+        let Some(game) = &mut self.game else { return false };
         if !shown || game.hidden {
             game.started = Instant::now();
             game.hidden = !shown;
         }
         if shown {
-            game.tick();
+            for tap in &mut game.queued {
+                tap.1 = tap.1.saturating_sub(1);
+            }
+            // One ping for the whole game, so the oldest is always due first.
+            while let Some(game) = self.game.as_mut().filter(|g| g.queued.first().is_some_and(|t| t.1 == 0)) {
+                let (slot, _) = game.queued.remove(0);
+                self.apply(slot, Instant::now());
+            }
+            if let Some(game) = &mut self.game {
+                game.tick();
+            }
+        }
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// A tap: on a square, or with no terminal up on a ping button.
+    pub fn click(&mut self, slot: usize, now: Instant) {
+        let Some(game) = &mut self.game else {
+            let ping = match slot {
+                PING_DOWN => self.ping.saturating_sub(PING.1),
+                PING_UP => (self.ping + PING.1).min(PING.0),
+                _ => return,
+            };
+            self.dirty |= ping != self.ping;
+            self.ping = ping;
+            return;
+        };
+        if self.ping == 0 {
+            self.apply(slot, now);
+        } else if game.done.is_none() {
+            // One tick more, as the next one may be about to run.
+            game.queued.push((slot, self.ping / PING.1 + 1));
         }
     }
 
-    pub fn click(&mut self, slot: usize, now: Instant) {
+    fn apply(&mut self, slot: usize, now: Instant) {
         let Some(game) = self.game.as_mut().filter(|g| g.done.is_none()) else { return };
         game.click(slot, self.rng.get_or_insert_with(Rng::clock));
         if game.solved() {
@@ -484,6 +526,15 @@ impl Sim {
                     };
                     out.push(button(at, &label, Action::SimStart(i)));
                 }
+                // The ping stepper takes the free place beside "Random".
+                let [px, py, side, height] = [middle + 2.0, y + 32.0 + (NAMES.len() / 2) as f32 * tall, (cell / 4.0).floor(), tall - 3.0];
+                let step = |at, label, slot, end: bool| {
+                    let look = if end { Look::Dim } else { Look::Plain };
+                    Button { look, ..button([at, py, side, height], label, Action::SimSlot(slot)) }
+                };
+                out.push(step(px, "-", PING_DOWN, self.ping == 0));
+                out.push(text([px + side, py, cell - 2.0 * side, height], format!("Ping {}ms", self.ping)));
+                out.push(step(px + cell - side, "+", PING_UP, self.ping == PING.0));
             }
             Some(game) => {
                 let playing = game.done.is_none();
@@ -532,12 +583,18 @@ impl Sim {
             .iter()
             .zip(self.best)
             .filter_map(|(key, best)| Some(format!("sim\t{key}\t{}\n", best?)))
+            // An older version skips the line: no terminal is called that.
+            .chain((self.ping != 0).then(|| format!("sim\tping\t{}\n", self.ping)))
             .collect()
     }
 
     pub fn load(&mut self, data: &str) {
         for line in data.lines() {
             let Some((key, time)) = line.strip_prefix("sim\t").and_then(|l| l.split_once('\t')) else { continue };
+            if key == "ping" {
+                self.ping = time.parse::<u16>().map_or(0, |p| p.min(PING.0) / PING.1 * PING.1);
+                continue;
+            }
             if let (Some(i), Ok(time)) = (SAVED.iter().position(|n| *n == key), time.parse::<f32>()) {
                 self.best[i] = Some(time).filter(|t| t.is_finite() && *t >= 0.0);
             }
@@ -685,6 +742,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn with_ping_a_tap_shows_only_after_it() {
+        let mut sim = Sim::default();
+        assert!(sim.open(Some("panes")));
+        sim.ping = 100;
+        let slot = solve(&Kind::Panes, &sim.game.as_ref().unwrap().slots, &mut None)[0].0;
+        let id = |sim: &Sim| sim.game.as_ref().unwrap().slots[slot].id.clone();
+        sim.click(slot, Instant::now());
+        for _ in 0..2 {
+            assert!(!sim.tick(true));
+            assert_eq!(id(&sim), RED);
+        }
+        sim.tick(true);
+        assert_eq!(id(&sim), LIME);
+        // The last tap: solved when it shows, and the new best is to be saved.
+        while let Some(slot) = solve(&Kind::Panes, &sim.game.as_ref().unwrap().slots, &mut None).first().map(|m| m.0) {
+            sim.click(slot, Instant::now());
+            assert!(sim.game.as_ref().unwrap().done.is_none());
+            assert!(!sim.tick(true) && !sim.tick(true));
+            let last = solve(&Kind::Panes, &sim.game.as_ref().unwrap().slots, &mut None).len() == 1;
+            assert_eq!(sim.tick(true), last);
+        }
+        assert!(sim.game.as_ref().unwrap().done.is_some() && sim.best[0].is_some());
+    }
+
+    #[test]
+    fn the_ping_stepper_fits_and_is_saved() {
+        let meet = |a: [f32; 4], b: [f32; 4]| a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+        for screen in [[537.0, 240.0], [427.0, 240.0]] {
+            let mut sim = Sim::default();
+            sim.open(None);
+            let buttons = sim.layout(screen, None).1;
+            for (i, a) in buttons.iter().enumerate() {
+                let [x, y, w, h] = a.rect;
+                assert!(x >= 0.0 && y >= 0.0 && x + w <= screen[0] && y + h <= screen[1], "{a:?}");
+                assert!(buttons[i + 1..].iter().all(|b| !meet(a.rect, b.rect)), "{screen:?} {a:?}");
+            }
+            for slot in [PING_DOWN, PING_UP] {
+                let step = buttons.iter().find(|b| b.action == Some(Action::SimSlot(slot))).unwrap();
+                assert!(step.rect[2] >= 22.0 && step.rect[3] >= 16.0);
+            }
+        }
+        let mut sim = Sim::default();
+        sim.open(None);
+        sim.click(PING_DOWN, Instant::now());
+        assert!(sim.ping == 0 && !sim.dirty && sim.serialize().is_empty());
+        for _ in 0..12 {
+            sim.click(PING_UP, Instant::now());
+        }
+        assert!(sim.ping == 500 && sim.dirty);
+        sim.click(PING_DOWN, Instant::now());
+        let mut back = Sim::default();
+        back.load(&sim.serialize());
+        assert_eq!(back.ping, 450);
+        let mut old = Sim::default();
+        old.load("sim\trubix\t2.5\n");
+        assert_eq!(old.ping, 0);
+        old.load("sim\tping\t9999\n");
+        assert_eq!(old.ping, 500);
     }
 
     #[test]
