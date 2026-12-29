@@ -91,7 +91,7 @@ const HELP: &[(&str, &str)] = &[
     ("block-simon", "Drops a press on the wrong Simon Says button. Sneak to press anyway."),
     ("block-start", "Simon Says: drops start presses past the limit in round one. Sneak to press."),
     // More tab switches (extras.rs SWITCHES)
-    ("bar-numbers", "Hides health, mana and defense numbers on the action bar."),
+    ("bar-numbers", "Hides health, mana, defense and vitality numbers on the action bar."),
     ("beam-particles", "Hides all firework sparks in dungeons. Needs Mage beam on."),
     ("hide-players", "Hides other real players in SkyBlock. See /odin players."),
     ("no-front-cam", "Stops the camera switching to the front view."),
