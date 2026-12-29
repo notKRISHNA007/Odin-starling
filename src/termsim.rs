@@ -459,7 +459,7 @@ impl Sim {
         out.push(button([x + 4.0, bottom, 56.0, 18.0], "Back", Action::SimBack));
         out.push(button([x + w - 60.0, bottom, 56.0, 18.0], "Close", Action::Close));
         let middle = (screen_w / 2.0).floor();
-        if self.game.as_ref().is_some_and(|g| matches!(g.kind, Kind::Melody)) {
+        if self.game.as_ref().is_some_and(|g| matches!(g.kind, Kind::Melody) && g.done.is_none()) {
             let line = crate::help::text("melody").unwrap_or_default();
             out.push(text([x + 64.0, bottom, w - 128.0, 18.0], line.into()));
         }
@@ -495,7 +495,9 @@ impl Sim {
                     let top = (screen_h / 2.0 - 30.0).floor();
                     out.push(text([x, top, w, 12.0], format!("Solved in {time:.2}s")));
                     out.push(text([x, top + 14.0, w, 12.0], format!("Best {best:.2}s")));
-                    out.push(button([middle - 50.0, top + 32.0, 100.0, 28.0], "Again", Action::SimStart(game.index)));
+                    // In the bottom row, where no square was: one tap too many
+                    // must not start over and hide the time.
+                    out.push(button([middle - 50.0, bottom, 100.0, 18.0], "Again", Action::SimStart(game.index)));
                 } else if !shown {
                     let [row, col, rows, cols] = area(game.index);
                     let cell = ((w - 8.0) / cols as f32).min((h - 52.0) / rows as f32).min(48.0).floor();
@@ -661,6 +663,28 @@ mod tests {
         let mut old = Sim::default();
         old.load("sim\tnumbers\t1.5\n");
         assert_eq!(old.best, [None; 6]);
+    }
+
+    #[test]
+    fn again_is_never_where_a_square_was() {
+        let meet = |a: [f32; 4], b: [f32; 4]| a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+        for screen in [[537.0, 240.0], [427.0, 240.0]] {
+            for index in 0..NAMES.len() {
+                for custom in [None, Some(24.0), Some(32.0), Some(44.0)] {
+                    let mut sim = Sim::default();
+                    sim.start(index);
+                    let squares = sim.layout(screen, custom).1;
+                    sim.game.as_mut().unwrap().done = Some(1.0);
+                    let done = sim.layout(screen, custom).1;
+                    let again = done.iter().find(|b| b.action == Some(Action::SimStart(index))).unwrap().rect;
+                    assert!(squares.iter().filter(|b| b.fill.is_some()).all(|b| !meet(b.rect, again)), "{index} {screen:?}");
+                    // Nothing covers the button or the times, Melody's help line included.
+                    for (i, a) in done.iter().enumerate() {
+                        assert!(done[i + 1..].iter().all(|b| !meet(a.rect, b.rect)), "{index} {screen:?} {a:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
