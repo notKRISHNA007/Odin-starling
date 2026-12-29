@@ -2,6 +2,7 @@
 //! waypoint packs can be imported.
 use crate::data;
 use crate::draw::{self, AQUA, RED};
+use crate::dungeon::Teammate;
 use crate::json::{self, Json};
 use crate::scan::{Frame, Pos};
 use crate::unpack::unpack;
@@ -85,6 +86,8 @@ pub struct Secrets {
     rooms: BTreeMap<String, Vec<Point>>,
     /// Points done this run, as room, room position and whether a secret.
     done: Vec<(String, Pos, bool)>,
+    /// Secrets added by hand this run: standing on one must not take it.
+    added: Vec<(String, Pos)>,
     /// The clicked block, when, and the room it was in.
     last_click: Option<(Pos, Instant, Option<(String, [i32; 2])>)>,
     /// The secret the last click finished, and the block clicked.
@@ -104,11 +107,17 @@ impl Default for Secrets {
             landed: None,
             rooms: BTreeMap::new(),
             done: Vec::new(),
+            added: Vec::new(),
             last_click: None,
             opened: None,
             dirty: false,
         }
     }
+}
+
+/// A dead player's ghost flies over items and bats without taking them.
+pub fn ghost(team: &[Teammate], own: Option<&str>) -> bool {
+    team.iter().any(|mate| mate.dead && own == Some(mate.name.as_str()))
 }
 
 fn clean(label: &str) -> String {
@@ -118,6 +127,7 @@ fn clean(label: &str) -> String {
 impl Secrets {
     pub fn leave(&mut self) {
         self.done.clear();
+        self.added.clear();
         self.last_click = None;
         self.opened = None;
         self.trapped.clear();
@@ -139,31 +149,47 @@ impl Secrets {
     pub fn add(&mut self, room: &str, frame: Frame, world: Pos, label: &str) -> usize {
         let list = self.rooms.entry(room.into()).or_default();
         let at = frame.relative(world);
-        list.retain(|p| p.at != at);
+        // A route point can share the block.
+        list.retain(|p| p.at != at || p.kind != Kind::Secret);
         list.push(Point { at, label: clean(label), kind: Kind::Secret });
+        let count = list.len();
+        // Show it, even where one was already taken.
+        self.done.retain(|d| !(d.0 == room && d.1 == at && d.2));
+        self.added.push((room.into(), at));
         self.dirty = true;
-        list.len()
+        count
     }
 
-    /// Removes the room's point nearest to `world`.
-    pub fn remove(&mut self, room: &str, frame: Frame, world: Pos) -> bool {
+    /// Removes the room's point nearest to `world`, and says which it was.
+    pub fn remove(&mut self, room: &str, frame: Frame, world: Pos) -> Option<String> {
         let at = frame.relative(world);
         let far = |p: &Point| (0..3).map(|i| (p.at[i] - at[i]).pow(2)).sum::<i32>();
-        let Some(list) = self.rooms.get_mut(room) else { return false };
-        let Some(i) = (0..list.len()).min_by_key(|&i| far(&list[i])) else { return false };
-        list.remove(i);
+        let list = self.rooms.get_mut(room)?;
+        let i = (0..list.len()).min_by_key(|&i| far(&list[i]))?;
+        let point = list.remove(i);
         self.dirty = true;
-        true
+        let what = match point.kind {
+            _ if !point.label.is_empty() => point.label.as_str(),
+            Kind::Secret => "secret",
+            Kind::Ether => "etherwarp point",
+            Kind::Mark => "route point",
+        };
+        let blocks = f64::from(far(&point)).sqrt().round();
+        Some(format!("{what}, {blocks} block{} away", if blocks == 1.0 { "" } else { "s" }))
     }
 
     pub fn clear(&mut self, room: &str) {
         self.dirty |= self.rooms.remove(room).is_some();
+        // Points saved there again are new ones.
+        self.done.retain(|d| d.0 != room);
+        self.added.retain(|a| a.0 != room);
     }
 
     pub fn clear_all(&mut self) {
         self.dirty |= !self.rooms.is_empty();
         self.rooms.clear();
         self.done.clear();
+        self.added.clear();
     }
 
     fn finish(&mut self, room: &str, kind: Kind, near: impl Fn(Pos) -> bool) {
@@ -174,6 +200,23 @@ impl Secrets {
                 self.done.push(done);
             }
         }
+    }
+
+    /// A secret taken from a distance, as a bat killed or an item picked up
+    /// is: the nearest open one at most `reach` (squared blocks) from `at`.
+    /// True when there was one. Route points are never taken.
+    pub fn picked(&mut self, room: &str, frame: Frame, at: Pos, reach: i32) -> bool {
+        let far = |p: Pos| {
+            let real = frame.real(p);
+            // Capped, so that a wild position cannot overflow.
+            (0..3).map(|i| (i64::from(real[i]) - i64::from(at[i])).clamp(-999, 999).pow(2)).sum::<i64>()
+        };
+        let taken = |p: Pos| self.done.iter().any(|d| d.0 == room && d.1 == p && d.2);
+        let points = self.rooms.get(room).into_iter().flatten().filter(|p| p.kind == Kind::Secret);
+        let near = points.map(|p| p.at).filter(|&p| !taken(p) && far(p) <= i64::from(reach));
+        let Some(p) = near.min_by_key(|&p| far(p)) else { return false };
+        self.done.push((room.into(), p, true));
+        true
     }
 
     /// A right-clicked block takes the secret on it, if the click `used` the
@@ -224,11 +267,15 @@ impl Secrets {
     /// says its block has to be clicked. A teleport that ended on top of an
     /// etherwarp point finishes that one.
     pub fn near(&mut self, room: &str, frame: Frame, player: [f64; 3], takeable: impl Fn(Pos) -> bool) {
+        let added = std::mem::take(&mut self.added);
         self.finish(room, Kind::Secret, |p| {
             let at = frame.real(p);
             let m = draw::middle(at);
-            (0..3).map(|i| (m[i] - player[i]).powi(2)).sum::<f64>() < 2.25 && takeable(at)
+            (0..3).map(|i| (m[i] - player[i]).powi(2)).sum::<f64>() < 2.25
+                && !added.iter().any(|a| a.0 == room && a.1 == p)
+                && takeable(at)
         });
+        self.added = added;
         if let Some((feet, ticks)) = self.landed.take() {
             self.landed = (ticks > 1).then(|| (feet, ticks - 1));
             self.finish(room, Kind::Ether, |p| {
@@ -471,7 +518,9 @@ mod tests {
         s.add("Altar", a, chest, "");
         s.add("Altar", a, item, "");
         let takeable = |at: Pos| !crate::world::secret_block(if at == chest { "minecraft:chest" } else { "minecraft:air" });
-        // Walking past the chest leaves it; the item is picked up.
+        // A later run, where neither is new. Walking past the chest leaves it;
+        // the item is picked up.
+        s.leave();
         for at in [chest, item] {
             s.near("Altar", a, draw::middle(at), takeable);
         }
@@ -544,6 +593,99 @@ mod tests {
         s.route = true;
         s.leave();
         assert_eq!(s.shown("Altar").count(), 2);
+    }
+
+    /// Two secrets and a route point in one room.
+    fn packed(a: Frame, pack: &str) -> Secrets {
+        let mut s = Secrets::default();
+        s.import(pack).unwrap();
+        assert_eq!(s.shown("Altar").count(), s.rooms["Altar"].len(), "{a:?}");
+        s
+    }
+
+    #[test]
+    fn a_bat_or_item_takes_the_nearest_secret_in_reach() {
+        let a = Frame { rotation: Rotation::East, clay: [-200, -200] };
+        let pack = r#"{"Altar":[{"x":5,"y":70,"z":5,"secret":true},{"x":7,"y":70,"z":5,"secret":true},
+            {"x":30,"y":70,"z":5,"type":"ETHERWARP"}]}"#;
+        let mut s = packed(a, pack);
+        // Three blocks from both is too far.
+        assert!(!s.picked("Altar", a, a.real([2, 70, 5]), 5));
+        assert_eq!(s.shown("Altar").count(), 3);
+        // Two from the first, and only it goes; then the other, one by one.
+        assert!(s.picked("Altar", a, a.real([3, 70, 5]), 5));
+        assert_eq!(s.shown("Altar").map(|p| p.at).collect::<Vec<_>>(), [[7, 70, 5], [30, 70, 5]]);
+        // Both within reach: the nearer one.
+        let mut s = packed(a, pack);
+        assert!(s.picked("Altar", a, a.real([6, 70, 6]), 5) && s.picked("Altar", a, a.real([6, 70, 6]), 5));
+        assert!(!s.picked("Altar", a, a.real([6, 70, 6]), 5));
+        let mut s = packed(a, pack);
+        assert!(s.picked("Altar", a, a.real([7, 71, 5]), 5));
+        assert_eq!(s.shown("Altar").next().map(|p| p.at), Some([5, 70, 5]));
+        // A route point stays.
+        assert!(!s.picked("Altar", a, a.real([30, 70, 5]), 5));
+        // A position far outside the world is only too far.
+        assert!(!s.picked("Altar", a, [i32::MAX, i32::MIN, 0], 5));
+    }
+
+    #[test]
+    fn a_ghost_is_the_dead_row_with_the_own_name() {
+        let mate = |name: &str, dead| Teammate { name: name.into(), class: String::new(), level: String::new(), dead };
+        let team = [mate("Alex", true), mate("Me", false)];
+        assert!(!ghost(&team, Some("Me")) && !ghost(&team, None));
+        assert!(ghost(&team, Some("Alex")));
+    }
+
+    #[test]
+    fn a_point_just_added_shows_and_stays() {
+        let a = Frame { rotation: Rotation::South, clay: [-200, -200] };
+        let room = Some(("Altar", a));
+        let mut s = Secrets::default();
+        let at = a.real([5, 70, 5]);
+        // Added where one was already taken, while standing on it.
+        s.add("Altar", a, at, "");
+        s.clicked(room, at, true);
+        s.add("Altar", a, at, "bat");
+        s.near("Altar", a, draw::middle(at), |_| true);
+        assert_eq!(s.shown("Altar").count(), 1);
+        // The next run takes it as any other.
+        s.leave();
+        s.near("Altar", a, draw::middle(at), |_| true);
+        assert_eq!(s.shown("Altar").count(), 0);
+        // A route point on the block is kept.
+        s.clear_all();
+        s.import(r#"{"Altar":[{"x":5,"y":70,"z":5,"type":"ETHERWARP"}]}"#).unwrap();
+        s.add("Altar", a, at, "");
+        s.add("Altar", a, at, "");
+        let kinds: Vec<Kind> = s.rooms["Altar"].iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [Kind::Ether, Kind::Secret]);
+    }
+
+    #[test]
+    fn a_cleared_room_forgets_what_was_taken() {
+        let a = Frame { rotation: Rotation::South, clay: [-200, -200] };
+        let mut s = Secrets::default();
+        let pack = r#"{"Altar":[{"x":5,"y":70,"z":5,"secret":true}]}"#;
+        s.import(pack).unwrap();
+        s.clicked(Some(("Altar", a)), a.real([5, 70, 5]), true);
+        s.clear("Altar");
+        s.import(pack).unwrap();
+        assert_eq!(s.shown("Altar").count(), 1);
+    }
+
+    #[test]
+    fn remove_says_what_went() {
+        let a = Frame { rotation: Rotation::South, clay: [-200, -200] };
+        let mut s = Secrets::default();
+        s.import(r#"{"Altar":[{"x":5,"y":70,"z":5,"type":"ETHERWARP"},{"x":9,"y":70,"z":5,"secret":true,"title":"bat"},
+            {"x":20,"y":70,"z":5,"secret":true},{"x":40,"y":70,"z":5,"type":"NORMAL"}]}"#)
+            .unwrap();
+        let mut remove = |x| s.remove("Altar", a, a.real([x, 70, 5]));
+        assert_eq!(remove(8).as_deref(), Some("bat, 1 block away"));
+        assert_eq!(remove(5).as_deref(), Some("etherwarp point, 0 blocks away"));
+        assert_eq!(remove(23).as_deref(), Some("secret, 3 blocks away"));
+        assert_eq!(remove(30).as_deref(), Some("route point, 10 blocks away"));
+        assert_eq!(remove(30), None);
     }
 
     #[test]
