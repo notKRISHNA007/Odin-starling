@@ -104,6 +104,8 @@ struct Mob {
     seen: [f64; 3],
     /// Whether it wears a blood mob's head, once that is known.
     blood: Option<bool>,
+    /// Ticks it has moved without showing a head.
+    tries: u32,
     /// Where and when it started moving.
     start: Option<([f64; 3], Instant, bool)>,
 }
@@ -160,7 +162,7 @@ pub struct Boss {
     bear_at: Option<Instant>,
     spawning: [Option<Instant>; 5],
     flames: [u32; 5],
-    health: Vec<([f64; 3], f32)>,
+    health: Vec<(EntityRef, [f64; 3], f32)>,
     relic: Option<usize>,
     /// A tap on the relic's cauldron: which, the seconds taken, and when.
     tapped: Option<(usize, f32, Instant)>,
@@ -258,6 +260,14 @@ fn still_to_do(name: &str, [x, y, z]: [f64; 3]) -> Option<(&'static str, [f64; 3
     })
 }
 
+/// Another entity's health is only in the client's copy of its data.
+fn health_of(host: &dyn ClientHost, e: EntityRef) -> Option<f32> {
+    match e.client_nbt(host)?.get(&"Health".into()) {
+        Some(Tag::Float(bits)) => Some(f32::from_bits(*bits)),
+        _ => None,
+    }
+}
+
 /// `None` until the stand has a head item.
 fn blood_mob(host: &dyn ClientHost, e: EntityRef) -> Option<bool> {
     let nbt = e.client_nbt(host)?;
@@ -298,22 +308,19 @@ impl Boss {
             let mut seen: Vec<(EntityRef, [f64; 3], f32)> = Vec::new();
             if self.config.dragons && arena {
                 for e in entities(host, level, [0.0, 0.0, 30.0], [120.0, 60.0, 150.0], "minecraft:ender_dragon") {
-                    // Another entity's health is only in the client's copy of its data.
-                    let health = e.client_nbt(host).and_then(|n| match n.get(&"Health".into()) {
-                        Some(Tag::Float(bits)) => Some(f32::from_bits(*bits)),
-                        _ => None,
-                    });
-                    if let (Some(p), Some(health)) = (e.position(host), health) {
+                    if let (Some(p), Some(health)) = (e.position(host), health_of(host, e)) {
                         seen.push((e, p, health));
                     }
                 }
             }
             for (e, p, health) in seen {
                 if health > 0.0 {
-                    self.health.push((p, health));
+                    self.health.push((e, p, health));
                 }
                 self.dragon(e, p, health, now.server);
             }
+        } else if now.ticks % 2 == 0 {
+            self.poll(|e| e.position(host), |e| health_of(host, e), now.server);
         }
         if now.ticks % 10 == 5 {
             self.inactive.clear();
@@ -365,6 +372,26 @@ impl Boss {
         }
     }
 
+    /// Between the searches only the dragons known to be alive are read, so
+    /// that their times are exact and their health tags keep up.
+    fn poll(&mut self, position: impl Fn(EntityRef) -> Option<[f64; 3]>, health: impl Fn(EntityRef) -> Option<f32>, now: Instant) {
+        // Backwards: a dragon that goes is taken out of the list.
+        for i in (0..self.alive.len()).rev() {
+            let entity = self.alive[i].entity;
+            let Some(at) = position(entity) else {
+                self.alive.remove(i);
+                self.health.retain(|h| h.0 != entity);
+                continue;
+            };
+            let Some(health) = health(entity) else { continue };
+            self.health.retain(|h| h.0 != entity);
+            if health > 0.0 {
+                self.health.push((entity, at, health));
+            }
+            self.dragon(entity, at, health, now);
+        }
+    }
+
     /// The block right-clicked. A tap on the carried relic's cauldron counts
     /// once the server takes the relic.
     pub fn place(&mut self, pos: [i32; 3], now: Instant) {
@@ -389,62 +416,93 @@ impl Boss {
 
     /// Alerts from the last tick's flames and the Watcher's timer.
     fn due(&mut self, now: Instant) -> Option<String> {
-        let mut alert = None;
+        let mut spawning = Vec::new();
         for (i, count) in std::mem::take(&mut self.flames).into_iter().enumerate() {
             // Hypixel sends 20 at once. Stray flames come in ones and twos.
             if count >= 15 && self.spawning[i].is_none_or(|t| now.saturating_duration_since(t).as_secs() >= 10) {
                 self.spawning[i] = Some(now);
                 // One that died unseen must not stop the new one's messages.
                 self.alive.retain(|a| a.dragon != i);
-                alert = Some(format!("{} dragon is spawning!", DRAGONS[i].name));
+                spawning.push(DRAGONS[i].name);
             }
         }
+        let mut alert = match spawning[..] {
+            [] => None,
+            [one] => Some(format!("{one} dragon is spawning!")),
+            _ => Some(format!("{} dragons!", spawning.join(" + "))),
+        };
         if self.watcher.is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() >= MOVE_SECONDS) {
             self.watcher = None;
             if self.config.camp {
-                alert = Some("Kill Mobs".into());
+                alert.get_or_insert_with(|| "Kill Mobs".into());
             }
         }
         alert
     }
 
     fn read_align(&mut self, host: &dyn ClientHost, level: LevelRef) {
-        let Some(clicks) = align_clicks(&read_frames(host, level)) else { return };
+        self.show_clicks(&read_frames(host, level), Instant::now());
+    }
+
+    /// The device's frame a right click on `entity` turns, if it is one.
+    pub fn frame_at(&self, host: &dyn ClientHost, entity: EntityRef) -> Option<[i32; 3]> {
+        if !(self.in_boss && matches!(self.floor.as_str(), "F7" | "M7")) {
+            return None;
+        }
+        frame(host, entity).map(|f| f.0).filter(|&at| frame_slot(at).is_some())
+    }
+
+    /// Whether a click on the frame at `at` may go through (Odin: one that needs
+    /// no more turns takes none), then counts it if it does. `judge` is off with
+    /// blocking off, and `sneaking` lets everything through.
+    pub fn frame_click(&mut self, host: &dyn ClientHost, level: LevelRef, at: [i32; 3], judge: bool, sneaking: bool) -> bool {
+        self.click(at, &read_frames(host, level), judge, sneaking, Instant::now())
+    }
+
+    fn click(&mut self, at: [i32; 3], frames: &[i8; 25], judge: bool, sneaking: bool, now: Instant) -> bool {
+        let allowed = !judge || sneaking || self.may_turn(at, frames, now);
+        if allowed {
+            self.count_click(at, frames, now);
+        }
+        allowed
+    }
+
+    /// The server's answer comes late: a click sent in the last second counts.
+    fn counted(&self, i: usize, now: Instant) -> Option<u8> {
+        let sent = self.turned.iter().find(|t| t.0 == i && now.saturating_duration_since(t.2) < Duration::from_secs(1));
+        sent.map(|t| t.1)
+    }
+
+    /// Changes nothing. Unsure: it may.
+    fn may_turn(&self, at: [i32; 3], frames: &[i8; 25], now: Instant) -> bool {
+        let Some(i) = frame_slot(at).filter(|&i| frames[i] >= 0) else { return true };
+        let Some(clicks) = align_clicks(frames) else { return true };
+        let target = (frames[i] as u8 + clicks[i]) % 8;
+        self.counted(i, now).unwrap_or(frames[i] as u8) != target
+    }
+
+    /// Counts a click that is sent, and brings the numbers up to date with it.
+    fn count_click(&mut self, at: [i32; 3], frames: &[i8; 25], now: Instant) {
+        let Some(i) = frame_slot(at).filter(|&i| frames[i] >= 0) else { return };
+        let turned = (self.counted(i, now).unwrap_or(frames[i] as u8) + 1) % 8;
+        self.turned.retain(|t| t.0 != i);
+        self.turned.push((i, turned, now));
+        if self.config.align {
+            self.show_clicks(frames, now);
+        }
+    }
+
+    /// The numbers over the frames that still need turning.
+    fn show_clicks(&mut self, frames: &[i8; 25], now: Instant) {
+        let mut shown = *frames;
+        for (i, f) in shown.iter_mut().enumerate().filter(|f| *f.1 >= 0) {
+            *f = self.counted(i, now).map_or(*f, |t| t as i8);
+        }
+        let Some(clicks) = align_clicks(&shown) else { return };
         self.align = (0..25)
             .filter(|&i| clicks[i] > 0)
             .map(|i| ([-2, 120 + i as i32 % 5, 75 + i as i32 / 5], clicks[i]))
             .collect();
-    }
-
-    /// Whether a right click on `entity` may go through (Odin: an arrow frame
-    /// of the device that needs no more turns takes none). Unsure: it may.
-    pub fn frame_click(&mut self, host: &dyn ClientHost, level: LevelRef, entity: EntityRef) -> bool {
-        if !(self.in_boss && matches!(self.floor.as_str(), "F7" | "M7")) {
-            return true;
-        }
-        let Some((at, _)) = frame(host, entity) else { return true };
-        if frame_slot(at).is_none() {
-            return true;
-        }
-        self.turn(at, &read_frames(host, level), Instant::now())
-    }
-
-    fn turn(&mut self, at: [i32; 3], frames: &[i8; 25], now: Instant) -> bool {
-        let Some(i) = frame_slot(at).filter(|&i| frames[i] >= 0) else { return true };
-        let Some(clicks) = align_clicks(frames) else { return true };
-        let target = (frames[i] as u8 + clicks[i]) % 8;
-        // The server's answer comes late: count the clicks sent in the last second.
-        let sent = self.turned.iter().position(|t| t.0 == i);
-        let recent = sent.map(|n| self.turned[n]).filter(|t| now.duration_since(t.2) < Duration::from_secs(1));
-        let turned = recent.map_or(frames[i] as u8, |t| t.1);
-        if turned == target {
-            return false;
-        }
-        if let Some(n) = sent {
-            self.turned.swap_remove(n);
-        }
-        self.turned.push((i, (turned + 1) % 8, now));
-        true
     }
 
     fn track(&mut self, host: &dyn ClientHost, level: LevelRef, at: [f64; 3], blood: bool, now: Instant) {
@@ -468,7 +526,7 @@ impl Boss {
         for &entity in stands {
             if self.mobs.iter().all(|m| m.entity != entity) {
                 if let Some(p) = position(entity) {
-                    self.mobs.push(Mob { entity, seen: p, blood: None, start: None });
+                    self.mobs.push(Mob { entity, seen: p, blood: None, tries: 0, start: None });
                 }
             }
         }
@@ -478,7 +536,11 @@ impl Boss {
             let Some(p) = position(mob.entity) else { return false };
             let moved = (0..3).any(|i| (p[i] - mob.seen[i]).abs() > 0.01);
             if moved && mob.blood.is_none() {
-                mob.blood = head(mob.entity);
+                // A stand with no head after 10 tries is asked less often.
+                if mob.tries < 10 || mob.tries % 10 == 0 {
+                    mob.blood = head(mob.entity);
+                }
+                mob.tries = mob.tries.saturating_add(1);
             }
             if moved && mob.start.is_none() && mob.blood == Some(true) {
                 mob.start = Some((mob.seen, now, !later));
@@ -509,11 +571,16 @@ impl Boss {
             return None;
         }
         if message == "The gate has been destroyed!" {
+            // A second gate line is the next section's: the old count is over.
+            if self.gate {
+                self.terms = None;
+            }
             self.gate = true;
             return Some("Gate destroyed!".into());
         }
         if message == "The Core entrance is opening!" {
             self.terms = None;
+            self.gate = false;
             return Some("Core is opening!".into());
         }
         let (name, rest) = message.split_once(' ')?;
@@ -524,8 +591,9 @@ impl Boss {
         }
         let (done, total) = count.strip_suffix(')')?.split_once('/')?;
         let (done, total) = (done.parse().ok()?, total.parse().ok()?);
-        // A new section starts from a low count again.
-        if self.terms.is_none_or(|(d, _)| done < d) {
+        // A new section starts from a low count again. The first count seen says
+        // nothing: the gate may be this section's.
+        if self.terms.is_some_and(|(d, _)| done < d) {
             self.gate = false;
         }
         self.terms = Some((done, total));
@@ -602,6 +670,13 @@ impl Boss {
         due.filter(|d| now.saturating_duration_since(d.1).as_secs_f32() < 5.0).min_by_key(|d| d.1).map(|d| d.0)
     }
 
+    /// Whether dragon `i` gets its box and its name. The box is where it must
+    /// be killed, so it stays while the dragon lives.
+    fn marks(&self, i: usize, now: Instant) -> (bool, bool) {
+        let spawning = self.spawning[i].is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() < 5.0);
+        (spawning || self.alive.iter().any(|a| a.dragon == i), spawning)
+    }
+
     pub fn draw(&self, draw: &mut dyn WorldDrawContext, eye: Option<[f64; 3]>, now: Instant) {
         let mut lines: Vec<WorldLine> = Vec::new();
         for &(label, min) in &self.inactive {
@@ -611,12 +686,17 @@ impl Boss {
         }
         for &(at, clicks) in &self.align {
             let color = if clicks < 3 { "§a" } else if clicks < 5 { "§6" } else { "§c" };
-            draw::tag_far(draw, draw::middle(at), &format!("{color}{clicks}"));
+            // A label sits half a block over its point: this puts it on the frame.
+            let [x, y, z] = draw::middle(at);
+            draw::tag_far(draw, [x, y - 0.4, z], &format!("{color}{clicks}"));
         }
         if self.config.dragons && self.m7() {
-            for (d, since) in DRAGONS.iter().zip(self.spawning) {
-                if since.is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() < 5.0) {
+            for (i, d) in DRAGONS.iter().enumerate() {
+                let (boxed, named) = self.marks(i, now);
+                if boxed {
                     draw::mob_far(d.min, d.max, d.color, &mut lines);
+                }
+                if named {
                     draw::tag_far(draw, draw::middle(d.spawn), d.name);
                 }
             }
@@ -624,7 +704,7 @@ impl Boss {
                 let d = &DRAGONS[i];
                 draw::line([x, y - 0.3, z], draw::middle(d.spawn), d.color, &mut lines);
             }
-            for &([x, y, z], health) in &self.health {
+            for &(_, [x, y, z], health) in &self.health {
                 draw::tag_far(draw, [x, y + 1.0, z], &format!("{:.0}M", health / 1e6));
             }
         }
@@ -738,19 +818,152 @@ mod tests {
         let mut frames = ALIGN[0];
         let i = frames.iter().position(|&f| f >= 0).unwrap();
         let j = (i + 1..25).find(|&j| frames[j] >= 0).unwrap();
-        let at = |i: usize| [-2, 120 + i as i32 % 5, 75 + i as i32 / 5];
         frames[i] = (frames[i] + 6) % 8; // two clicks short
         let start = Instant::now();
         let mut boss = Boss::default();
-        assert!(!boss.turn(at(j), &frames, start));
-        assert!(boss.turn(at(i), &frames, start));
-        assert!(boss.turn(at(i), &frames, start));
-        assert!(!boss.turn(at(i), &frames, start));
+        assert!(!boss.click(spot(j), &frames, true, false, start));
+        assert!(boss.click(spot(i), &frames, true, false, start));
+        assert!(boss.click(spot(i), &frames, true, false, start));
+        assert!(!boss.click(spot(i), &frames, true, false, start));
         // Nothing heard from the server for a second: what it shows counts again.
-        assert!(boss.turn(at(i), &frames, start + Duration::from_millis(1100)));
+        assert!(boss.click(spot(i), &frames, true, false, start + Duration::from_millis(1100)));
         // Not part of the device, or a board that is not known: unsure.
-        assert!(boss.turn([0, 0, 0], &frames, start));
-        assert!(boss.turn(at(i), &[-1; 25], start));
+        assert!(boss.click([0, 0, 0], &frames, true, false, start));
+        assert!(boss.click(spot(i), &[-1; 25], true, false, start));
+    }
+
+    /// The block of the frame in slot `i`.
+    fn spot(i: usize) -> [i32; 3] {
+        [-2, 120 + i as i32 % 5, 75 + i as i32 / 5]
+    }
+
+    /// The number shown over the frame in slot `i`.
+    fn number(b: &Boss, i: usize) -> Option<u8> {
+        b.align.iter().find(|a| a.0 == spot(i)).map(|a| a.1)
+    }
+
+    #[test]
+    fn quick_taps_count_down_at_once() {
+        let mut frames = ALIGN[0];
+        let i = frames.iter().position(|&f| f >= 0).unwrap();
+        frames[i] = (frames[i] + 5) % 8; // three clicks short
+        let start = Instant::now();
+        for judge in [false, true] {
+            let mut b = Boss::default();
+            b.show_clicks(&frames, start);
+            assert_eq!(number(&b, i), Some(3));
+            for left in [Some(2), Some(1), None] {
+                assert!(b.click(spot(i), &frames, judge, false, start));
+                assert_eq!(number(&b, i), left, "judge {judge}");
+                // A read from a server that has not answered yet changes nothing.
+                b.show_clicks(&frames, start + Duration::from_millis(200));
+                assert_eq!(number(&b, i), left, "judge {judge}");
+            }
+            // A fourth one.
+            assert_eq!(b.click(spot(i), &frames, judge, false, start), !judge);
+            assert_eq!(number(&b, i), (!judge).then_some(7));
+            // After a second the server's value counts.
+            b.show_clicks(&frames, start + Duration::from_millis(1100));
+            assert_eq!(number(&b, i), Some(3));
+        }
+        // Sneaking goes through blocking, and is counted.
+        let mut b = Boss::default();
+        for _ in 0..3 {
+            b.click(spot(i), &frames, true, false, start);
+        }
+        assert!(b.click(spot(i), &frames, true, true, start));
+        assert_eq!(number(&b, i), Some(7));
+    }
+
+    #[test]
+    fn a_gate_blown_early_stays_open() {
+        let now = Instant::now();
+        let mut b = Boss { floor: "F7".into(), in_boss: true, ..Default::default() };
+        let say = |b: &mut Boss, line: &str| {
+            b.chat(line, None, now);
+        };
+        const GATE: &str = "The gate has been destroyed!";
+        // The first section's gate, then the second's before its first terminal.
+        say(&mut b, "Steve activated a terminal! (7/7)");
+        say(&mut b, GATE);
+        say(&mut b, GATE);
+        say(&mut b, "Alex activated a terminal! (1/8)");
+        assert!(b.gate);
+        say(&mut b, "Alex activated a terminal! (3/8)");
+        assert!(b.gate);
+        // The next section starts low: its gate still stands.
+        say(&mut b, "Alex activated a terminal! (1/7)");
+        assert!(!b.gate);
+        // The gate before any count.
+        let mut b = Boss { floor: "F7".into(), in_boss: true, ..Default::default() };
+        say(&mut b, GATE);
+        say(&mut b, "Alex activated a terminal! (1/7)");
+        assert!(b.gate);
+        say(&mut b, "The Core entrance is opening!");
+        assert!(!b.gate && b.terms.is_none());
+    }
+
+    #[test]
+    fn a_dragons_box_stays_while_it_lives() {
+        let mut b = Boss::default();
+        let (e, at, t0) = (EntityRef::new(mod_api::WorldEpoch::new(1), 7), [27.0, 20.0, 59.0], Instant::now());
+        let later = |ms| t0 + Duration::from_millis(ms);
+        b.spawning[0] = Some(t0);
+        assert_eq!(b.marks(0, later(1000)), (true, true));
+        b.dragon(e, at, 1.0, later(5000));
+        assert_eq!(b.marks(0, later(20_000)), (true, false));
+        b.dragon(e, at, 0.0, later(20_000));
+        assert_eq!(b.marks(0, later(20_000)), (false, false));
+        // Its entity is gone without a death seen.
+        b.spawning[0] = Some(t0);
+        b.dragon(e, at, 1.0, later(5000));
+        b.poll(|_| None, |_| None, later(6000));
+        assert!(b.alive.is_empty() && b.health.is_empty());
+        assert_eq!(b.marks(0, later(20_000)), (false, false));
+    }
+
+    #[test]
+    fn a_live_dragon_is_followed_between_searches() {
+        let mut b = Boss::default();
+        let (e, at, t0) = (EntityRef::new(mod_api::WorldEpoch::new(1), 7), [27.0, 20.0, 59.0], Instant::now());
+        let later = |ms| t0 + Duration::from_millis(ms);
+        b.spawning[0] = Some(t0);
+        b.dragon(e, at, 1.0, later(5000));
+        b.poll(|_| Some([30.0, 20.0, 59.0]), |_| Some(2e8), later(5100));
+        assert_eq!(b.health, [(e, [30.0, 20.0, 59.0], 2e8)]);
+        b.poll(|_| Some(at), |_| Some(0.0), later(7300));
+        assert_eq!(b.lived, [("Red", 2.3)]);
+        assert!(b.alive.is_empty() && b.health.is_empty());
+    }
+
+    #[test]
+    fn two_dragons_at_once_are_both_named() {
+        let now = Instant::now();
+        let mut b = Boss { floor: "M7".into(), in_boss: true, ..Default::default() };
+        (b.flames[0], b.flames[2]) = (20, 20);
+        assert_eq!(b.due(now), Some("Red + Green dragons!".into()));
+        // The Watcher's words do not take a dragon's place.
+        b.watcher = now.checked_sub(Duration::from_secs(30));
+        b.flames[1] = 20;
+        assert_eq!(b.due(now), Some("Orange dragon is spawning!".into()));
+        b.watcher = now.checked_sub(Duration::from_secs(30));
+        assert_eq!(b.due(now), Some("Kill Mobs".into()));
+    }
+
+    #[test]
+    fn a_stand_with_no_head_is_soon_asked_less() {
+        let e = EntityRef::new(mod_api::WorldEpoch::new(1), 7);
+        let asked = std::cell::Cell::new(0);
+        let head = |_| {
+            asked.set(asked.get() + 1);
+            None
+        };
+        let mut b = Boss::default();
+        b.follow(&[e], |_| Some([0.0; 3]), head, Instant::now());
+        for tick in 1..=100 {
+            b.follow(&[], |_| Some([f64::from(tick), 0.0, 0.0]), head, Instant::now());
+        }
+        assert_eq!(asked.get(), 19);
     }
 
     #[test]

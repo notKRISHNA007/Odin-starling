@@ -958,10 +958,19 @@ impl State {
         }
         let room = self.room();
         self.solvers.room = room;
-        let finished = |p: &dungeon::Puzzle| p.name == "Water Board" && p.mark == '✔';
-        self.puzzles.water_done = self.dungeon.puzzles.iter().any(finished);
+        let finished = |name: &str| self.dungeon.puzzles.iter().any(|p| p.name == name && p.mark == '✔');
+        self.puzzles.water_done = finished("Water Board");
+        if finished("Creeper Beams") {
+            self.puzzles.beams_solved();
+        }
         let now = self.puzzle_time();
         self.puzzles.tick(host, level, room, self.ticks.wrapping_add(7), now);
+        if let Some((name, why)) = self.puzzles.trouble(now) {
+            // Not for a puzzle that is over anyway.
+            if !self.dungeon.puzzles.iter().any(|p| p.name == name && matches!(p.mark, '✔' | '✖')) {
+                self.alert(&format!("{name}: {why}"));
+            }
+        }
         if let Some(turn) = entity.rotation(host) {
             self.puzzles.follow(at, turn);
         }
@@ -1948,7 +1957,9 @@ impl Hooks for OdinPort {
         self.counting.store(count, Ordering::Relaxed);
         let c = s.termui.config;
         self.term_screen.store(c.block_terms, Ordering::Relaxed);
-        self.judging.store(c.block_align || c.block_simon || c.block_start, Ordering::Relaxed);
+        // The Arrow Align numbers count your clicks, so floor 7's boss needs them too.
+        let counts = s.boss.config.align && s.dungeon.in_boss && s.dungeon.floor_number() == 7;
+        self.judging.store(c.block_align || c.block_simon || c.block_start || counts, Ordering::Relaxed);
         s.announce.at = host
             .local_player()
             .and_then(|p| p.entity().position_at(host, 1.0))

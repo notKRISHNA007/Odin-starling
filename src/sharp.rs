@@ -51,9 +51,21 @@ pub fn aim_spots(marked: &[Pos], target: Pos) -> Vec<[f64; 2]> {
 pub struct Sharp {
     pub marked: Vec<Pos>,
     pub target: Option<Pos>,
+    /// The player stood on the plate at the last look.
+    on_plate: bool,
 }
 
 impl Sharp {
+    /// Every tick. Stepping onto the plate starts a new try, so old marks go.
+    /// The lit block stays: it may be there before this look.
+    pub fn stand(&mut self, at: [f64; 3]) {
+        let on = (62.5..=64.5).contains(&at[0]) && (126.5..=128.5).contains(&at[1]) && (34.5..=36.5).contains(&at[2]);
+        if on && !self.on_plate {
+            self.marked.clear();
+        }
+        self.on_plate = on;
+    }
+
     /// Emerald to blue terracotta.
     pub fn went_out(&mut self, pos: Pos) {
         if !self.marked.contains(&pos) {
@@ -101,6 +113,24 @@ mod tests {
         s.went_out(A);
         s.lit(B);
         s
+    }
+
+    #[test]
+    fn stepping_onto_the_plate_clears_the_marks() {
+        let mut s = one_hit();
+        s.stand(PLATE);
+        assert!(s.marked.is_empty() && s.target == Some(B));
+        // Staying on keeps what is hit now.
+        s.went_out(B);
+        s.stand(PLATE);
+        assert_eq!(s.marked, [B]);
+        // Stepping off keeps them too, also with the block that goes out then.
+        s.stand([60.0, 127.0, 35.5]);
+        s.went_out(A);
+        assert_eq!(s.marked, [B, A]);
+        s.lit([64, 126, 50]);
+        s.stand(PLATE);
+        assert!(s.marked.is_empty() && s.target == Some([64, 126, 50]));
     }
 
     #[test]

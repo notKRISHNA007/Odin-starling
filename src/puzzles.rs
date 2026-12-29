@@ -40,7 +40,10 @@ impl Default for Config {
 }
 
 /// Block id without `minecraft:`, or nothing while the chunk is not loaded.
-type Blocks<'a> = &'a dyn Fn(Pos) -> Option<String>;
+type Blocks<'a, 'b> = &'a dyn Fn(Pos) -> Option<&'b str>;
+
+/// How long a room is watched before a solver that shows nothing says why.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 /// Teleport pads, four to a small room; the last two are the start and end.
 const PADS: [[i32; 2]; 30] = [
@@ -112,6 +115,10 @@ impl Boulder {
 pub struct Puzzles {
     pub config: Config,
     room: Option<(&'static str, Frame)>,
+    /// When the room was entered.
+    since: Option<Instant>,
+    /// The solver has shown something, or said why not, on this visit.
+    settled: bool,
     /// Boxes to push. Kept for the run so progress stays.
     boulder: Option<Boulder>,
     /// The room was just entered, so the boulders are looked at again.
@@ -198,6 +205,9 @@ impl Puzzles {
     /// Every tick while clearing. `room` is the room the player is in.
     pub fn tick(&mut self, host: &dyn ClientHost, level: LevelRef, room: Option<(&'static str, Frame)>, ticks: u32, now: Instant) {
         let entered = self.enter_room(room);
+        if entered {
+            (self.since, self.settled) = (Some(now), false);
+        }
         self.expire_taps(Instant::now());
         let reread = std::mem::take(&mut self.reread);
         // The entity readers need the room's centre only.
@@ -211,12 +221,14 @@ impl Puzzles {
         }
         let block = |p| {
             let id = level.block_state(host, p)?.block().id(host)?;
-            Some(id.trim_start_matches("minecraft:").to_string())
+            Some(id.trim_start_matches("minecraft:"))
         };
         // Water Board follows its levers every tick.
         if let Some(("Water Board", frame)) = room {
             let lever = |p| level.block_property(host, p, "powered").map(|v| v == "true");
-            self.water.tick(&block, &lever, frame, entered, self.config.water_opt, self.water_done, crate::world::skips_block(host), now);
+            // The inventory is only looked at while a word over a lever may need it.
+            let sneaking = self.water.may_show() && crate::world::skips_block(host);
+            self.water.tick(&block, &lever, frame, entered, self.config.water_opt, self.water_done, sneaking, now);
         }
         // Reading blocks once a second is plenty.
         if entered || reread || ticks % 20 == 0 {
@@ -229,6 +241,51 @@ impl Puzzles {
         self.room = room;
         self.entered |= entered;
         entered
+    }
+
+    /// The puzzle and why nothing of it can be shown, once per visit. Only for
+    /// a solver that is on.
+    pub fn trouble(&mut self, now: Instant) -> Option<(&'static str, &'static str)> {
+        let (name, _) = self.room?;
+        if self.settled || now.saturating_duration_since(self.since?) < PATIENCE {
+            return None;
+        }
+        let c = self.config;
+        // Whether the solver is on, has something to show, and is stuck.
+        let (on, shows, stuck) = match name {
+            "Boulder" => (c.boulder, self.boulder.is_some(), self.boulder.is_none()),
+            "Ice Fill" => {
+                let none = self.ice.iter().all(Vec::is_empty);
+                (c.icefill, !none, none)
+            }
+            "Creeper Beams" => {
+                let none = self.beams.is_empty() && !self.beams_done;
+                (c.beams, !none, none)
+            }
+            // WAIT and PUT BACK are words on the board, so they do not count.
+            "Water Board" => (c.water, self.water.recognised(), self.water.lost(now)),
+            "Tic Tac Toe" => {
+                let none = self.ttt.status() == "board not found";
+                (c.tictactoe, !none, none)
+            }
+            "Ice Path" => {
+                let status = self.path.status();
+                let none = status.starts_with("fish not seen") || status == "board not recognised";
+                (c.icepath, !none, none)
+            }
+            _ => return None,
+        };
+        if !on || !(shows || stuck) {
+            return None;
+        }
+        self.settled = true;
+        stuck.then_some((name, "layout not recognised"))
+    }
+
+    /// The tab list has Creeper Beams as finished.
+    pub fn beams_solved(&mut self) {
+        self.beams_done = true;
+        self.beams.clear();
     }
 
     fn expire_taps(&mut self, now: Instant) {
@@ -390,7 +447,9 @@ impl Puzzles {
                 for (i, step) in self.boulder.iter().flat_map(Boulder::left).enumerate() {
                     let color = if i == 0 { GREEN } else { GOLD };
                     draw::cube(step.target, color, &mut lines);
-                    draw::tag_far(draw, draw::middle(step.button), &(i + 1).to_string());
+                    // A label sits half a block over its point.
+                    let [x, y, z] = draw::middle(step.button);
+                    draw::tag_far(draw, [x, y - 0.4, z], &(i + 1).to_string());
                 }
             }
             "Ice Fill" if c.icefill => {
@@ -436,9 +495,10 @@ fn read_boulder(block: Blocks, frame: Frame) -> Option<Boulder> {
     for z in [24, 21, 18, 15, 12, 9] {
         for x in [24, 21, 18, 15, 12, 9, 6] {
             let top = block(frame.real([x, 66, z]))?;
-            layout.push(if is_air(&top) { '0' } else { '1' });
-            if !is_air(&top) {
-                boxes.extend([Some(top), block(frame.real([x, 65, z])).filter(|id| !is_air(id))].into_iter().flatten());
+            layout.push(if is_air(top) { '0' } else { '1' });
+            if !is_air(top) {
+                let below = block(frame.real([x, 65, z])).filter(|id| !is_air(id));
+                boxes.extend([Some(top), below].into_iter().flatten().map(str::to_string));
             }
         }
     }
@@ -446,7 +506,7 @@ fn read_boulder(block: Blocks, frame: Frame) -> Option<Boulder> {
     let mut boulder = Boulder { steps: Vec::new(), boxes };
     for s in steps.iter() {
         let button = frame.real([s[2], 65, s[3]]);
-        let seen = block(button).is_some_and(|id| boulder.is_button(&id));
+        let seen = block(button).is_some_and(|id| boulder.is_button(id));
         boulder.steps.push(Step { target: frame.real([s[0], 65, s[1]]), button, seen, tapped: None });
     }
     Some(boulder)
@@ -454,7 +514,7 @@ fn read_boulder(block: Blocks, frame: Frame) -> Option<Boulder> {
 
 /// The path of each floor that is recognised, empty for the others.
 fn read_ice(block: Blocks, frame: Frame, paths: &[&[&[Pos]]; 3]) -> [Vec<Pos>; 3] {
-    let air = |p: Pos| block(frame.real(p)).map(|id| is_air(&id));
+    let air = |p: Pos| block(frame.real(p)).map(is_air);
     std::array::from_fn(|floor| {
         ICE_ID[floor]
             .iter()
@@ -488,7 +548,7 @@ mod tests {
     fn enter(name: &'static str, frame: Frame, room: &[(Pos, &str)]) -> Puzzles {
         let world: HashMap<Pos, String> = room.iter().map(|(p, id)| (frame.real(*p), id.to_string())).collect();
         let mut p = Puzzles { room: Some((name, frame)), ..Default::default() };
-        p.read(&|at| Some(world.get(&at).cloned().unwrap_or_else(|| "air".into())));
+        p.read(&|at| Some(world.get(&at).map_or("air", String::as_str)));
         p
     }
 
@@ -565,7 +625,7 @@ mod tests {
         assert!(!easy.is_empty());
         p.config.ice_opt = true;
         let world: HashMap<Pos, &str> = room.iter().map(|w| (frame.real(w.0), w.1)).collect();
-        p.read(&|at| Some(world.get(&at).copied().unwrap_or("air").to_string()));
+        p.read(&|at| Some(world.get(&at).copied().unwrap_or("air")));
         assert_eq!(p.ice.concat(), (0..3).flat_map(|f| ICE_HARD[f][0]).map(|&q| frame.real(q)).collect::<Vec<_>>());
         assert_ne!(p.ice.concat(), easy);
     }
@@ -584,7 +644,7 @@ mod tests {
     }
 
     fn look(p: &mut Puzzles, world: &HashMap<Pos, &str>) {
-        p.read(&|at| Some(world.get(&at).copied().unwrap_or("air").to_string()));
+        p.read(&|at| Some(world.get(&at).copied().unwrap_or("air")));
     }
 
     fn left(p: &Puzzles) -> usize {
@@ -750,7 +810,7 @@ mod tests {
             p.block_changed(chest, "minecraft:air", "minecraft:chest", Instant::now());
             assert!(p.beams.is_empty());
             // Lanterns still lit are not drawn again.
-            p.read(&|_| Some("sea_lantern".into()));
+            p.read(&|_| Some("sea_lantern"));
             assert!(p.beams.is_empty());
             assert_eq!(p.status().as_deref(), Some("solved"));
             p.leave();
@@ -826,6 +886,45 @@ mod tests {
     }
 
     #[test]
+    fn a_solver_that_shows_nothing_says_why_once() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let visit = |name| Puzzles { room: Some((name, FRAMES[0])), since: Some(start), ..Default::default() };
+        for name in ["Boulder", "Ice Fill", "Creeper Beams", "Tic Tac Toe", "Ice Path"] {
+            let mut p = visit(name);
+            assert_eq!(p.trouble(at(2900)), None, "{name}");
+            assert_eq!(p.trouble(at(3000)), Some((name, "layout not recognised")));
+            assert_eq!(p.trouble(at(4000)), None, "{name}");
+        }
+        // Switched off: nothing to explain.
+        let mut p = visit("Boulder");
+        p.config.boulder = false;
+        assert_eq!(p.trouble(at(5000)), None);
+        // Something has been shown: losing it later is no trouble.
+        let mut p = visit("Creeper Beams");
+        p.beams = vec![(0, [0; 3], [1; 3])];
+        assert_eq!(p.trouble(at(3000)), None);
+        p.beams.clear();
+        assert_eq!(p.trouble(at(9000)), None);
+        // Other rooms have nothing to say.
+        assert_eq!(visit("Teleport Maze").trouble(at(5000)), None);
+        // Water is only lost once its gates and levers have been read.
+        assert_eq!(visit("Water Board").trouble(at(5000)), None);
+    }
+
+    #[test]
+    fn creeper_beams_marked_in_the_tab_are_done() {
+        let lit: Vec<(Pos, &str)> = BEAMS.iter().flat_map(|b| [[b[0], b[1], b[2]], [b[3], b[4], b[5]]]).map(|p| (p, "sea_lantern")).collect();
+        let mut p = enter("Creeper Beams", FRAMES[0], &lit);
+        assert!(!p.beams.is_empty());
+        p.beams_solved();
+        assert!(p.beams.is_empty());
+        p.read(&|_| Some("sea_lantern"));
+        assert!(p.beams.is_empty());
+        assert_eq!(p.status().as_deref(), Some("solved"));
+    }
+
+    #[test]
     fn ice_floors_show_as_they_are_recognised() {
         for frame in FRAMES {
             let room: HashMap<Pos, &str> = (0..3).map(|f| (frame.real(ICE_ID[f][1][1]), "polished_andesite")).collect();
@@ -836,7 +935,7 @@ mod tests {
                 let (room, walked) = (&room, &walked);
                 move |at: Pos| {
                     let id = if walked.contains(&at) { "packed_ice" } else { room.get(&at).copied().unwrap_or("air") };
-                    (hidden != Some(at)).then(|| id.to_string())
+                    (hidden != Some(at)).then_some(id)
                 }
             };
             for missing in 0..3 {
