@@ -389,7 +389,11 @@ impl Announce {
         self.outbox.clear();
         self.melody = None;
         self.blaze = None;
-        // Asked for after a run that never reached its end.
+    }
+
+    /// Another run: downtime asked for in one that never reached its end is over.
+    pub fn new_run(&mut self) {
+        self.leave();
         self.downtime.clear();
     }
 
@@ -927,7 +931,10 @@ mod tests {
         let mut a = sending();
         let d = about(Island::Dungeon);
         a.chat("Party > Steve: !dt tea", &d, t);
+        // A rejoin of the same run keeps it.
         a.leave();
+        assert_eq!(a.downtime.len(), 1);
+        a.new_run();
         let end = a.chat("                             > EXTRA STATS <", &d, t);
         assert!(end.lines.is_empty() && end.alert.is_none());
     }

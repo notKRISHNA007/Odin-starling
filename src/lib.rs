@@ -1204,7 +1204,7 @@ impl State {
         self.perks.forget();
         self.started = None;
         self.notes.clear();
-        self.announce.leave();
+        self.announce.new_run();
         self.actions.leave();
         self.alerts = Alerts::default();
         self.chime = false;
@@ -2515,7 +2515,7 @@ impl Hooks for OdinPort {
         let mut s = lock(&self.state);
         s.party.clear();
         s.announce.leave();
-        s.actions.leave();
+        s.actions.new_level();
     }
 
     fn client_stopping(&self, _host: &mut dyn ClientHost, _event: &mut ClientStoppingEvent) {
@@ -2532,7 +2532,7 @@ impl Hooks for OdinPort {
         s.beams.clear();
         s.kuudra.leave();
         s.announce.leave();
-        s.actions.leave();
+        s.actions.new_level();
         // Entity ids start again in the next level.
         self.players.clear();
     }

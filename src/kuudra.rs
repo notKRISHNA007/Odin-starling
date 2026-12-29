@@ -302,16 +302,6 @@ fn health(host: &dyn ClientHost, e: EntityRef) -> Option<f32> {
     }
 }
 
-/// Which of two cubes of the right size is Kuudra, each with its base max
-/// health: one with 100k, else the later one.
-fn kuudra_cube<T>(kept: Option<(T, Option<f64>)>, next: (T, Option<f64>)) -> Option<(T, Option<f64>)> {
-    let sure = |max: Option<f64>| max == Some(100_000.0);
-    match kept {
-        Some(kept) if sure(kept.1) && !sure(next.1) => Some(kept),
-        _ => Some(next),
-    }
-}
-
 /// A box, a line up into the sky and a name.
 fn beacon(out: &mut dyn WorldDrawContext, at: [i32; 3], color: u32, label: &str, lines: &mut Vec<WorldLine>) {
     draw::cube_far(at, color, lines);
@@ -534,7 +524,7 @@ impl Kuudra {
         }
         self.giants.clear();
         self.piles.clear();
-        let mut boss: Option<(EntityRef, Option<f64>)> = None;
+        let mut boss = None;
         for e in found {
             let Some(kind) = e.kind(host) else { continue };
             match kind.id(host).as_deref() {
@@ -545,11 +535,11 @@ impl Kuudra {
                         }
                     }
                 }
-                // Size 30 is 15.6 blocks wide; Odin also asks for 100k max health.
+                // Odin also checks its 100k max health, which a client mod
+                // cannot read; only Kuudra is size 30 (15.6 blocks wide).
                 Some("minecraft:magma_cube") => {
                     if e.bounding_box(host).is_some_and(|[min, max]| (max[0] - min[0] - 15.6).abs() < 0.4) {
-                        let max = host.living(e).and_then(|l| l.attribute_base(host, "minecraft:max_health"));
-                        boss = kuudra_cube(boss, (e, max));
+                        boss = Some((e, health(host, e).unwrap_or(0.0)));
                     }
                 }
                 Some("minecraft:armor_stand") => {
@@ -571,8 +561,8 @@ impl Kuudra {
             }
         }
         // Keep the last one seen if it is out of sight for a moment.
-        if let Some((e, _)) = boss {
-            self.boss = Some((e, health(host, e).unwrap_or(0.0)));
+        if boss.is_some() {
+            self.boss = boss;
         }
     }
 
@@ -771,19 +761,6 @@ mod tests {
         assert_eq!(received(-94.0, -106.0), Some(Spot::Triangle));
         assert_eq!(received(0.0, 0.0), None);
         assert_eq!(crate_block([-100.0, 70.0, -100.0], -130.0), [-96, 73, -100]);
-    }
-
-    #[test]
-    fn the_cube_with_kuudras_health_wins() {
-        let pick = |cubes: &[(u8, Option<f64>)]| {
-            cubes.iter().fold(None, |kept, &cube| kuudra_cube(kept, cube)).map(|c| c.0)
-        };
-        let (boss, other) = (Some(100_000.0), Some(1024.0));
-        assert_eq!(pick(&[(1, boss), (2, other)]), Some(1));
-        assert_eq!(pick(&[(1, other), (2, boss), (3, None)]), Some(2));
-        // None has it: the last one, as before.
-        assert_eq!(pick(&[(1, None), (2, other)]), Some(2));
-        assert_eq!(pick(&[]), None);
     }
 
     #[test]

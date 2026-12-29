@@ -247,7 +247,13 @@ impl Actions {
         }
     }
 
-    /// The world was left: nothing waits for the next one.
+    /// Another world, which can be the same run after a rejoin: the reasons to
+    /// stop are kept.
+    pub fn new_level(&mut self) {
+        self.ended = false;
+    }
+
+    /// Another run: nothing is kept for it.
     pub fn leave(&mut self) {
         self.forget_stops();
         self.ended = false;
@@ -821,6 +827,27 @@ mod tests {
         t.a.set("p-requeue", false, &mut t.out);
         t.a.set("p-requeue-k", false, &mut t.out);
         assert_eq!(t.a.typed_stop(&mut t.out), "No requeue is waiting");
+    }
+
+    #[test]
+    fn a_rejoin_keeps_every_reason_to_stop() {
+        let reasons: [&dyn Fn(&mut Test); 3] = [
+            &|t| assert_eq!(t.a.typed_stop(&mut t.out), "No requeue for this run"),
+            &|t| drop(t.say("Party > Bob: !dt")),
+            &|t| drop(t.say("Alex has left the party.")),
+        ];
+        for stop in reasons {
+            let mut t = Test::new();
+            t.a.set("p-extra", false, &mut t.out);
+            stop(&mut t);
+            t.a.new_level();
+            t.say(STATS);
+            assert!(t.run(20).is_empty());
+            // The run after it is not stopped.
+            t.a.leave();
+            t.say(STATS);
+            assert_eq!(t.run(20), ["/instancerequeue"]);
+        }
     }
 
     #[test]
