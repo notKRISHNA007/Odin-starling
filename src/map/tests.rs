@@ -292,7 +292,7 @@ fn rooms_merge_into_their_shape_with_one_mark() {
     let v = view(&mut Map::default(), &s);
     assert_eq!(painted(&v, NORMAL), [[PAD, PAD, 3.0 * PITCH - GAP, CELL]]);
     assert_eq!(painted(&v, PUZZLE), [[PAD, PAD + PITCH, 2.0 * PITCH - GAP, 2.0 * PITCH - GAP]]);
-    let mut s = scanner(&[(normal(0), &[[0, 0], [0, 1], [1, 1]], true)]);
+    let mut s = scanner(&[(shaped("L"), &[[0, 0], [0, 1], [1, 1]], true)]);
     let mut map = Map::default();
     // Its mobs were seen, so the rise is safe to take as yours.
     map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
@@ -864,4 +864,103 @@ fn room_in_the_boss_fight_names_no_room() {
     assert!(said(&state).contains("Blood"));
     state.dungeon.in_boss = true;
     assert!(said(&state).ends_with("In the boss fight: no room here") && !said(&state).contains("Blood"));
+}
+
+/// A mob at the far end of the long room, 38 blocks from the player.
+fn far_end(id: u32) -> Star {
+    Star { id, room: 0, at: [-115.0, 70.0, -185.0] }
+}
+
+#[test]
+fn a_last_mob_shot_from_afar_clears_the_room_after_a_look() {
+    let (mut s, mut map) = long();
+    let from = [-153.0, 70.0, -185.0];
+    let at = |ticks, percent, at, starred| Facts { percent, at, ..facts(ticks, Some(0), &[None], starred) };
+    let stars = [far_end(1)];
+    map.update(&mut s, &at(0, 10, WALK[0], &[]));
+    map.update(&mut s, &at(20, 10, from, &stars));
+    map.update(&mut s, &at(40, 10, from, &stars));
+    // It dies at the edge of sight.
+    for (ticks, percent) in [(44, 10), (60, 15), (60 + SETTLE, 15), (200, 15)] {
+        map.update(&mut s, &at(ticks, percent, from, &[]));
+    }
+    assert_eq!((marks(&map, &s)[0], map.message), (None, None));
+    // Near where it stood, it would load within a second.
+    map.update(&mut s, &at(220, 15, WALK[2], &[]));
+    map.update(&mut s, &at(220 + INSIDE - 4, 15, WALK[2], &[]));
+    assert_eq!(marks(&map, &s)[0], None);
+    map.update(&mut s, &at(220 + INSIDE, 15, WALK[2], &[]));
+    assert_eq!((marks(&map, &s)[0], map.message.take()), (WHITE, Some("Room Cleared!")));
+    // The same, but it lives after all: somebody else's rise.
+    let (mut s, mut map) = long();
+    map.update(&mut s, &at(0, 10, WALK[0], &[]));
+    map.update(&mut s, &at(40, 10, from, &stars));
+    for (ticks, percent) in [(44, 10), (60, 15), (60 + SETTLE, 15)] {
+        map.update(&mut s, &at(ticks, percent, from, &[]));
+    }
+    map.update(&mut s, &at(220, 15, WALK[2], &[]));
+    map.update(&mut s, &at(224, 15, WALK[2], &stars));
+    // Killed much later, with no rise of its own yet.
+    for ticks in [228, 300] {
+        map.update(&mut s, &at(ticks, 15, WALK[2], &[]));
+    }
+    assert_eq!(marks(&map, &s)[0], None);
+}
+
+#[test]
+fn leaping_back_to_living_mobs_marks_nothing() {
+    let (mut s, mut map) = pair();
+    let stars = [star(1, 0)];
+    let away = |ticks, percent| Facts { percent, at: AWAY, ..facts(ticks, None, &[None], &[]) };
+    map.update(&mut s, &facts(0, Some(0), &[None], &stars));
+    map.update(&mut s, &facts(20, Some(0), &[None], &stars));
+    map.update(&mut s, &away(24, 10));
+    map.update(&mut s, &away(40, 15));
+    // Back: the tags take half a second.
+    for ticks in [50, 54, 60] {
+        map.update(&mut s, &Facts { percent: 15, ..facts(ticks, Some(0), &[None], &[]) });
+    }
+    for ticks in [64, 80, 100, 200] {
+        map.update(&mut s, &Facts { percent: 15, ..facts(ticks, Some(0), &[None], &stars) });
+    }
+    assert_eq!((marks(&map, &s), map.message), (vec![None, None], None));
+}
+
+#[test]
+fn a_rise_from_elsewhere_does_not_clear_a_half_seen_room() {
+    // Alone: the near mob dies, and nothing rises for it.
+    let (mut s, mut map) = long();
+    map.update(&mut s, &facts(0, Some(0), &[], &[star(1, 0)]));
+    map.update(&mut s, &facts(20, Some(0), &[], &[]));
+    rise(&mut map, &mut s, 200, Some(0), &[], &[]);
+    assert_eq!((marks(&map, &s)[0], map.message), (None, None));
+    // A mob at the far end still lives.
+    for (i, at) in WALK.into_iter().enumerate() {
+        let stars = [far_end(2)];
+        let seen = if i > 0 { &stars[..] } else { &[] };
+        map.update(&mut s, &Facts { percent: 15, at, ..facts(300 + 20 * i as u32, Some(0), &[], seen) });
+    }
+    assert_eq!(marks(&map, &s)[0], None);
+}
+
+#[test]
+fn mobs_left_at_the_far_end_are_not_taken_for_dead_later() {
+    let (mut s, mut map) = long();
+    let stars = [far_end(1)];
+    for (i, at) in WALK.into_iter().enumerate() {
+        map.update(&mut s, &Facts { at, ..facts(20 * i as u32, Some(0), &[], if i == 2 { &stars } else { &[] }) });
+    }
+    map.update(&mut s, &Facts { at: [-57.0, 70.0, -185.0], ..facts(100, None, &[], &[]) });
+    // Back at the near end, long after it was forgotten.
+    let later = 100 + FORGET;
+    for ticks in [later, later + 20, later + 20 + BEFORE] {
+        map.update(&mut s, &facts(ticks, Some(0), &[], &[]));
+    }
+    assert!(!map.left(0));
+    assert_eq!(marks(&map, &s)[0], None);
+    // The far end again: nothing there now.
+    for ticks in [later + 100, later + 120] {
+        map.update(&mut s, &Facts { at: WALK[2], ..facts(ticks, Some(0), &[], &[]) });
+    }
+    assert_eq!(marks(&map, &s)[0], WHITE);
 }

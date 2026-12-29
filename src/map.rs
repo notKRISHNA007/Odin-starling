@@ -69,8 +69,9 @@ const ARRIVED: u32 = 40;
 const FRESH: u32 = 80;
 /// How long back a rise looks for where teammates were.
 const TRAIL: u32 = 40;
-/// A star not listed this near, each way, is dead: it would be seen.
-const GONE: f64 = 30.0;
+/// A star not listed this near, each way, is dead: it would be seen. As far as
+/// the far edge of a cell that counts as seen.
+const GONE: f64 = SIGHT + 16.0;
 /// Listed this lately, it died in front of you.
 const DIED: u32 = 8;
 /// A star far off and not seen for this long is forgotten.
@@ -163,6 +164,9 @@ struct Alive {
     room: usize,
     at: [f64; 3],
     seen: u32,
+    /// Since when it is not listed though you are near: back from afar, its
+    /// name tag may take a moment to load.
+    missing: Option<u32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -503,8 +507,8 @@ impl Map {
     fn follow(&mut self, facts: &Facts) {
         let ticks = facts.ticks;
         for star in facts.starred {
-            let alive = self.stars.entry(star.id).or_insert(Alive { room: star.room, at: star.at, seen: ticks });
-            (alive.at, alive.seen) = (star.at, ticks);
+            let alive = self.stars.entry(star.id).or_insert(Alive { room: star.room, at: star.at, seen: ticks, missing: None });
+            (alive.at, alive.seen, alive.missing) = (star.at, ticks, None);
             let room = alive.room;
             if let Some(known) = self.known.get_mut(room) {
                 known.had_starred = true;
@@ -514,23 +518,37 @@ impl Map {
             }
         }
         let mut died = Vec::new();
+        let looked = &mut self.seen;
         self.stars.retain(|id, alive| {
             if facts.starred.iter().any(|s| s.id == *id) {
                 return true;
             }
             let age = ticks.wrapping_sub(alive.seen);
             if (alive.at[0] - facts.at[0]).abs() > GONE || (alive.at[2] - facts.at[2]).abs() > GONE {
+                alive.missing = None;
+                if age > FORGET {
+                    // Where it stood has to be looked at again.
+                    if let Some(cell) = crate::rooms::cell(alive.at[0], alive.at[2]) {
+                        *looked &= !(1 << bit(cell));
+                    }
+                }
                 return age <= FORGET;
             }
             if age <= DIED {
-                died.push(alive.room);
+                died.push((alive.room, ticks));
+                return false;
             }
-            false
+            let gone = ticks.wrapping_sub(*alive.missing.get_or_insert(ticks)) >= INSIDE;
+            if gone {
+                // Died after it was last seen, but not before your eyes.
+                died.push((alive.room, alive.seen));
+            }
+            !gone
         });
-        for room in died {
+        for (room, at) in died {
             if !self.left(room) {
                 if let Some(known) = self.known.get_mut(room) {
-                    known.emptied = Some(ticks);
+                    known.emptied = Some(known.emptied.map_or(at, |e| e.max(at)));
                 }
             }
         }
@@ -608,7 +626,13 @@ impl Map {
             }
             if rise.all_in_view && could.len() <= rooms {
                 for i in could {
-                    self.clear(i);
+                    let alone = mine == Some(i) && !rise.theirs.contains(&i);
+                    if !alone || self.all_seen(&scan.rooms[i]) {
+                        self.clear(i);
+                    } else if facts.here == Some(i) {
+                        // Mobs may wait where you have not been.
+                        self.owed = true;
+                    }
                 }
             }
         }
@@ -616,6 +640,13 @@ impl Map {
         if let Some(i) = facts.here {
             let lately = self.known[i].emptied.is_some_and(|e| e.abs_diff(rise.at) <= FRESH);
             if lately && self.done(scan, i) && !self.all_seen(&scan.rooms[i]) {
+                self.owed = true;
+            }
+            // Or its last mobs went just out of sight: a look nearby shows
+            // whether they died.
+            let stars = || self.stars.values().filter(|s| s.room == i);
+            let out = stars().all(|s| s.seen != facts.ticks && s.seen.abs_diff(rise.at) <= FRESH);
+            if out && stars().next().is_some() && !self.known[i].cleared && !own_rule(scan.rooms[i].def.kind) {
                 self.owed = true;
             }
         }
