@@ -1,7 +1,7 @@
 //! Port of Odin's `Vesuvius` (Kuudra reward chests) and `KuudraTracker`.
 //! Prices are `profit.rs`'s. Display only: nothing is clicked or blocked.
 use crate::croesus::{self, Status};
-use crate::profit::{Chest, Prices, coins, id, roman};
+use crate::profit::{Chest, Prices, coins, id, roman, shard};
 use crate::splits;
 use crate::ui::{ACCENT, GRAY, Line, WHITE};
 use std::collections::BTreeMap;
@@ -82,7 +82,7 @@ pub fn value(prices: &Prices, name: &str, count: u64) -> Option<f64> {
     } else if let Some(kind) = name.strip_suffix(" Essence") {
         price(&format!("ESSENCE_{}", id(kind)))
     } else if let Some(kind) = name.strip_suffix(" Shard") {
-        price(&format!("SHARD_{}", id(kind)))
+        price(&shard(kind))
     } else {
         match name {
             "Hellstorm Wand" => price("HELLSTORM_STAFF"),
@@ -264,14 +264,16 @@ impl Tracker {
         }
         for &(name, count, worth) in valued.iter().take(LISTED) {
             let worth = worth.map_or("?".into(), coins);
-            out.push(row(format!("{name} x{count} "), GRAY, worth));
+            // "Enchanted Book (...)" would make the box twice as wide.
+            let book = name.strip_prefix("Enchanted Book (").and_then(|n| n.strip_suffix(')'));
+            out.push(row(format!("{} x{count} ", book.unwrap_or(name)), GRAY, worth));
         }
         out.push(row("Key costs ".into(), crate::draw::RED, coins(cost)));
         out.push(row("Profit ".into(), crate::draw::GREEN, format!("{}{mark}", coins(total - cost))));
         let chests = self.free + self.paid;
         out.push(row(format!("Chests {} free, {} paid ", self.free, self.paid), crate::draw::WHITE, String::new()));
         if chests > 0 {
-            out.push(row("Per chest ".into(), crate::draw::GOLD, coins((total - cost) / chests as f64)));
+            out.push(row("Per chest ".into(), crate::draw::GOLD, format!("{}{mark}", coins((total - cost) / chests as f64))));
         }
         self.shown = out;
     }
@@ -391,6 +393,39 @@ mod tests {
         assert!(is_list("(1/2) Vesuvius") && !is_list("Croesus"));
         assert_eq!(status("Kuudra's Hollow", &lore(&["No more chests to open!"])), Some(Status::Done));
         assert_eq!(status("The Catacombs", &[]), None);
+    }
+
+    fn texts(tracker: &Tracker) -> Vec<String> {
+        tracker.shown.iter().map(|l| l.iter().map(|p| p.0.as_str()).collect()).collect()
+    }
+
+    #[test]
+    fn tracker_books_are_short_and_per_chest_is_marked() {
+        let t = Instant::now();
+        let mut tracker = Tracker::default();
+        let lines = ["Contents", "Enchanted Book (Vivacious Vitality V)", "Odd", "", "Cost", "FREE"];
+        tracker.open = Some(Open { paid: false, lore: lore(&lines), seen: t, claimed: false });
+        tracker.claim(t);
+        tracker.rebuild(&prices());
+        let text = texts(&tracker);
+        assert!(text.contains(&"Vivacious Vitality V x1 90".to_string()), "{text:?}");
+        assert!(text.contains(&"Profit 90 ?".to_string()) && text.contains(&"Per chest 90 ?".to_string()), "{text:?}");
+        assert!(tracker.serialize().contains("kitem\t1\tEnchanted Book (Vivacious Vitality V)"));
+    }
+
+    #[test]
+    fn tracker_box_fills_in_a_first_session() {
+        let mut s = crate::State::default();
+        s.save_path = Some(std::env::temp_dir().join("odin-no-such-folder").join("odin.txt"));
+        s.location.island = crate::location::Island::Kuudra;
+        assert_eq!(s.ui.toggle("ktracker"), Ok(true));
+        assert!(s.tracker.shown.is_empty() && !s.tracker.stale);
+        s.refresh_tracker();
+        assert!(!s.tracker.shown.is_empty());
+        // Once filled it waits for a change again.
+        s.tracker.shown = vec![Vec::new()];
+        s.refresh_tracker();
+        assert_eq!(s.tracker.shown.len(), 1);
     }
 
     #[test]

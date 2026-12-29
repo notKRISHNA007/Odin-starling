@@ -1453,7 +1453,9 @@ impl State {
     /// The tracker box's lines, when they changed and can be seen.
     fn refresh_tracker(&mut self) {
         let here = matches!(self.location.island, Island::Kuudra | Island::CrimsonIsle);
-        if !self.tracker.stale || !here || !self.ui.enabled("ktracker") {
+        // Nothing shown yet: a first session has nothing that marks it stale.
+        let due = self.tracker.stale || self.tracker.shown.is_empty();
+        if !due || !here || !self.ui.enabled("ktracker") {
             return;
         }
         if let Some(folder) = self.save_path.as_ref().and_then(|p| p.parent()) {
@@ -1468,12 +1470,13 @@ impl State {
         if self.reward_fresh.due(menu) {
             self.reward_slot = menu.slot(host, 31).flatten();
         }
-        let Some(stack) = self.reward_slot.clone() else { return };
+        // Borrowed: a stack is large and this runs every frame.
+        let Some(stack) = self.reward_slot.as_ref() else { return };
         let now = Instant::now();
         let fresh = self.tracker.open.as_ref().is_some_and(|o| now.duration_since(o.seen).as_secs() < 1);
-        if !fresh || self.reward.as_ref() != Some(&stack) {
-            let lore = profit::lore(host, &stack);
-            self.reward = Some(stack);
+        if !fresh || self.reward.as_ref() != Some(stack) {
+            let lore = profit::lore(host, stack);
+            self.reward = Some(stack.clone());
             self.tracker.open = Some(vesuvius::Open { paid, lore, seen: now, claimed: false });
         } else if let Some(open) = &mut self.tracker.open {
             open.seen = now;
@@ -2657,10 +2660,15 @@ impl Hooks for OdinPort {
                     s.croesus.mark(host, &mut *event.draw);
                 }
             }
-            if profit::is_preview(&title) {
+            let open = profit::is_open(&title);
+            if open || profit::is_preview(&title) {
                 let mut s = lock(&self.state);
                 if s.location.in_skyblock && s.extras.on("profit") {
-                    s.profit.draw(host, &mut *event.draw);
+                    if !open {
+                        s.profit.draw(host, &mut *event.draw);
+                    } else if matches!(s.location.island, Island::Dungeon | Island::DungeonHub) {
+                        s.profit.draw_open(host, &mut *event.draw, &title);
+                    }
                 }
             }
             if title == "Perk Menu" || vesuvius::is_list(&title) || vesuvius::chest_slots(&title).is_some() {
