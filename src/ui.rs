@@ -792,7 +792,8 @@ impl Ui {
             // Long room names shrink to fit.
             let fit = s.min((width - 4.0 * s) / self.title.1.max(1.0));
             let at = [x + 2.0 * s + (width - 4.0 * s - self.title.1 * fit) / 2.0, y + height - 9.0 * s];
-            draw.text_scaled(&self.title.0, at, fit, WHITE, true);
+            let color = map.map_or(WHITE, |m| m.title_color);
+            draw.text_scaled(&self.title.0, at, fit, color, true);
             return;
         }
         let measured = &self.measured[i];

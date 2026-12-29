@@ -82,7 +82,6 @@ pub struct Scanner {
     pub rooms: Vec<Room>,
     owner: [Option<usize>; 36],
     current: Option<usize>,
-    next: usize,
     /// The player's cell when no known room matches it, for `/odin room`.
     pub unknown: Option<i32>,
     /// Doors found, kept for the run.
@@ -102,7 +101,6 @@ impl Default for Scanner {
             rooms: Vec::new(),
             owner: [None; 36],
             current: None,
-            next: 0,
             unknown: None,
             doors: Vec::new(),
             walls: [false; PAIRS],
@@ -222,6 +220,13 @@ impl Scanner {
         self.current.map(|i| &self.rooms[i])
     }
 
+    /// The room the player stands in, even before its facing is known, for the
+    /// map and `/odin room`. In a doorway or an unread cell, the held one.
+    pub fn here_room(&self) -> Option<(usize, &Room)> {
+        let i = self.last_here.and_then(|c| self.at(c)).or(self.current)?;
+        Some((i, &self.rooms[i]))
+    }
+
     /// Whether a block column lies in a room other than the held one.
     pub fn elsewhere(&self, [x, _, z]: Pos) -> bool {
         rooms::cell(f64::from(x), f64::from(z)).is_some_and(|c| self.at(c) != self.current)
@@ -289,6 +294,11 @@ impl Scanner {
     }
 
     #[cfg(test)]
+    pub fn test_stand(&mut self, cell: Cell) {
+        self.last_here = Some(cell);
+    }
+
+    #[cfg(test)]
     pub fn test_add(&mut self, cell: Cell, def: &'static RoomDef) {
         self.add(cell, def, 90);
     }
@@ -353,15 +363,18 @@ impl Scanner {
         let here = rooms::cell(at[0], at[2]);
         self.steps = self.steps.wrapping_add(1);
         let entered = std::mem::replace(&mut self.last_here, here) != here;
-        // The player's own cell first, then the rest in turn.
+        // The player's own cell first, then the rest, the nearest first.
         if let Some(cell) = here.filter(|&c| self.at(c).is_none()) {
             if entered || self.due(cell, RETRY_HERE) {
                 self.read(cell, block);
             }
         }
-        for _ in 0..36 {
-            self.next = (self.next + 1) % 36;
-            let cell = [self.next as i32 % 6, self.next as i32 / 6];
+        let mut order: [usize; 36] = std::array::from_fn(|i| i);
+        if let Some([x, z]) = here {
+            order.sort_unstable_by_key(|&i| (i as i32 % 6 - x).pow(2) + (i as i32 / 6 - z).pow(2));
+        }
+        for i in order {
+            let cell = [i as i32 % 6, i as i32 / 6];
             // One full read per step keeps this light on a phone.
             if self.at(cell).is_none() && Some(cell) != here && self.due(cell, RETRY_OTHER) && self.read(cell, block) {
                 break;
@@ -508,6 +521,27 @@ mod tests {
     }
 
     #[test]
+    fn the_nearest_unknown_cells_are_read_first() {
+        let read = std::cell::RefCell::new(Vec::new());
+        let block = |p: Pos| {
+            // The top of a full column read names the cell.
+            if p[1] == 140 {
+                read.borrow_mut().push(rooms::cell(f64::from(p[0]), f64::from(p[2])).unwrap());
+            }
+            Some("minecraft:stone".to_string())
+        };
+        let mut s = Scanner::default();
+        for _ in 0..4 {
+            s.step([f64::from(center(3)), 70.0, f64::from(center(3))], &block);
+        }
+        let read = read.borrow();
+        assert_eq!(read[0], [3, 3]);
+        // One each step after that: its neighbours.
+        assert_eq!(read.len(), 5);
+        assert!(read[1..].iter().all(|c| (c[0] - 3).abs() + (c[1] - 3).abs() == 1), "{read:?}");
+    }
+
+    #[test]
     fn the_last_room_stays_until_another_faces() {
         let mut s = Scanner::default();
         s.add([0, 0], room("Quiz"), 90);
@@ -524,6 +558,7 @@ mod tests {
         s.step([f64::from(center(0) + 16), 70.0, at(0)[2]], &block);
         assert_eq!(name(&s), Some("Quiz"));
         assert!(s.rooms[1].visited);
+        assert_eq!(s.here_room().map(|r| r.1.def.name), Some("Altar"));
         // A cell with no room, and off the grid.
         s.step(at(3), &block);
         s.step([50.0, 70.0, 50.0], &block);

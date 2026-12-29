@@ -95,7 +95,7 @@ pub struct World {
     /// until the mob is gone.
     starred: HashMap<u32, (EntityRef, [f64; 3])>,
     /// Star name tags of the last scan that no body was found for.
-    unmatched: Vec<[f64; 3]>,
+    unmatched: Vec<(u32, [f64; 3])>,
     /// The cells of the room being stood in.
     room: Vec<rooms::Cell>,
     scanned: Option<(rooms::Cell, u32)>,
@@ -369,7 +369,7 @@ impl World {
                 stands.push(entity);
             } else if stars && any_star(&name) {
                 // A mob not listed still counts for the map.
-                self.unmatched.extend(entity.position(host));
+                self.unmatched.extend(entity.position(host).map(|at| (id, at)));
             }
         }
         if stands.is_empty() {
@@ -396,7 +396,7 @@ impl World {
                 self.starred.insert(stand, (mob, std::array::from_fn(|i| max[i] - min[i])));
             }
         }
-        let lost = ids.into_iter().filter(|s| !self.starred.contains_key(&s.0)).filter_map(|s| s.1);
+        let lost = ids.into_iter().filter(|s| !self.starred.contains_key(&s.0)).filter_map(|(id, at)| Some((id, at?)));
         self.unmatched.extend(lost);
     }
 
@@ -427,9 +427,11 @@ impl World {
         }
     }
 
-    /// Where the starred mobs are, or only their name tags.
-    pub fn starred(&self, host: &dyn ClientHost) -> Vec<[f64; 3]> {
-        let mobs = self.starred.values().filter_map(|m| m.0.position(host));
+    /// The living starred mobs: the name tag's id and where the mob is, or
+    /// only the tag.
+    pub fn starred(&self, host: &dyn ClientHost) -> Vec<(u32, [f64; 3])> {
+        let alive = self.starred.iter().filter(|(_, m)| m.0.is_alive(host) != Some(false));
+        let mobs = alive.filter_map(|(&tag, m)| Some((tag, m.0.position(host)?)));
         mobs.chain(self.unmatched.iter().copied()).collect()
     }
 

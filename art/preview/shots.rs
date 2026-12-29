@@ -93,12 +93,12 @@ mod preview {
             for (wait, up) in [(0, 0), (50, 0), (54, u64::from(clear) * 5), (100, 0), (150, 0)] {
                 percent += up;
                 for (n, &c) in cells.iter().enumerate() {
-                    marks.update(&mut scan, &map::Facts { ticks: ticks + wait + n as u32, puzzles: &puzzles, blood_done: false, percent, here: Some(here), at: mid(c), secrets, mates: &[], starred: &[] });
+                    marks.update(&mut scan, &map::Facts { ticks: ticks + wait + n as u32, puzzles: &puzzles, blood_done: false, percent, here: Some(here), at: mid(c), secrets, mates: &[], starred: &[], completed: 0 });
                 }
             }
             ticks += 300;
         }
-        let mate = |x: f64, z: f64, class: &str, n: &str| map::Mate { at: Some([x, 70.0, z]), color: crate::leap::color(class), initial: n.into() };
+        let mate = |x: f64, z: f64, class: &str, n: &str| map::Mate { at: Some([x, 70.0, z]), color: crate::leap::color(class), initial: n.into(), ..Default::default() };
         let mates = [mate(-57.0, -153.0, "Mage", "S"), mate(-185.0, -60.0, "Archer", "A"), mate(-96.0, -82.0, "Tank", "N"), mate(-89.0, -185.0, "Healer", "K")];
         let here = &scan.rooms[index(&scan, [1, 1])];
         let title = format!("{} 2/{}", here.def.name, here.def.secrets);

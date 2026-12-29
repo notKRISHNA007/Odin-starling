@@ -379,7 +379,8 @@ impl State {
             chests: self.croesus.chests,
             room,
             alerts: &self.alerts,
-            room_box: self.ui.enabled("room"),
+            // The map's title has the count too.
+            room_box: self.ui.enabled("room") || self.map.is_some(),
             kuudra: &self.kuudra,
             tracker: &self.tracker.shown,
         };
@@ -454,7 +455,7 @@ impl State {
             Tab::Dungeon => {
                 let mut rows = widgets(&menu::DUNGEON);
                 rows.push(switch("Secrets on map", self.map_marks.secrets, Action::Map("map-secrets")));
-                rows.push(switch("Names on map", self.map_marks.names, Action::Map("map-names")));
+                rows.push(switch("Teammate letters", self.map_marks.names, Action::Map("map-names")));
                 rows.push(switch("Room clear alert", self.map_marks.clear_alert, Action::Map("room-clear")));
                 rows.push(button(format!("Map arrow: {}", self.map_marks.arrow.name()), Action::MapArrow));
                 rows.push(switch("Paul +10", self.dungeon.paul, Action::Paul));
@@ -1006,10 +1007,12 @@ impl State {
                 self.map_marks.pause();
             } else if clearing && !self.scan.rooms.is_empty() {
                 let own = self.own.as_ref().map_or("", |o| o.0.as_str());
-                let mates = self.map_marks.mates(host, &self.dungeon.team, own);
+                let mates = self.map_marks.mates(host, &self.dungeon.team, own, self.ticks);
                 let cell_room = |p: [f64; 3]| rooms::cell(p[0], p[2]).and_then(|c| self.scan.at(c));
                 let seen: Vec<Option<usize>> = mates.iter().map(|m| m.at.and_then(cell_room)).collect();
-                let starred: Vec<usize> = self.world.starred(host).into_iter().filter_map(cell_room).collect();
+                let stars = self.world.starred(host).into_iter();
+                let starred: Vec<map::Star> =
+                    stars.filter_map(|(id, at)| Some(map::Star { id, room: cell_room(at)?, at })).collect();
                 let facts = map::Facts {
                     ticks: self.ticks,
                     puzzles: &self.dungeon.puzzles,
@@ -1020,6 +1023,7 @@ impl State {
                     secrets: found,
                     mates: &seen,
                     starred: &starred,
+                    completed: self.dungeon.completed_rooms,
                 };
                 self.map_marks.update(&mut self.scan, &facts);
                 if self.ui.enabled("map") {
@@ -1040,8 +1044,12 @@ impl State {
 
     /// `/odin room`: what the mod knows about this room, for bug reports.
     fn describe_room(&self) -> Vec<Text> {
+        // The scanner stops in the boss fight: its last room is not this one.
+        if self.dungeon.in_boss {
+            return vec![prefixed("In the boss fight: no room here", "gray")];
+        }
         // In an unrecognised cell the last room is still held: report the cell.
-        let Some(room) = self.scan.room().filter(|_| self.scan.unknown.is_none()) else {
+        let Some((_, room)) = self.scan.here_room().filter(|_| self.scan.unknown.is_none()) else {
             let core = self.scan.unknown.map_or("-".into(), |c| c.to_string());
             return vec![prefixed(&format!("Room not recognised (signature {core})"), "red")];
         };
@@ -2580,8 +2588,10 @@ impl Hooks for OdinPort {
         if host.mod_screen() == Some(MOD_ID) && !s.termui.covering() {
             return;
         }
-        // The arrow turns with every frame, not only when the map is rebuilt.
+        // The arrow turns and the dots move with every frame, not only when
+        // the map is rebuilt.
         if let Some(map) = &mut s.map {
+            map.follow(|e| e.position_at(host, 1.0));
             let me = host.local_player().map(|p| p.entity());
             if let Some((at, turn)) = me.and_then(|e| Some((e.position_at(host, 1.0)?, e.rotation(host)?))) {
                 map.turn(at, turn[0]);
