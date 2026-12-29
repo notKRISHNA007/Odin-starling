@@ -624,7 +624,14 @@ impl Map {
             if could.is_empty() {
                 could.extend(mine);
             }
-            if rise.all_in_view && could.len() <= rooms {
+            // A room with mobs last seen alive, now too far off to tell, may be
+            // the one that rose. Then nobody gets it.
+            let unsure = |i: usize| {
+                let open = !self.known[i].cleared && !own_rule(scan.rooms[i].def.kind);
+                open && self.left(i) && !self.stars.values().any(|s| s.room == i && s.seen == facts.ticks)
+            };
+            let known = !rise.theirs.iter().copied().chain(rise.mine).any(unsure);
+            if known && rise.all_in_view && could.len() <= rooms {
                 for i in could {
                     let alone = mine == Some(i) && !rise.theirs.contains(&i);
                     if !alone || self.all_seen(&scan.rooms[i]) {

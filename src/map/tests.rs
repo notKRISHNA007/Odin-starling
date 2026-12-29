@@ -964,3 +964,20 @@ fn mobs_left_at_the_far_end_are_not_taken_for_dead_later() {
     }
     assert_eq!(marks(&map, &s)[0], WHITE);
 }
+
+#[test]
+fn a_rise_that_may_be_a_room_out_of_sight_marks_nobody() {
+    let rooms = [(normal(0), &[[0, 0]][..], true), (normal(1), &[[4, 4]], true)];
+    // You saw mobs in the first room and went on; a teammate is in each. Or you
+    // left just now, and an arrow of yours may still have hit.
+    for (mates, left) in [(vec![Some(0), Some(1)], None), (vec![Some(1)], Some(0))] {
+        let (mut s, mut map) = (scanner(&rooms), Map::default());
+        for ticks in [0, 20] {
+            map.update(&mut s, &facts(ticks, left, &mates, &[star(1, 0)]));
+        }
+        for (ticks, percent) in [(24, 10), (32, 15), (32 + SETTLE, 15)] {
+            map.update(&mut s, &Facts { percent, at: AWAY, ..facts(ticks, None, &mates, &[]) });
+        }
+        assert_eq!(marks(&map, &s), [None, None]);
+    }
+}

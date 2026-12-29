@@ -171,7 +171,10 @@ fn plain_name(name: &str) -> bool {
 /// The name tag of any starred mob.
 fn any_star(name: &str) -> bool {
     // Health ends in the heart, or in Hypixel's newer glyph for it.
-    name.contains('✯') && name.trim_end().ends_with(['❤', '\u{E010}'])
+    // A dead mob's tag stays a moment, with no health left.
+    let Some(health) = name.trim_end().strip_suffix(['❤', '\u{E010}']) else { return false };
+    let health = health.split_whitespace().next_back().unwrap_or_default();
+    name.contains('✯') && health != "0" && !health.starts_with("0/")
 }
 
 fn starred_name(name: &str) -> bool {
@@ -832,5 +835,15 @@ mod tests {
         world.island = Island::Hub;
         assert!(world.remove(1));
         assert!(world.saved.is_empty());
+    }
+
+    #[test]
+    fn a_dead_mobs_tag_is_no_star() {
+        for alive in ["✯ Zombie Commander 1.2M❤", "✯ Skeleton Master 10❤", "✯ Lurker 5,000/10,000\u{E010}", "✯ Fels 0.5M❤"] {
+            assert!(any_star(alive), "{alive}");
+        }
+        for not in ["✯ Zombie Commander 0❤", "✯ Lurker 0/10,000❤ ", "✯ Fels 0\u{E010}", "Zombie 100❤", "✯ Fels"] {
+            assert!(!any_star(not), "{not}");
+        }
     }
 }
