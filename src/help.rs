@@ -99,7 +99,7 @@ const HELP: &[(&str, &str)] = &[
     ("explosions", "Hides explosion particles in SkyBlock."),
     ("fire-overlay", "Hides the fire shown on screen when you burn."),
     ("own-name", "Shows your name as the text set with /odin name."),
-    ("profit", "Shows the profit of each Croesus chest."),
+    ("profit", "The profit of each Croesus chest and of a dungeon chest you open."),
     ("hide-hearts", "Hides Minecraft's hearts in SkyBlock."),
     ("hide-armor", "Hides Minecraft's armour bar in SkyBlock."),
     ("hide-food", "Hides the food bar in SkyBlock. Mount and air bar stay."),
@@ -107,7 +107,7 @@ const HELP: &[(&str, &str)] = &[
     // Solve tab, secrets, leaping and lag (lib.rs SOLVE)
     ("route", "Boxes from route packs; etherwarp ticks them off."),
     ("trapped", "Red box on trapped secret chests until Mimic dies."),
-    ("chime", "A sound when you click a secret."),
+    ("chime", "A sound when you click a secret, or kill a bat or pick up an item at one."),
     ("leap", "Class colours and names on the leap menu heads."),
     ("lag-lost", "Time the server has fallen behind, in boss timers."),
     ("plain-names", "Hides name tags of mobs without a star."),
