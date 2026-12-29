@@ -20,7 +20,7 @@ Current build: 0.9.9 (see "Check on the phone in 0.9.9" and "Fix in 0.9.8").
 - [ ] A chosen golden apple counts as done (0.9.9, needs testing)
 - [ ] Terminal practice ping: 0 to 500 ms (0.9.9, needs testing)
 - [ ] Profit of an opened dungeon reward chest (0.9.9, needs testing)
-- [ ] Kuudra boss box (0.9.9, needs testing)
+- [ ] Kuudra tracker box fills in from the start (0.9.9, needs testing)
 - [ ] Requeue after the run, and `/odin stop` before the run ends (0.9.9, needs testing)
 - [ ] Dragging HUD boxes to the edges (0.9.9, needs testing)
 

@@ -144,7 +144,7 @@ Other:
 
 Each switch hides or changes something in SkyBlock:
 
-- **Hide bar numbers**: hides health, mana and vitality numbers on the action bar. Defense stays.
+- **Hide bar numbers**: hides health, mana, defense and vitality numbers on the action bar.
 - **Hide beam particles**: hides all firework sparks in dungeons. Needs Mage beam on.
 - **Hide players**: hides other real players in SkyBlock, and their name tags. Use `/odin players` to see what it is doing.
 - **No front camera**: stops the camera switching to the front view.
