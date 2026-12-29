@@ -13,6 +13,7 @@ pub fn replace(line: &str, from: &str, to: &str) -> Option<String> {
     if from.is_empty() || to.is_empty() || !line.contains(from) {
         return None;
     }
+    let styled = to.contains('§');
     let (mut out, mut done, mut start) = (String::new(), 0, None);
     let mut chars = line.char_indices();
     loop {
@@ -29,6 +30,9 @@ pub fn replace(line: &str, from: &str, to: &str) -> Option<String> {
             if &line[s..end] == from {
                 out.push_str(&line[done..s]);
                 out.push_str(to);
+                if styled {
+                    out.push_str(&style_before(&line[..s]));
+                }
                 done = end;
             }
         }
@@ -41,6 +45,26 @@ pub fn replace(line: &str, from: &str, to: &str) -> Option<String> {
         }
     }
     (done > 0).then(|| out + &line[done..])
+}
+
+/// The codes in force after `head`: its last colour with the bold and other
+/// styles set since, or `§r` for none.
+fn style_before(head: &str) -> String {
+    let (mut colour, mut styles) = ('r', String::new());
+    for code in head.split('§').skip(1).filter_map(|part| part.chars().next()) {
+        match code.to_ascii_lowercase() {
+            c @ ('0'..='9' | 'a'..='f' | 'r') => {
+                colour = c;
+                styles.clear();
+            }
+            c @ 'k'..='o' => {
+                styles.push('§');
+                styles.push(c);
+            }
+            _ => {}
+        }
+    }
+    format!("§{colour}{styles}")
 }
 
 /// Runs `edit` over every literal part of `text`.
@@ -60,9 +84,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_coloured_name_does_not_colour_the_rest() {
+        let go = |line, to| replace(line, "Kris", to).unwrap();
+        assert_eq!(go("§bKris hi", "§6Boss"), "§b§6Boss§b hi");
+        assert_eq!(go("Kris hi", "§6Boss"), "§6Boss§r hi");
+        assert_eq!(go("§c§lx §b§l§nKris hi", "§6Boss"), "§c§lx §b§l§n§6Boss§b§l§n hi");
+        assert_eq!(go("§b§r§lKris hi", "§6Boss"), "§b§r§l§6Boss§r§l hi");
+        assert_eq!(go("§bKris hi", "§lBoss"), "§b§lBoss§b hi");
+        // A name without a colour leaves the line's own.
+        assert_eq!(go("§bKris hi", "Boss"), "§bBoss hi");
+    }
+
+    #[test]
     fn replaces_whole_words_only() {
         let go = |line| replace(line, "Kris", "§6Boss§r");
-        assert_eq!(go("§b[MVP] §aKris§f: hi Kris").as_deref(), Some("§b[MVP] §a§6Boss§r§f: hi §6Boss§r"));
+        assert_eq!(go("§b[MVP] §aKris§f: hi Kris").as_deref(), Some("§b[MVP] §a§6Boss§r§a§f: hi §6Boss§r§f"));
         assert_eq!(go("Krisna Kris_ xKris"), None);
         assert_eq!(go("nobody"), None);
         assert_eq!(replace("Kris", "", "x"), None);

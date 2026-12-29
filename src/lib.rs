@@ -1485,8 +1485,7 @@ impl State {
                 self.secret(command.trim_start_matches("secret").trim())
             }
             "stop" => {
-                let stopped = actions::Actions::stop(&mut self.announce.outbox);
-                let text = if stopped { "Requeue cancelled" } else { "No requeue is waiting" };
+                let text = self.actions.typed_stop(&mut self.announce.outbox);
                 vec![prefixed(text, "green")]
             }
             command if command == "coords" || command.starts_with("coords ") => {

@@ -53,6 +53,15 @@ impl Stats {
         take(&mut self.overflow, overflow, single(OVERFLOW), now);
         take(&mut self.defense, defense, single(DEFENSE), now);
         take(&mut self.vitality, vitality, pair(VITALITY), now);
+        // Secrets, skill XP and ability text take the place of defense, so the last
+        // value holds. A bar with only the numbers means there is none.
+        if self.defense.is_some()
+            && single(DEFENSE).is_none()
+            && pair(HEALTH).is_some()
+            && !crate::actionbar::strip(&line).is_empty()
+        {
+            self.seen[3] = Some(now);
+        }
         // The bar leaves overflow out once it is used up.
         if self.mana.is_some() && pair(MANA).is_some() && single(OVERFLOW).is_none() {
             self.overflow = None;
@@ -287,6 +296,25 @@ mod tests {
         s.read("§c1,000/1,351❤     §b-50 Mana (§6Instant Transmission§b)", now);
         assert_eq!(s.health, Some((1000, 1351)));
         assert_eq!(s.mana, Some((481, 481)));
+    }
+
+    #[test]
+    fn defense_holds_while_other_text_takes_its_place() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        for other in ["3/7 Secrets", "+10 Farming (1,000/2,000)", "-50 Mana (Instant Transmission)"] {
+            let mut s = Stats::default();
+            s.read("§c2,000/2,000❤  §a150§a❈ Defense  §b300/300✎ Mana", at(0));
+            for i in 1..=10 {
+                s.read(&format!("§c2,000/2,000❤  §7{other}  §b300/300✎ Mana"), at(i));
+            }
+            assert_eq!((s.defense, s.effective_health()), (Some(150), Some(5000)), "{other}");
+            // Health, mana and vitality alone: the defense is gone.
+            for i in 11..=16 {
+                s.read("§c2,000/2,000❤  §412.5/100♨  §b300/300✎ Mana", at(i));
+            }
+            assert_eq!(s.defense, None, "{other}");
+        }
     }
 
     #[test]

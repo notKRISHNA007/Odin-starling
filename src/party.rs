@@ -88,7 +88,7 @@ impl Party {
     }
 
     pub fn class_taken(&self, class: &str) -> bool {
-        self.classes.iter().any(|c| c.1 == class)
+        self.classes.iter().any(|c| c.1 == class && self.members.contains(&c.0))
     }
 
     pub fn set_class(&mut self, name: &str, class: &str) {
@@ -207,14 +207,20 @@ impl Party {
             }
             return;
         }
-        // Odin also takes this to mean that the player leads; a member may see it.
+        // A member may see this too, so it shows who leads only when nobody else
+        // is known: the player listed a party while alone.
         if line == "Party Finder > Your party has been queued in the dungeon finder!" {
             self.add(own);
+            if self.leader.is_none() && !own.is_empty() && self.members.iter().all(|m| m == own) {
+                self.leader = Some(own.into());
+            }
             return;
         }
-        // "/p list" starts over, so that names long gone are dropped.
+        // "/p list" starts over, so that names long gone are dropped. Classes only
+        // come from join lines, so they are kept for whoever is listed again.
         if line.strip_prefix("Party Members (").and_then(|l| l.strip_suffix(')')).is_some() {
-            self.clear();
+            self.members.clear();
+            self.leader = None;
             return;
         }
         let listed = ["Party Leader: ", "Party Moderators: ", "Party Members: "]
@@ -249,6 +255,10 @@ impl Party {
         let Some((name, class, level)) = parsed else { return };
         let Some(name) = who(name).and_then(Name::new) else { return };
         let new = !self.members.iter().any(|m| m == name.as_str());
+        // A class kept from before they left unseen is not theirs any more.
+        if new {
+            self.classes.retain(|c| c.0 != name.as_str());
+        }
         self.add(name.as_str());
         change.join = Some(Join { name, class, level, new });
     }
@@ -292,8 +302,29 @@ mod tests {
         let p = party(&["[MVP+] Me invited [VIP] Alex to the party! They have 60 seconds to accept."]);
         assert!(p.leads("Me"));
         assert_eq!(p.members, ["Me"]);
-        // Queueing alone does not show who leads.
-        assert_eq!(party(&["Party Finder > Your party has been queued in the dungeon finder!"]).leader, None);
+        // Listed while alone: the player leads.
+        let queued = "Party Finder > Your party has been queued in the dungeon finder!";
+        assert!(party(&[queued]).leads("Me"));
+        // With someone else known and no leader, it stays unknown.
+        assert_eq!(party(&["Al joined the party.", queued]).leader, None);
+        assert_eq!(party(&["You have joined Boss's party!", queued]).leader.as_deref(), Some("Boss"));
+    }
+
+    #[test]
+    fn the_member_list_keeps_known_classes() {
+        let mut p = party(&["Party Finder > Al joined the dungeon group! (Mage Level 30)"]);
+        p.set_class("Al", "Mage");
+        for line in ["Party Members (2)", "Party Leader: Me ●", "Party Members: Al ●"] {
+            p.chat(line, "Me");
+        }
+        assert!(p.class_taken("Mage"));
+        // Not listed: not counted, nor against them when they come back.
+        for line in ["Party Members (1)", "Party Leader: Me ●"] {
+            p.chat(line, "Me");
+        }
+        assert!(!p.class_taken("Mage"));
+        p.chat("Party Finder > Al joined the dungeon group! (Mage Level 30)", "Me");
+        assert!(!p.class_taken("Mage"));
     }
 
     #[test]
