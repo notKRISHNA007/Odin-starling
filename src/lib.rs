@@ -1758,7 +1758,7 @@ fn stack_info(host: &dyn ClientHost, stack: &ItemStack) -> terminals::Stack {
         .custom_name(host)
         .ok()
         .flatten()
-        .map_or_else(|| id.replace('_', " "), |t| text::strip_codes(&text::raw(&t)));
+        .map_or_else(|| terminals::item_name(&id), |t| text::strip_codes(&text::raw(&t)));
     let glint = stack.components().is_some_and(|c| {
         let nbt = c.as_nbt();
         ["minecraft:enchantments", "minecraft:enchantment_glint_override"]
@@ -1932,7 +1932,8 @@ impl Hooks for OdinPort {
             s.sim.close();
             s.mounted.clear();
         }
-        s.sim.tick();
+        let shown = s.open_in == 0;
+        s.dirty |= s.sim.tick(shown);
         let entity = host.local_player().map(|p| p.entity());
         self.players.set_own(entity.map(|e| e.id()));
         if entity.map(|e| e.id()) != s.own.as_ref().map(|o| o.1) {

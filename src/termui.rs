@@ -230,7 +230,7 @@ impl State {
         self.termui.want = Some(Want { menu, rects: rects.collect() });
         self.termui.kind = Some(kind.clone());
         if !self.termui.judged {
-            self.term_judge();
+            self.term_judge(Instant::now());
         }
     }
 
@@ -345,7 +345,8 @@ impl State {
             let marks = terminals::solve(kind, &read.slots, goal);
             read.marks = Some((kind.clone(), *goal, marks));
         }
-        for (slot, color, label) in read.marks.iter().flat_map(|m| &m.2) {
+        let guard = &self.termui.guard;
+        for (slot, color, label) in read.marks.iter().flat_map(|m| &m.2).filter(|m| !guard.chosen(m.0)) {
             let Some(Some([x, y, w, h])) = boxes.get(*slot).copied() else { continue };
             draw.fill([x, y, w, h], *color);
             if let Some(label) = label {
@@ -360,9 +361,9 @@ impl State {
         self.termui.judged &= !changed;
     }
 
-    fn term_judge(&mut self) {
+    fn term_judge(&mut self, now: Instant) {
         let Some(kind) = &self.termui.kind else { return };
-        let bits = self.termui.guard.wrong(kind, &mut self.solvers.rubix, Instant::now());
+        let bits = self.termui.guard.wrong(kind, &mut self.solvers.rubix, now);
         self.termui.wrong.store(bits, Ordering::Relaxed);
         self.termui.judged = true;
     }
@@ -381,14 +382,23 @@ impl State {
         self.term_read(host, menu, &title, &kind);
         let (now, right) = (Instant::now(), button == 1);
         if self.termui.guard.allows(&kind, &mut self.solvers.rubix, slot, right, now) {
-            self.termui.guard.clicked(slot, right, now);
-            self.termui.pass.set(Some(slot), now);
-            self.term_judge();
+            self.term_allowed(slot, right, now);
             return false;
         }
         self.termui.blocked += 1;
         self.termui.eat = Some(button);
         true
+    }
+
+    /// A press that goes on to the slot. The widgets over the slots are
+    /// asked about this same press after us, so they are judged as before it:
+    /// counting the click first would let the slot's own widget take it.
+    fn term_allowed(&mut self, slot: usize, right: bool, now: Instant) {
+        self.term_judge(now);
+        self.termui.guard.clicked(slot, right, now);
+        self.termui.pass.set(Some(slot), now);
+        // The next frame judges with the click counted.
+        self.termui.judged = false;
     }
 
     /// A click's packet with the pointer on terminal slot `under`, the button
@@ -405,7 +415,7 @@ impl State {
         // Which way a Rubix pane turns depends on the button: the server says.
         if kind != terminals::Kind::Rubix {
             self.termui.guard.clicked(slot, false, now);
-            self.term_judge();
+            self.term_judge(now);
         }
         false
     }
@@ -723,6 +733,15 @@ mod tests {
         assert!(!s.term_verdict(Some(12), now) && s.term_verdict(Some(12), now));
         assert_eq!(s.termui.blocked, 3);
         assert!(!s.term_verdict(Some(11), now));
+    }
+
+    #[test]
+    fn an_allowed_press_is_not_taken_by_its_own_widget() {
+        let (mut s, now) = (panes(), Instant::now() + Duration::from_secs(1));
+        s.term_allowed(11, false, now);
+        let bits = s.termui.wrong.load(Ordering::Relaxed);
+        assert!(bits >> 11 & 1 == 0 && bits >> 12 & 1 == 1);
+        assert!(!s.termui.judged && s.termui.guard.waiting(11));
     }
 
     #[test]
