@@ -3,8 +3,26 @@
 Rule: finish a phase, test it on the phone, fix bugs, then start the next one.
 Features in later phases still need their Sunrise hooks checked, so the order may change.
 
-Current build: 0.9.8 (see "Check on the phone in 0.9.8" and "Fix in 0.9.8").
+Current build: 0.9.9 (see "Check on the phone in 0.9.9" and "Fix in 0.9.8").
 0.9.7 was tested on a phone on 28 December 2026. The lists below are for checking single features.
+
+## Check on the phone in 0.9.9
+- [ ] Map checks: one room alone, a big room, a check after a leap, and a teammate's room (0.9.9, needs testing)
+- [ ] Map dots and letters: teammates' dots move smoothly, and one out of view stays faded for 15 seconds (0.9.9, needs testing)
+- [ ] A second run on the same server starts clean: score, timers and marks are gone (0.9.9, needs testing)
+- [ ] Bat and item secrets: the waypoint next to them goes, with the chime (0.9.9, needs testing)
+- [ ] Hide mob names works (0.9.9, needs testing)
+- [ ] Etherwarp in front view, and at signs and pressure plates (0.9.9, needs testing)
+- [ ] Livid is found from the start, from the wool (0.9.9, needs testing)
+- [ ] Sharp Shooter: the marks go when you step on the plate again (0.9.9, needs testing)
+- [ ] Arrow Align: the numbers count down with each tap (0.9.9, needs testing)
+- [ ] Wrong-click blocking on the normal window: a wrong press is blocked and a right one passes (0.9.9, needs testing)
+- [ ] A chosen golden apple counts as done (0.9.9, needs testing)
+- [ ] Terminal practice ping: 0 to 500 ms (0.9.9, needs testing)
+- [ ] Profit of an opened dungeon reward chest (0.9.9, needs testing)
+- [ ] Kuudra boss box (0.9.9, needs testing)
+- [ ] Requeue after the run, and `/odin stop` before the run ends (0.9.9, needs testing)
+- [ ] Dragging HUD boxes to the edges (0.9.9, needs testing)
 
 ## Check on the phone in 0.9.8
 - [ ] Water Board: a whole run, a failed run ("WATER OFF", then a new plan), and a sneaking tap ("STOP SNEAKING") (0.9.8, needs testing)
@@ -84,7 +102,7 @@ room, type `/odin room` and send the reply.
 - [ ] More tab: each switch does what it says, and nothing changes while all are off
 - [ ] Hide bar numbers: health, mana and defense go; secrets and skill XP stay; our boxes still update
 - [ ] Croesus profit: with `odin_prices.json` saved, the two best chests are highlighted
-- [ ] Sharp Shooter: marks stay while shooting, go on completion and after stepping off
+- [ ] Sharp Shooter: marks stay while shooting, go on completion and when you step on the plate again
 - [x] It compiles in Starling and the game starts (0.9.0)
 - [ ] Spring Boots: a red box shows where you land while charging, and goes after the jump (0.9.3)
 - [ ] TPS: close to 20.0 next to FPS, and back again after changing server (0.9.3)

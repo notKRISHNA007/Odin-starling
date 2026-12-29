@@ -15,11 +15,11 @@ Type `/odin players`. It says whether Hide players is on, the distance it uses, 
 
 ## The solver shows nothing
 
-Stand in that room and type `/odin room`. It tells you what the mod knows about the room and where you face in it. Send that reply with a short note about what you were doing.
+Stand in that room and type `/odin room`. It tells you what the mod knows about the room and where you face in it. Send that reply with a short note about what you were doing. If a solver shows nothing for 3 seconds, the mod says "layout not recognised" once.
 
 ## Map checks are missing
 
-The mod works out the map checks (white, green and red) itself, because a mod cannot read the real map picture. One may be missing. In a big room, you must have walked through it first.
+The mod works out the map checks (white, green and red) itself, because a mod cannot read the real map picture. One may be missing. A missed check comes when you walk back to that room. In a big room, you must have seen all of it first.
 
 ## Ban risk
 
@@ -28,7 +28,7 @@ Hypixel's [Allowed Modifications](https://support.hypixel.net/hc/en-us/articles/
 Use Odin Port at your own risk. Read Hypixel's page and decide for yourself what to turn on.
 
 - **Low-risk mode** (World tab) turns off the features most likely to break those rules. It lowers the risk, but it does not remove it.
-- **Wrong-click blocking** (the four "Block wrong" switches on the Solve tab) and **Terminal look: Custom** change your clicks. Hypixel does not say that they are allowed. Low-risk mode turns them off.
+- **Wrong-click blocking** (the four Block switches on the Solve tab: Block wrong terms, Block wrong Align, Block wrong Simon and Block extra starts) and **Terminal look: Custom** change your clicks. Hypixel does not say that they are allowed. Low-risk mode turns them off.
 - **Party actions** and the other Party tab switches are the riskiest part. They send chat and commands for you, so they start off.
 
 ## Chest prices

@@ -24,46 +24,46 @@ The boxes on your screen. Turn a box on to show it, and move boxes with `/odin h
 - **Quiver**: which arrow you use and how many are left.
 - **Spring boots**: Spring Boots jump height in blocks, worked out from sounds.
 - **Splits**: run splits and times, with the current split in yellow.
-- **Alerts**: short alerts, such as Mimic killed!, for a few seconds.
+- **Alerts**: short alerts, such as Mimic killed!, for a few seconds. Score, chest limit, Ragnarock, saves and keys alerts also play a sound.
 - **Warp cooldown**: countdown after a party member enters a dungeon.
 - **Gyro cooldown**: seconds until your Gyrokinetic Wand is ready again.
 
 **Style** (same tab):
 
 - **Stat bars**: thin bars under health and mana.
-- **Color**: the accent colour of the boxes (Blue, Green, Purple and the others in the menu).
+- **Colour**: the accent colour of the boxes (Blue, Green, Purple and the others in the menu).
 - **Backdrop**: None, Soft or Solid behind the boxes.
 - **Text size**: S, M or L.
 
 ## Dungeon
 
-- **Score**: dungeon score with room secrets, crypts, deaths and bats.
+- **Score**: dungeon score with secrets found and needed, crypts, deaths and bats. Crypts are red, yellow or green as the count rises.
 - **Room secrets**: secrets found in your current room, such as 2/4.
 - **Puzzles**: puzzle names with done or failed marks, and unknown ones.
 - **Blessings**: your dungeon blessings and their levels, such as Power 19.
 - **Team**: teammates with their class and level, or dead.
 - **Mask timers**: Spirit, Bonzo and Phoenix save timers and cooldowns.
 - **Boss timers**: boss timers such as Goldor, the storm and Fire Freeze.
-- **Dungeon map**: rooms, doors and teammates. A white check means cleared, a green one that all secrets are found too, a red cross a failed puzzle.
+- **Dungeon map**: rooms, doors and teammates. A white check means cleared, a green one that all secrets are found too, a red cross a failed puzzle. A black `?` marks a room you have not seen. The entrance has no check.
 - **Breaker charges**: Dungeon Breaker charges left, hidden when full.
 - **Chests**: unclaimed chests from the tab list, in dungeon or hub.
 - **Secrets on map**: shows on the map how many secrets you found in a room.
-- **Names on map**: puts a teammate's first letter by their dot on the map.
+- **Teammate letters**: puts a teammate's first letter by their dot on the map, two letters if two names start alike.
 - **Room clear alert**: shows "Room Cleared!" or "Room Complete!" for the room you are in. Off by default. New in 0.9.7.
 - **Map arrow**: your marker on the map. The button shows the current arrow: Mint, White, Chevron or Beam.
 - **Paul +10**: adds Mayor Paul's +10 to the dungeon score.
-- **Terminal sim**: opens the terminal practice screen (see `/odin sim` in [commands.md](commands.md)).
+- **Terminal sim**: opens the terminal practice screen (see `/odin sim` in [commands.md](commands.md)). Its practice ping goes from 0 to 500 ms.
 
 ## World
 
-- **Low-risk mode**: turns off the features most likely to break Hypixel's rules, and gives them back when you turn it off again. It lowers the risk but does not remove it. Hypixel does not say that the features it turns off are allowed. See [the FAQ](faq.md#ban-risk).
+- **Low-risk mode**: turns off the features most likely to break Hypixel's rules, and gives them back when you turn it off again. Turning a risky switch on by hand ends the mode. It lowers the risk but does not remove it. Hypixel does not say that the features it turns off are allowed. See [the FAQ](faq.md#ban-risk).
 - **Marker style**: a button. Markers are drawn as Corners, Box (full box edges) or Fill (filled faces).
 - **Marker colours**: a button. Soft, Classic or White.
-- **Starred mobs**: boxes starred dungeon mobs outside the boss fight.
+- **Starred mobs**: boxes starred dungeon mobs outside the boss fight. The boxes do not fade, and a dead mob has no box.
 - **Doors and keys**: outlines doors in your room and dropped keys.
 - **All doors**: outlines every loaded door, not just your room's.
 - **Secret clicks**: outlines secret chests, levers and skulls you click.
-- **Etherwarp**: previews your Etherwarp landing spot, green or red.
+- **Etherwarp**: previews your Etherwarp landing spot, green or red. Signs, banners, pressure plates and tripwire hooks stop it.
 - **Party points**: shows party members' waypoints for 60 seconds.
 - **Terracotta**: shows a countdown on a flower pot until terracotta returns.
 - **Mimic alert**: alerts when a Mimic is killed.
@@ -102,12 +102,12 @@ Floor 7:
 - **Shooter aim spots**: where to aim at Sharp Shooter to hit two targets.
 - **Unfinished terminals**: boxes on F7 terminals, devices and levers not done.
 - **Terminal look: Custom** (or **Overlay**): F7 terminals as big squares, drawn by the mod. One tap sends at most one click, and in Rubix only forward taps count. Escape (back) closes the terminal. Off by default. New in 0.9.7.
-- **Block wrong terminal clicks**: drops wrong terminal taps and too-early last ones, by finger and with the MOUSE button too. Off by default. Working since 0.9.7. With the MOUSE button, the game does not say which button was pressed, so in Rubix only panes that are already right are blocked. A blocked tap may leave the pane on your pointer until the server next updates the window.
-- **Block wrong Arrow Align clicks**: drops a click on an arrow that is already right. Sneak to click anyway.
-- **Block wrong Simon Says clicks**: drops a press on the wrong button. Sneak to press anyway.
-- **Block wrong on start**: drops start button presses past the limit in round one. Sneak to press anyway.
+- **Block wrong terms**: drops wrong terminal taps and too-early last ones, by finger and with the MOUSE button too. Off by default. Working since 0.9.7. With the MOUSE button, the game does not say which button was pressed, so in Rubix only panes that are already right are blocked. A blocked tap may leave the pane on your pointer until the server next updates the window.
+- **Block wrong Align**: drops a click on an arrow that is already right. Sneak to click anyway.
+- **Block wrong Simon**: drops a press on the wrong button. Sneak to press anyway.
+- **Block extra starts**: drops start button presses past the limit in round one. Sneak to press anyway.
 - **Terminal size**: a stepper for the size of the custom terminal squares (S, M or L).
-- **Max start clicks**: a stepper, shown when **Block wrong on start** is on.
+- **Max start clicks**: a stepper, shown when **Block extra starts** is on.
 
 Other bosses:
 
@@ -120,7 +120,7 @@ Secrets:
 - **Secret waypoints**: shows your saved secret spots in each dungeon room.
 - **Route points**: boxes from route packs; etherwarp ticks them off.
 - **Trapped chests**: red box on trapped secret chests until the Mimic dies.
-- **Secret chime**: a sound when you click a secret.
+- **Secret chime**: a sound when you click a secret, or kill a bat or pick up an item at one.
 
 Other:
 
@@ -144,15 +144,15 @@ Other:
 
 Each switch hides or changes something in SkyBlock:
 
-- **Hide bar numbers**: hides health, mana and defense numbers on the action bar.
+- **Hide bar numbers**: hides health, mana and vitality numbers on the action bar. Defense stays.
 - **Hide beam particles**: hides all firework sparks in dungeons. Needs Mage beam on.
-- **Hide players**: hides other real players in SkyBlock. Use `/odin players` to see what it is doing.
+- **Hide players**: hides other real players in SkyBlock, and their name tags. Use `/odin players` to see what it is doing.
 - **No front camera**: stops the camera switching to the front view.
 - **Hide dying mobs**: hides mobs in SkyBlock as soon as they start to die.
 - **Hide explosions**: hides explosion particles in SkyBlock.
 - **Hide fire overlay**: hides the fire shown on screen when you burn.
 - **Custom own name**: shows your name as the text set with `/odin name`. It reads "Name: /odin name" until you set one.
-- **Croesus profit**: shows the profit of each Croesus chest.
+- **Croesus profit**: shows the profit of each Croesus chest and of a dungeon chest you open.
 - **Hide hearts**: hides Minecraft's hearts in SkyBlock.
 - **Hide armor bar**: hides Minecraft's armour bar in SkyBlock.
 - **Hide food bar**: hides the food bar in SkyBlock. Mount and air bar stay.
@@ -248,11 +248,11 @@ Actions:
 
 Requeue:
 
-- **Requeue dungeons**: starts a new dungeon after a run.
+- **Requeue dungeons**: starts a new dungeon after a run. Only one requeue per run.
 - **Requeue Kuudra**: starts a new Kuudra after a run.
 - **Stop if one leaves**: no requeue if someone leaves.
 - **Extra stats**: asks for extra stats after a dungeon.
-- **Requeue delay**: a stepper for the wait before a requeue. `/odin stop` cancels a requeue that is waiting.
+- **Requeue delay**: a stepper for the wait before a requeue. `/odin stop` cancels a requeue that is waiting, and also works before the run ends.
 
 Auto kick:
 

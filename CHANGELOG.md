@@ -2,6 +2,54 @@
 
 Newest first.
 
+## 0.9.9
+
+Fixes:
+
+- Minimap checks follow each starred mob. A room no longer gets a check while its mobs are still alive, and a missed one comes when you walk back to it.
+- Minimap: two rooms cleared close together both count, and a big room waits until you have seen all of it.
+- Minimap: the entrance has no check. The question mark is black, like on the game's map.
+- Runs: a new run on the same server starts clean. The score, timers and marks of the last run are gone.
+- Secrets: killing a bat or picking up an item takes the waypoint next to it, with the chime. A waypoint you have just added stays.
+- Markers: no box on a dead mob, and starred boxes do not fade. Hide mob names works, and a locked chest tried again chimes.
+- `/odin way remove` only removes a waypoint on this island.
+- Etherwarp helper: works in the front view. Signs and pressure plates stop it.
+- Hide players: no floating name tags, and newcomers are hidden at once.
+- Water Board: no "WATER OFF" while there are pulls left, and it waits 12 seconds before it takes over a board. Water let in while you were away is handled.
+- Creeper Beams done in the tab list goes away.
+- Livid is found from the wool at any moment. Dragon boxes stay while the dragon lives, and two at once are both named.
+- The gate stays "open" when it is blown early.
+- Sharp Shooter marks go when you step on the plate again.
+- Arrow Align numbers count down with your taps at once.
+- Terminals: with blocking on, a right press on the normal window is no longer taken by the cover. Quick double taps on Rubix work. A chosen golden apple counts as done. Items without a name go by their English name.
+- Melody keeps its row. The practice clock starts when the screen is up, and "Again" sits in the bottom row.
+- Party: one requeue per run. A floor command replaces a waiting requeue. Only a kick for a low level is remembered, and classes survive `/p list`. Downtime asked for in a run left early is forgotten.
+- HUD editor: a dragged box keeps its own width and side. Undo skips presses that changed nothing.
+- A failed save is tried again, and a damaged file never replaces the backup.
+- A coloured own name no longer colours the rest of the line.
+- Kuudra tracker box fills in the first session.
+
+New:
+
+- Minimap: the title under the map shows found and all secrets, and turns green when all are found.
+- Minimap: two letters when two teammates' names start alike.
+- Terminals: NEW practice ping (0 to 500 ms).
+- Profit: the profit of a dungeon reward chest you open. More drops and shards have prices.
+- `/odin stop` also works before the run ends.
+
+Changed:
+
+- Minimap: teammates' dots move smoothly, and one out of view stays faded for 15 seconds. Secret counts are larger and lie under the dots. The nearest rooms are read first. The line in the score box is dropped while the map is on.
+- Score box: shows secrets found and needed, and crypts in red, yellow or green.
+- Alerts for score, chest limit, Ragnarock, saves and keys also play a sound.
+- The 270 mark says its time too.
+- `/odin secret remove` says what it removed.
+- Far waypoint names grow.
+- Hide bar numbers also hides vitality. Defense stays while other text is on the bar.
+- HUD editor: "-" then "+" is the same size. Page arrows dim at the ends.
+- Puzzles: a solver that shows nothing for 3 seconds says "layout not recognised" once.
+- Boss: F7 also saves Necron and Total times.
+
 ## 0.9.8
 
 Fixes:

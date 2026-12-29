@@ -11,11 +11,11 @@ Every command starts with `/odin`. Type it in chat. If the words do not match a 
 | `/odin way` | Opens the Points tab. |
 | `/odin way here` | Saves your spot as a waypoint on this island. |
 | `/odin way list` | Lists the saved waypoints on this island. |
-| `/odin way remove <n>` | Removes waypoint number `n`. |
+| `/odin way remove <n>` | Removes waypoint number `n`. Only waypoints on this island can be removed. |
 | `/odin way <x> <y> <z>` | Saves a waypoint at those whole numbers. |
 | `/odin way toggle <name>` | Turns a World tab switch on or off: `party`, `mobs`, `secrets`, `doors`, `all-doors`, `ether`, `terracotta`, `mimic` or `spring-box`. |
 | `/odin secret add [label]` | Adds a secret point to the room you are in. It goes on the block you clicked, or where you stand. |
-| `/odin secret remove` | Removes the nearest point in the room. |
+| `/odin secret remove` | Removes the nearest point in the room, and says what it removed. |
 | `/odin secret clear` | Clears every point in the room you are in. |
 | `/odin secret clear all` | Clears every point in every room, including your own. |
 | `/odin secret import [file name]` | Loads Odin waypoint packs from the folder that holds `odin_port.txt`. With a file name, loads only that file. Without one, loads every `.json` file with "waypoint" in its name. |
@@ -26,7 +26,7 @@ Every command starts with `/odin`. Type it in chat. If the words do not match a 
 | `/odin name off` | Shows your own name as it is. |
 | `/odin players` | Says whether Hide players is on, its distance, and how many players it sees. |
 | `/odin coords [text]` | Sends your coordinates to party chat, with your note if you add one. Works in SkyBlock only. |
-| `/odin stop` | Cancels a requeue that is waiting. |
+| `/odin stop` | Cancels a requeue that is waiting. Before the run ends, it stops the requeue for that run. |
 | `/odin pb` | Shows your best times. |
 | `/odin paul` | Turns Mayor Paul's +10 on or off in the dungeon score. |
 | `/odin where` | Shows whether you are in SkyBlock, your island, zone, floor and lobby, and the sidebar. Useful for bug reports. |
