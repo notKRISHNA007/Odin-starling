@@ -119,10 +119,10 @@ const SOLVE: [(&str, &str); 40] = [
     ("aim", "Shooter aim spots"),
     ("inactive", "Unfinished terminals"),
     ("term-gui", "Terminal look: Custom"),
-    ("block-terms", "Block wrong terminal clicks"),
-    ("block-align", "Block wrong Arrow Align clicks"),
-    ("block-simon", "Block wrong Simon Says clicks"),
-    ("block-start", "Block wrong on start"),
+    ("block-terms", "Block wrong terms"),
+    ("block-align", "Block wrong Align"),
+    ("block-simon", "Block wrong Simon"),
+    ("block-start", "Block extra starts"),
 ];
 /// What low-risk mode switches off: the features most likely to break
 /// Hypixel's rules.
@@ -441,7 +441,7 @@ impl State {
                 let mut rows = widgets(&menu::HUD);
                 rows.push(Row { label: "Style".into(), heading: true, ..Row::default() });
                 rows.push(switch("Stat bars", style.bars, Action::Bars));
-                rows.push(button(format!("Color: {}", ui::ACCENTS[style.accent].0), Action::Accent));
+                rows.push(button(format!("Colour: {}", ui::ACCENTS[style.accent].0), Action::Accent));
                 rows.push(button(format!("Backdrop: {}", ui::BACKDROPS[style.backdrop].0), Action::Backdrop));
                 rows.push(stepper(
                     "Text size",

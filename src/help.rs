@@ -2,7 +2,7 @@
 //! says in plain words what the player sees when the switch is on. Names are
 //! the same as the switch tables in `menu.rs`, `lib.rs` and `extras.rs`.
 
-/// Switch name and its help line, at most 60 characters each.
+/// Switch name and its help line, at most 80 characters each, with a period at the end.
 const HELP: &[(&str, &str)] = &[
     // HUD widgets (menu.rs HUD)
     ("area", "The island or area you are in, such as Hub."),
@@ -81,19 +81,19 @@ const HELP: &[(&str, &str)] = &[
     ("tictactoe", "Boxes the best square. Join early, ideally move one."),
     ("icepath", "Draws where to hit the silverfish, and which way."),
     ("water-opt", "Water Board uses the quicker, harder lever times."),
-    ("ice-opt", "Ice Fill shows the optimized, harder paths."),
+    ("ice-opt", "Ice Fill shows the optimised, harder paths."),
     ("quiz-timer", "Counts down to Oruo's next question. Uses Boss timers."),
     ("aim", "Where to aim at Sharp Shooter to hit two targets."),
     ("inactive", "Boxes on F7 terminals, devices and levers not done."),
     ("term-gui", "F7 terminals as big squares. A wrong square does nothing, by touch too."),
     ("block-terms", "Drops wrong terminal taps and too-early last ones, by finger and MOUSE too."),
-    ("block-align", "Drops a click on an arrow that is already right. Sneak to click anyway."),
+    ("block-align", "Arrow Align: drops clicks on arrows already right. Sneak to click anyway."),
     ("block-simon", "Drops a press on the wrong Simon Says button. Sneak to press anyway."),
-    ("block-start", "Drops start button presses past the limit in round one. Sneak to press anyway."),
+    ("block-start", "Simon Says: drops start presses past the limit in round one. Sneak to press."),
     // More tab switches (extras.rs SWITCHES)
-    ("bar-numbers", "Hides health, mana and defense numbers on the action bar."),
+    ("bar-numbers", "Hides health, mana, defense and vitality numbers on the action bar."),
     ("beam-particles", "Hides all firework sparks in dungeons. Needs Mage beam on."),
-    ("hide-players", "Hides other real players in SkyBlock, at any distance unless you pick a range. /odin players says what it is doing."),
+    ("hide-players", "Hides other real players in SkyBlock. See /odin players."),
     ("no-front-cam", "Stops the camera switching to the front view."),
     ("death-anim", "Hides mobs in SkyBlock as soon as they start to die."),
     ("explosions", "Hides explosion particles in SkyBlock."),
@@ -139,53 +139,74 @@ const HELP: &[(&str, &str)] = &[
     ("k-perks", "Darken perks you don't need in Perk Menu."),
     ("k-stunperks", "Keep Human Cannonball bright for stunners."),
     // Party tab (announce.rs and actions.rs SWITCHES)
-    ("a-send", "Lets the mod write in chat for you"),
-    ("a-mimic", "Tells the party the Mimic died"),
-    ("a-prince", "Tells the party the Prince died"),
-    ("a-bat", "Tells the party a Bat was killed"),
-    ("a-blaze", "Tells the party Blaze is solved"),
-    ("a-leap", "Tells the party who you leaped to"),
-    ("a-saves", "Tells the party a mask or Phoenix saved you"),
-    ("a-ss", "Tells the party your Simon Says progress"),
-    ("a-rag", "Tells the party your Ragnarock strength"),
-    ("a-melody", "Tells the party your Melody progress"),
-    ("a-melody-at", "Sends where you are when Melody opens"),
-    ("a-fresh", "Says FRESH when you get Fresh Tools"),
-    ("a-nopre", "Tells the party your missing crate"),
-    ("a-mana", "Tells the party when you drain mana"),
-    ("a-dt", "Lists downtime and sends your own reason"),
-    ("a-replies", "Answers party chat commands"),
-    ("a-share", "Lets replies give your spot and item"),
-    ("a-kicked", "Tells the party you were kicked"),
-    ("a-guild", "Answers commands in guild chat"),
-    ("a-private", "Answers commands in private messages"),
-    ("a-coop", "Answers commands in co-op chat"),
-    ("p-act", "Lets the mod run party commands. Hypixel may ban"),
-    ("p-requeue", "Starts a new dungeon after a run"),
-    ("p-requeue-k", "Starts a new Kuudra after a run"),
-    ("p-leave", "No requeue if someone leaves"),
-    ("p-autokick", "Kicks joiners who break your rules"),
-    ("p-dupes", "Kicks a class the party already has"),
-    ("p-remember", "Kicks again anyone kicked before"),
-    ("p-why", "Says the reason before an auto kick"),
-    ("p-warp", "Members can make you warp the party"),
-    ("p-allinvite", "Members can turn on all invite"),
-    ("p-kick", "Members can make you kick someone"),
-    ("p-join", "Members can make you queue a floor"),
-    ("p-transfer", "Members can take or move leader"),
-    ("p-promote", "Members can get promoted"),
-    ("p-demote", "Members can demote someone"),
-    ("p-reinvite", "Members can ask to be invited again"),
-    ("p-kickoffline", "Members can kick offline players"),
-    ("p-boop", "Members can make you boop someone"),
-    ("p-invite", "Shows a tap-to-invite line for !invite"),
-    ("p-autoinvite", "Invites anyone who messages !invite"),
-    ("p-extra", "Asks for extra stats after a dungeon"),
+    ("a-send", "Lets the mod write in chat for you."),
+    ("a-mimic", "Tells the party the Mimic died."),
+    ("a-prince", "Tells the party the Prince died."),
+    ("a-bat", "Tells the party a Bat was killed."),
+    ("a-blaze", "Tells the party Blaze is solved."),
+    ("a-leap", "Tells the party who you leaped to."),
+    ("a-saves", "Tells the party a mask or Phoenix saved you."),
+    ("a-ss", "Tells the party your Simon Says progress."),
+    ("a-rag", "Tells the party your Ragnarock strength."),
+    ("a-melody", "Tells the party your Melody progress."),
+    ("a-melody-at", "Sends where you are when Melody opens."),
+    ("a-fresh", "Says FRESH when you get Fresh Tools."),
+    ("a-nopre", "Tells the party your missing crate."),
+    ("a-mana", "Tells the party when you drain mana."),
+    ("a-dt", "Lists downtime and sends your own reason."),
+    ("a-replies", "Answers party chat commands."),
+    ("a-share", "Lets replies give your spot and item."),
+    ("a-kicked", "Tells the party you were kicked."),
+    ("a-guild", "Answers commands in guild chat."),
+    ("a-private", "Answers commands in private messages."),
+    ("a-coop", "Answers commands in co-op chat."),
+    ("p-act", "Lets the mod run party commands. Hypixel may ban."),
+    ("p-requeue", "Starts a new dungeon after a run."),
+    ("p-requeue-k", "Starts a new Kuudra after a run."),
+    ("p-leave", "No requeue if someone leaves."),
+    ("p-autokick", "Kicks joiners who break your rules."),
+    ("p-dupes", "Kicks a class the party already has."),
+    ("p-remember", "Kicks again anyone kicked before."),
+    ("p-why", "Says the reason before an auto kick."),
+    ("p-warp", "Members can make you warp the party."),
+    ("p-allinvite", "Members can turn on all invite."),
+    ("p-kick", "Members can make you kick someone."),
+    ("p-join", "Members can make you queue a floor."),
+    ("p-transfer", "Members can take or move leader."),
+    ("p-promote", "Members can get promoted."),
+    ("p-demote", "Members can demote someone."),
+    ("p-reinvite", "Members can ask to be invited again."),
+    ("p-kickoffline", "Members can kick offline players."),
+    ("p-boop", "Members can make you boop someone."),
+    ("p-invite", "Shows a tap-to-invite line for !invite."),
+    ("p-autoinvite", "Invites anyone who messages !invite."),
+    ("p-extra", "Asks for extra stats after a dungeon."),
     // World tab: turns the riskier features off together.
-    ("low-risk", "Turns off what most likely breaks Hypixel's rules. No guarantee."),
+    ("low-risk", "Stops likely rule breaks. Turning one on by hand ends the mode. No guarantee."),
 ];
 
 /// The help line for a switch, or `None` when the name has none.
 pub fn text(name: &str) -> Option<&'static str> {
     HELP.iter().find(|(switch, _)| *switch == name).map(|(_, line)| *line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_line_is_a_short_sentence() {
+        for (name, line) in HELP {
+            assert!(line.ends_with('.') && line.chars().count() <= 80, "{name}: {line}");
+        }
+    }
+
+    #[test]
+    fn lines_name_what_their_short_labels_mean() {
+        let names = [("block-terms", "terminal"), ("block-align", "Arrow Align"), ("block-simon", "Simon Says"), ("block-start", "Simon Says")];
+        for (switch, full) in names {
+            assert!(text(switch).unwrap().contains(full), "{switch}");
+        }
+        assert!(text("low-risk").unwrap().contains("by hand ends the mode"));
+    }
 }

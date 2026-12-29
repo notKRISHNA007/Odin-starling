@@ -423,10 +423,17 @@ impl Menu {
         }
         if self.pages > 1 {
             let right = x + w - 48.0;
-            out.push(button([right - 70.0, bottom, 22.0, foot_h], "<", Action::Page(-1)));
+            // At the first or last page its arrow is dim and does nothing.
+            let arrow = |at: f32, sign: &str, by: i32, open: bool| {
+                let action = if open { Action::Page(by) } else { Action::Idle };
+                let mut b = button([at, bottom, 22.0, foot_h], sign, action);
+                b.look = if open { Look::Plain } else { Look::Dim };
+                b
+            };
+            out.push(arrow(right - 70.0, "<", -1, self.page > 0));
             let label = format!("{}/{}", self.page + 1, self.pages);
             out.push(text([right - 46.0, bottom, 22.0, foot_h], label));
-            out.push(button([right - 22.0, bottom, 22.0, foot_h], ">", Action::Page(1)));
+            out.push(arrow(right - 22.0, ">", 1, self.page + 1 < self.pages));
         }
         if rows_have_switches {
             let line = self.help.and_then(crate::help::text).unwrap_or("Tap a switch to see what it does.");
@@ -812,5 +819,47 @@ mod tests {
             }
             assert_eq!(seen, total);
         }
+    }
+
+    #[test]
+    fn page_arrows_are_dim_at_the_ends() {
+        let mut menu = Menu::default();
+        let arrows = |menu: &mut Menu| {
+            menu.layout([320.0, 180.0], rows(30));
+            ["<", ">"].map(|sign| {
+                let b = menu.buttons.iter().find(|b| b.label == sign).unwrap();
+                (b.look == Look::Dim, b.action == Some(Action::Idle))
+            })
+        };
+        let (dim, open) = ((true, true), (false, false));
+        assert_eq!(arrows(&mut menu), [dim, open]);
+        menu.turn(99);
+        assert_eq!(arrows(&mut menu), [open, dim]);
+    }
+
+    #[test]
+    fn every_switch_label_fits_its_button() {
+        let widgets = HUD.iter().chain(&DUNGEON).chain(&KUUDRA).chain(&WORLD).map(|w| w.1);
+        let others = crate::SOLVE.iter().chain(&crate::extras::SWITCHES).map(|s| s.1);
+        let party = crate::announce::SWITCHES.iter().map(|s| s.1).chain(crate::actions::SWITCHES.iter().map(|s| s.1));
+        let kuudra = crate::kuudra::SWITCHES.iter().map(|s| s.1);
+        let mut labels: Vec<String> = widgets.chain(others).chain(party).chain(kuudra).map(String::from).collect();
+        // And those written where the rows are made.
+        let mut state = crate::State::default();
+        for (tab, _) in TABS {
+            state.menu.switch(tab);
+            labels.extend(state.rows().into_iter().filter(|r| r.on.is_some()).map(|r| r.label));
+        }
+        let draw = crate::ui::tests::Fake([427.0, 240.0]);
+        // Three columns on a phone: the button less its padding and switch.
+        let room = (360.0 - 8.0) / 3.0 - 2.0 - 29.0;
+        let cut: Vec<&String> = labels.iter().filter(|l| draw.text_width(l) * READABLE > room).collect();
+        assert!(cut.is_empty(), "{cut:?}");
+    }
+
+    #[test]
+    fn colour_is_spelled_the_british_way() {
+        let labels: Vec<String> = crate::State::default().rows().into_iter().map(|r| r.label).collect();
+        assert!(labels.contains(&"Colour: Blue".to_string()), "{labels:?}");
     }
 }
