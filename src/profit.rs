@@ -6,7 +6,7 @@ use crate::json::{self, Json};
 use crate::prices_data::{DATA, TAKEN};
 use crate::text::{number, raw, strip_codes};
 use crate::ui::prefixed;
-use mod_api::{ClientHost, DrawContext, ItemStack, MenuRef, Text};
+use mod_api::{ClientHost, DrawContext, ItemStack, MenuRef, Tag, Text};
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -16,6 +16,10 @@ pub const FILE: &str = "odin_prices.json";
 const SOURCE: &str = "https://lb.odtheking.com/averages/7day";
 /// Odin reads the chests from the first 17 slots.
 const SLOTS: usize = 17;
+/// And an opened chest's rewards from the first 41.
+const OPEN_SLOTS: usize = 41;
+/// The player's inventory and hotbar, at the end of a chest window.
+const PLAYER_SLOTS: usize = 36;
 /// Unpriced items listed per chest.
 const SHOWN: usize = 3;
 /// Prices older than this are pointed out in the list.
@@ -172,6 +176,91 @@ pub fn chest(prices: &Prices, name: &str, lore: &[String]) -> Option<Chest> {
 /// "Catacombs - Floor VII", with or without "Master ".
 pub fn is_preview(title: &str) -> bool {
     title.strip_prefix("Master ").unwrap_or(title).strip_prefix("Catacombs - ").is_some()
+}
+
+/// An opened dungeon reward chest, "Bedrock" or "Bedrock Chest".
+pub fn is_open(title: &str) -> bool {
+    matches!(tier_name(title), "Wood" | "Iron" | "Gold" | "Diamond" | "Emerald" | "Obsidian" | "Bedrock")
+}
+
+fn tier_name(title: &str) -> &str {
+    title.strip_suffix(" Chest").unwrap_or(title)
+}
+
+/// One stack of an opened reward chest.
+#[derive(Debug, Default)]
+pub struct Reward {
+    /// The vanilla item, such as "minecraft:chest".
+    item: String,
+    name: String,
+    lore: Vec<String>,
+    /// Hypixel's `custom_data.id`, empty for the window's own buttons.
+    id: String,
+    /// `custom_data.enchantments`, names and levels.
+    enchants: Vec<(String, i32)>,
+}
+
+/// An opened chest from its stacks. `None` when there is no reward in it.
+pub fn opened(prices: &Prices, name: &str, rewards: &[Reward]) -> Option<Chest> {
+    let (mut cost_line, mut total, mut unknown, mut found) = (None, 0.0, Vec::new(), false);
+    for r in rewards {
+        // The chest item says what opening cost.
+        if r.item == "minecraft:chest" {
+            cost_line = cost_line.or_else(|| r.lore.iter().find_map(|l| cost(l)));
+            continue;
+        }
+        let book = !r.enchants.is_empty() && (r.id == "ENCHANTED_BOOK" || r.item == "minecraft:enchanted_book");
+        let value = if book {
+            match &r.enchants[..] {
+                [(name, level)] => prices.get(&format!("ENCHANTED_BOOK-{}-{level}", id(name))).copied(),
+                _ => None,
+            }
+        } else if r.name.contains(" Essence x") || r.name.ends_with(" Shard x1") {
+            item_value(prices, &r.name)
+        } else if r.id.is_empty() {
+            continue;
+        } else {
+            prices.get(&r.id).copied().or_else(|| item_value(prices, &r.name))
+        };
+        found = true;
+        match value {
+            Some(value) => total += value,
+            None => unknown.push(if r.name.is_empty() { r.id.clone() } else { r.name.clone() }),
+        }
+    }
+    if !found {
+        return None;
+    }
+    // First, so that the list never cuts it off.
+    if cost_line.is_none() {
+        unknown.insert(0, "cost".to_string());
+    }
+    let profit = total - cost_line.unwrap_or(0) as f64;
+    Some(Chest { name: name.into(), profit, unknown, cost_unknown: cost_line.is_none() })
+}
+
+fn reward(host: &dyn ClientHost, stack: &ItemStack) -> Reward {
+    let item = stack.item().id(host).map(|i| i.to_string()).unwrap_or_default();
+    let name = stack.custom_name(host).ok().flatten().map(|t| strip_codes(&raw(&t))).unwrap_or_default();
+    let lore = if item == "minecraft:chest" { lore(host, stack) } else { Vec::new() };
+    let (mut custom_id, mut enchants) = (String::new(), Vec::new());
+    if let Some(components) = stack.components() {
+        if let Some(Tag::Compound(data)) = components.as_nbt().get(&"minecraft:custom_data".into()) {
+            if let Some(Tag::String(found)) = data.get(&"id".into()) {
+                custom_id = found.to_string_lossy();
+            }
+            if let Some(Tag::Compound(list)) = data.get(&"enchantments".into()) {
+                enchants = list
+                    .iter()
+                    .filter_map(|(name, level)| match level {
+                        Tag::Int(level) => Some((name.to_string_lossy(), *level)),
+                        _ => None,
+                    })
+                    .collect();
+            }
+        }
+    }
+    Reward { item, name, lore, id: custom_id, enchants }
 }
 
 /// The indexes of the two most profitable chests.
@@ -383,31 +472,53 @@ fn height(lines: usize) -> f32 {
     lines as f32 * 10.0 + 4.0
 }
 
-/// Draws the list on a dark panel clear of the container.
-fn panel(draw: &mut dyn DrawContext, boxes: &[Option<[f32; 4]>], chests: &[&Chest], stale: Option<&str>) {
-    let screen = draw.size();
+/// The list as it is drawn, kept until the chests are read again.
+#[derive(Debug, PartialEq)]
+struct Panel {
+    lines: Vec<Line>,
+    /// The dark background.
+    area: [f32; 4],
+    scale: f32,
+}
+
+/// Lays the list out on a panel clear of the container. `None` with no chests.
+fn fit(
+    screen: [f32; 2],
+    boxes: &[Option<[f32; 4]>],
+    chests: &[&Chest],
+    stale: Option<&str>,
+    text_width: &dyn Fn(&str) -> f32,
+) -> Option<Panel> {
+    if chests.is_empty() {
+        return None;
+    }
     let mut lines = list(chests, stale, true);
     // Item names go before the text gets small.
     if height(lines.len()) * OVER_SCALE > screen[1] - 2.0 * MARGIN {
         lines = list(chests, stale, false);
     }
     if lines.is_empty() {
-        return;
+        return None;
     }
     let mut width: f32 = 0.0;
     for (text, _) in &mut lines {
-        if draw.text_width(text) > TEXT_WIDTH {
-            while !text.is_empty() && draw.text_width(&format!("{text}..")) > TEXT_WIDTH {
+        if text_width(text) > TEXT_WIDTH {
+            while !text.is_empty() && text_width(&format!("{text}..")) > TEXT_WIDTH {
                 text.pop();
             }
             text.push_str("..");
         }
-        width = width.max(draw.text_width(text));
+        width = width.max(text_width(text));
     }
     let size = [width + 6.0, height(lines.len())];
     let ([x, y], scale) = layout(screen, extent(boxes), size);
-    draw.fill([x, y, size[0] * scale, size[1] * scale], 0xD0101018);
-    for (row, (text, color)) in lines.iter().enumerate() {
+    Some(Panel { lines, area: [x, y, size[0] * scale, size[1] * scale], scale })
+}
+
+fn paint(draw: &mut dyn DrawContext, panel: &Panel) {
+    let ([x, y, ..], scale) = (panel.area, panel.scale);
+    draw.fill(panel.area, 0xD0101018);
+    for (row, (text, color)) in panel.lines.iter().enumerate() {
         let top = y + (3.0 + 10.0 * row as f32) * scale;
         draw.text_scaled(text, [x + 3.0 * scale, top], scale, *color, true);
     }
@@ -429,6 +540,7 @@ pub struct Profit {
     seen: Vec<(Option<ItemStack>, Option<Chest>)>,
     fresh: Fresh<(MenuRef, [f32; 2])>,
     boxes: Vec<Option<[f32; 4]>>,
+    panel: Option<Panel>,
     /// The best two slots, and every slot with a chest, most profit first.
     best: Vec<usize>,
     order: Vec<usize>,
@@ -469,6 +581,28 @@ impl Profit {
         });
     }
 
+    /// Lists the profit of the reward chest that is open.
+    pub fn draw_open(&mut self, host: &dyn ClientHost, draw: &mut dyn DrawContext, title: &str) {
+        self.prices(host.config_dir());
+        let Some(menu) = host.local_player().and_then(|p| p.container_menu(host)) else { return };
+        if self.fresh.due((menu, draw.size())) {
+            let Some(boxes) = menu.slot_boxes(host) else { return self.fresh.forget() };
+            self.boxes = boxes;
+            // The window ends with the player's own slots.
+            let slots = self.boxes.len().saturating_sub(PLAYER_SLOTS).min(OPEN_SLOTS);
+            let rewards: Vec<Reward> = (0..slots)
+                .filter_map(|i| menu.slot(host, i).flatten())
+                .map(|stack| reward(host, &stack))
+                .collect();
+            let chest = opened(&self.prices, tier_name(title), &rewards);
+            let chests: Vec<&Chest> = chest.iter().collect();
+            self.panel = fit(draw.size(), &self.boxes, &chests, self.old().as_deref(), &|t| draw.text_width(t));
+        }
+        if let Some(panel) = &self.panel {
+            paint(draw, panel);
+        }
+    }
+
     /// The same for any screen: `read` gives the chest a slot's stack stands for.
     pub fn draw_chests(
         &mut self,
@@ -499,21 +633,26 @@ impl Profit {
                 self.seen.iter().enumerate().filter_map(|(i, s)| Some((i, s.1.as_ref()?.profit))).collect();
             order.sort_by(|a, b| b.1.total_cmp(&a.1));
             self.order = order.into_iter().map(|o| o.0).collect();
+            let chests: Vec<&Chest> = self.order.iter().filter_map(|&i| self.seen[i].1.as_ref()).collect();
+            self.panel = fit(draw.size(), &self.boxes, &chests, self.old().as_deref(), &|t| draw.text_width(t));
         }
         for (&slot, color) in self.best.iter().zip([0x80468F68, 0x80B8863C]) {
             if let Some(Some(rect)) = self.boxes.get(slot) {
                 draw.fill(*rect, color);
             }
         }
-        let chests: Vec<&Chest> = self.order.iter().filter_map(|&i| self.seen[i].1.as_ref()).collect();
+        if let Some(panel) = &self.panel {
+            paint(draw, panel);
+        }
+    }
+
+    /// The list's line about old prices, if they are.
+    fn old(&self) -> Option<String> {
         let since = match self.source {
             Some(Source::File { modified, .. }) => modified,
             _ => taken(),
         };
-        let old = stale(since, SystemTime::now());
-        if !chests.is_empty() {
-            panel(draw, &self.boxes, &chests, old.as_deref());
-        }
+        stale(since, SystemTime::now())
     }
 }
 
@@ -571,6 +710,76 @@ mod tests {
         for name in ["Wither Spectre Shard", "Cinderbat Shard"] {
             assert!(crate::vesuvius::value(&p, name, 1).is_some(), "{name}");
         }
+    }
+
+    fn drop(item: &str, name: &str, custom: &str) -> Reward {
+        Reward { item: item.into(), name: name.into(), id: custom.into(), ..Default::default() }
+    }
+
+    fn book(enchants: &[(&str, i32)]) -> Reward {
+        let enchants = enchants.iter().map(|&(n, l)| (n.to_string(), l)).collect();
+        Reward { enchants, ..drop("minecraft:enchanted_book", "Enchanted Book", "ENCHANTED_BOOK") }
+    }
+
+    fn cost_item(lines: &[&str]) -> Reward {
+        let lore = lines.iter().map(|l| l.to_string()).collect();
+        Reward { lore, ..drop("minecraft:chest", "Open Reward Chest", "") }
+    }
+
+    #[test]
+    fn an_opened_chest_is_priced_by_id() {
+        let p = prices();
+        let glass = drop("minecraft:black_stained_glass_pane", " ", "");
+        let mut rewards = vec![
+            glass,
+            cost_item(&["", "Cost", "1,000 Coins"]),
+            drop("minecraft:player_head", "Odd Name", "NECRON_HANDLE"),
+            drop("minecraft:player_head", "Wither Essence x10", ""),
+            drop("minecraft:player_head", "Apex Dragon Shard x1", ""),
+            drop("minecraft:paper", "Wither Catalyst", "UNLISTED"),
+            book(&[("ultimate_legion", 5)]),
+            drop("minecraft:arrow", "Go Back", ""),
+        ];
+        let c = opened(&p, "Bedrock", &rewards).unwrap();
+        assert_eq!((c.profit, c.cost_unknown, c.unknown.len()), (1000.0 + 25.0 + 9.0 + 4.0 + 50.0 - 1000.0, false, 0));
+        assert_eq!(c.name, "Bedrock");
+        rewards.push(book(&[("growth", 6), ("ultimate_legion", 5)]));
+        rewards.push(drop("minecraft:stick", "Mystery", "MYSTERY"));
+        rewards.remove(1);
+        let c = opened(&p, "Wood", &rewards).unwrap();
+        assert_eq!(c.unknown, ["cost", "Enchanted Book", "Mystery"]);
+        assert!(c.cost_unknown);
+        let free = opened(&p, "Wood", &[cost_item(&["FREE"]), book(&[("growth", 6)])]).unwrap();
+        assert_eq!((free.profit, free.cost_unknown), (7.0, false));
+        // Nothing to list: nothing drawn.
+        assert_eq!(opened(&p, "Wood", &[]), None);
+        assert_eq!(opened(&p, "Wood", &[drop("minecraft:barrier", "Close", ""), cost_item(&["FREE"])]), None);
+    }
+
+    #[test]
+    fn only_reward_chest_titles_are_opened_chests() {
+        for tier in ["Wood", "Iron", "Gold", "Diamond", "Emerald", "Obsidian", "Bedrock"] {
+            assert!(is_open(tier) && is_open(&format!("{tier} Chest")), "{tier}");
+        }
+        for title in ["Chest", "Large Chest", "Free Chest", "Paid Chest", "Woods", "Wood Chests", "Catacombs - Floor I"] {
+            assert!(!is_open(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn the_kept_list_is_cut_and_placed_once() {
+        let width = |t: &str| t.chars().count() as f32 * 6.0;
+        let c = Chest {
+            name: "Wood".into(),
+            profit: 4.0,
+            unknown: vec!["A very long unpriced item name".into()],
+            cost_unknown: false,
+        };
+        let panel = fit([640.0, 360.0], &[Some([240.0, 1.0, 16.0, 16.0])], &[&c], None, &width).unwrap();
+        assert_eq!(panel.lines[0].0, "Wood 4 + ?");
+        assert_eq!(panel.lines[1].0, " ? A very long u..");
+        assert_eq!((panel.area, panel.scale), ([116.0, 2.0, 114.0, 24.0], 1.0));
+        assert_eq!(fit([640.0, 360.0], &[], &[], Some("prices 8 days old"), &width), None);
     }
 
     #[test]
