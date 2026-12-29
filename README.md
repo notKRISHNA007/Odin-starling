@@ -48,7 +48,7 @@ Each switch in the menu has a short line that says what it does.
 | `/odin name <text>` / `/odin name off` | Your name on your own screen (`&` colour codes) |
 | `/odin players` | Whether Hide players is on, its distance, and how many players it sees |
 | `/odin coords [text]` | Send your coordinates to party chat, with a note if you add one |
-| `/odin stop` | Cancel a requeue that is waiting |
+| `/odin stop` | Cancel a requeue that is waiting, or stop the requeue for this run before it ends |
 | `/odin pb` | Your best times |
 | `/odin paul` | Add Paul's +10 to the score |
 | `/odin where` / `/odin room` / `/odin doors` | What the mod thinks it sees, handy for bug reports |
@@ -70,7 +70,8 @@ The mod has built-in prices too. The newer of the two is used.
 ## Map checks and wrong clicks
 
 - The map checks (white, green and red) are worked out by the mod, because a mod cannot read the
-  real map picture. One may be missing, and in a big room you must have walked through it.
+  real map picture. One may be missing. A missed one comes when you walk back to that room. In a big
+  room, you must have seen all of it first.
 - Wrong-click blocking on the normal terminal window also works by finger and with the MOUSE button.
   With the MOUSE button the game does not say which button was pressed, so in the colour terminal
   (Rubix) only panes that are already right are blocked. A blocked tap may leave the pane on your
@@ -80,7 +81,7 @@ The mod has built-in prices too. The newer of the two is used.
 
 ## Where the saga stands
 
-**Version 0.9.8**. Version 0.9.7 was tested on a phone.
+**Version 0.9.9**. Version 0.9.7 was tested on a phone.
 If something looks wrong, stand in that room, type `/odin room` and send the reply.
 
 See the [changelog](CHANGELOG.md) and the [roadmap](TODO.md).
@@ -93,8 +94,9 @@ not allowed and calls automation strictly disallowed. Use this mod at your own r
 
 - **Low-risk mode** (World tab) turns off what is most likely to break those rules. It lowers the
   risk but does not remove it.
-- **Wrong-click blocking** (the four "Block wrong" switches on the Solve tab) and **Terminal look:
-  Custom** change your clicks. Hypixel does not say that they are allowed. Low-risk mode turns them off.
+- **Wrong-click blocking** (the four Block switches on the Solve tab: Block wrong terms, Block wrong
+  Align, Block wrong Simon and Block extra starts) and **Terminal look: Custom** change your clicks.
+  Hypixel does not say that they are allowed. Low-risk mode turns them off.
 - **The Party tab** is the riskiest part. It sends chat and commands for you, so it is off by default.
 
 ## Credits
