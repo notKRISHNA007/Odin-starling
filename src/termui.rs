@@ -662,18 +662,21 @@ impl State {
         if self.location.island != Island::Dungeon || !(self.dungeon.in_boss && self.dungeon.floor_number() == 7) {
             return true;
         }
+        let sneaks = || host.local_player().is_some_and(|p| p.entity().is_shift_key_down(host) == Some(true));
         let allowed = match host.crosshair_target() {
             Some(CrosshairTarget::Block { pos, .. }) => {
                 let start = config.block_start.then_some(config.starts);
                 self.solvers.simon.allows([pos.x, pos.y, pos.z], config.block_simon, start)
             }
-            Some(CrosshairTarget::Entity { entity, .. }) if config.block_align => {
+            // The arrows also count your own clicks, with blocking off too.
+            Some(CrosshairTarget::Entity { entity, .. }) if config.block_align || self.boss.config.align => {
                 let level = host.local_player().and_then(|p| p.entity().level(host));
-                level.is_none_or(|level| self.boss.frame_click(host, level, entity))
+                let at = self.boss.frame_at(host, entity);
+                return level.zip(at).is_none_or(|(level, at)| self.boss.frame_click(host, level, at, config.block_align, sneaks()));
             }
             _ => true,
         };
-        allowed || host.local_player().is_some_and(|p| p.entity().is_shift_key_down(host) == Some(true))
+        allowed || sneaks()
     }
 }
 

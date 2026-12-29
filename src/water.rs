@@ -46,7 +46,7 @@ struct Step {
 }
 
 /// Block id without `minecraft:`, or nothing while the chunk is not loaded.
-type Blocks<'a> = &'a dyn Fn(Pos) -> Option<String>;
+type Blocks<'a, 'b> = &'a dyn Fn(Pos) -> Option<&'b str>;
 /// Whether the lever there is on, or nothing while the chunk is not loaded.
 type Levers<'a> = &'a dyn Fn(Pos) -> Option<bool>;
 
@@ -166,6 +166,24 @@ impl Water {
             let time = self.elapsed(now);
             self.steps.push(Step { time, lever: WATER_LEVER, kind: Kind::Stop, since: now });
         }
+    }
+
+    /// Whether a word that changes with sneaking may be written over a lever.
+    pub fn may_show(&self) -> bool {
+        let put_back = self.pattern.is_none() && self.shut != 0 && self.on.contains(&Some(true));
+        !self.solved() && (put_back || !self.steps.is_empty())
+    }
+
+    /// The board has been told apart.
+    pub fn recognised(&self) -> bool {
+        self.pattern.is_some()
+    }
+
+    /// Gates are shut on a still board with no lever on, and yet it is none we
+    /// know: nothing is written anywhere.
+    pub fn lost(&self, now: Instant) -> bool {
+        let still = self.moved.is_none_or(|t| now.saturating_duration_since(t) >= CALM);
+        self.pattern.is_none() && !self.done && self.shut != 0 && self.on == [Some(false); 7] && still
     }
 
     /// Every gate is open, or the puzzle is over for good.
@@ -345,7 +363,7 @@ fn read_gates(block: Blocks, frame: Frame) -> Option<u8> {
     let mut shut = 0;
     // Purple, orange, blue, green, red.
     for (i, z) in [19, 18, 17, 16, 15].into_iter().enumerate() {
-        if !matches!(block(frame.real([15, 56, z]))?.as_str(), "air" | "cave_air" | "void_air") {
+        if !matches!(block(frame.real([15, 56, z]))?, "air" | "cave_air" | "void_air") {
             shut |= 1 << i;
         }
     }
@@ -407,7 +425,7 @@ mod tests {
             let block = |p: Pos| {
                 let shut = (0..5).any(|k| gates & (1 << k) != 0 && p == frame.real([15, 56, 19 - k]));
                 let id = if p == frame.real(mark.0) { mark.1 } else if shut { "white_wool" } else { "air" };
-                Some(id.to_string())
+                Some(id)
             };
             let lever = |p: Pos| LEVERS.iter().position(|l| frame.real(l.1) == p).map(|i| levers[i]);
             self.water.tick(&block, &lever, frame, entered, self.optimized, self.done, self.sneaking, self.now);
@@ -939,6 +957,26 @@ mod tests {
         assert!(!r.water.optimized);
         r.wait(3.1);
         assert!(r.water.opened.is_none() && r.water.optimized);
+    }
+
+    #[test]
+    fn only_a_board_with_nothing_on_it_is_lost() {
+        let r = first();
+        assert!(r.water.may_show() && r.water.recognised() && !r.water.lost(r.now));
+        // No marker block we know, all levers off, gates shut.
+        let mut r = first();
+        r.water = Water::default();
+        let frame = r.frame;
+        let block = |p: Pos| Some(if p == frame.real([15, 56, 19]) { "white_wool" } else { "air" });
+        r.water.tick(&block, &|_| Some(false), frame, true, false, false, false, r.now);
+        assert!(!r.water.may_show() && r.water.labels(r.now).is_empty());
+        assert!(!r.water.recognised() && r.water.lost(r.now));
+        // Somebody else's board says WAIT, which is not nothing.
+        let mut r = first();
+        r.water = Water::default();
+        r.levers[1] = true;
+        r.see(true);
+        assert!(r.water.may_show() && !r.water.lost(r.now));
     }
 
     #[test]
