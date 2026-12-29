@@ -389,6 +389,8 @@ impl Announce {
         self.outbox.clear();
         self.melody = None;
         self.blaze = None;
+        // Asked for after a run that never reached its end.
+        self.downtime.clear();
     }
 
     fn say(&mut self, switch: &str, text: &str, now: Instant) {
@@ -917,6 +919,17 @@ mod tests {
         assert_eq!(end.alert, Some("Players need DT"));
         assert_eq!(drain(&mut a, t), ["Downtime needed: No reason given"]);
         assert!(a.chat(ELLE_DONE, &d, t).lines.is_empty());
+    }
+
+    #[test]
+    fn downtime_of_a_run_left_early_is_forgotten() {
+        let t = Instant::now();
+        let mut a = sending();
+        let d = about(Island::Dungeon);
+        a.chat("Party > Steve: !dt tea", &d, t);
+        a.leave();
+        let end = a.chat("                             > EXTRA STATS <", &d, t);
+        assert!(end.lines.is_empty() && end.alert.is_none());
     }
 
     #[test]
